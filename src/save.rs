@@ -260,6 +260,65 @@ impl Game {
             }
             s.push('\n');
         }
+        // Optional nicknames for the formats above that do not store them.
+        let named = self.story.enabled || extended_legacy;
+        if !named && roster.iter().any(|m| !m.nickname.is_empty()) {
+            s.push_str("NAMES");
+            for m in &roster {
+                write!(
+                    s,
+                    " {}",
+                    if m.nickname.is_empty() {
+                        "-"
+                    } else {
+                        &m.nickname
+                    }
+                )
+                .unwrap();
+            }
+            s.push('\n');
+        }
+        // Optional join exchange still waiting on an answer (`$51:$5C33`).
+        if let Some(join) = &self.pending_join {
+            let m = &join.monster;
+            let stage = JoinStage::ALL
+                .iter()
+                .position(|&st| st == join.stage)
+                .unwrap_or(0);
+            write!(
+                s,
+                "JOIN {stage} {} {} {} {} {} {} {} {} {}",
+                join.cursor,
+                m.species,
+                m.level,
+                m.experience,
+                m.hp,
+                m.mp,
+                m.plus,
+                u8::from(m.female),
+                m.max_level
+            )
+            .unwrap();
+            for value in m.stats.values() {
+                write!(s, " {value}").unwrap();
+            }
+            for id in m.learned_skills {
+                write!(s, " {id}").unwrap();
+            }
+            for value in m.tendencies {
+                write!(s, " {value}").unwrap();
+            }
+            let name = if m.nickname.is_empty() {
+                "-"
+            } else {
+                &m.nickname
+            };
+            writeln!(s, " {name}").unwrap();
+        }
+        // Optional first-strike round (`$DB55` = 0) not yet played.
+        if battle && self.first_round != 2 {
+            writeln!(s, "OPENING {}", self.first_round).unwrap();
+        }
         s
     }
     pub fn save_game(&self) {
@@ -604,6 +663,80 @@ impl Game {
                 monster.ailments = Ailments(r.bounded(0, 0xffff)? as u16);
             }
         }
+        let valid_name = |n: &str| {
+            n.len() <= 12 && !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphanumeric())
+        };
+        if r.0.clone().next() == Some("NAMES") {
+            r.get::<String>()?;
+            for monster in &mut roster {
+                let name = r.get::<String>()?;
+                if name != "-" {
+                    if !valid_name(&name) {
+                        return Err("Invalid monster name".into());
+                    }
+                    monster.nickname = name;
+                }
+            }
+        }
+        self.pending_join = None;
+        if r.0.clone().next() == Some("JOIN") {
+            r.get::<String>()?;
+            let stage = JoinStage::ALL[r.bounded(0, JoinStage::ALL.len() as i32 - 1)? as usize];
+            let cursor = r.bounded(0, 20)? as usize;
+            let id = r.bounded(0, SPECIES.len() as i32 - 1)? as usize;
+            let level = r.bounded(1, 99)?;
+            let experience = r.get::<i64>()?;
+            if !(0..=u32::MAX as i64).contains(&experience) {
+                return Err("Invalid experience".into());
+            }
+            let hp = r.bounded(0, 999)?;
+            let mp = r.bounded(0, 999)?;
+            let plus = r.bounded(0, 99)?;
+            let female = r.bounded(0, 1)? != 0;
+            let max_level = r.bounded(1, 99)?;
+            let mut values = [0; 6];
+            for (i, value) in values.iter_mut().enumerate() {
+                *value = r.bounded(if i == 0 { 1 } else { 0 }, STAT_CAPS[i])?;
+            }
+            if hp > values[0] || mp > values[1] {
+                return Err("Current HP/MP exceeds maximum".into());
+            }
+            let mut monster = PartyMonster {
+                species: id,
+                level,
+                experience,
+                hp,
+                mp,
+                stats: Stats::from_values(values),
+                plus,
+                female,
+                max_level,
+                ..PartyMonster::default()
+            };
+            for skill in &mut monster.learned_skills {
+                *skill = r.bounded(0, 255)? as usize;
+            }
+            for value in &mut monster.tendencies {
+                *value = r.bounded(0, 255)? as u8;
+            }
+            let name = r.get::<String>()?;
+            if name != "-" {
+                if !valid_name(&name) {
+                    return Err("Invalid monster name".into());
+                }
+                monster.nickname = name;
+            }
+            self.pending_join = Some(PendingJoin {
+                monster,
+                stage,
+                cursor,
+            });
+        }
+        self.first_round = 2;
+        if r.0.clone().next() == Some("OPENING") {
+            r.get::<String>()?;
+            self.first_round = r.bounded(0, 1)? as u8;
+        }
         if self.story.get(0xf7f2) == 0
             && self
                 .planned_actions
@@ -736,6 +869,13 @@ impl Game {
             self.scene = Scene::Storage;
             self.return_scene = Scene::Farm;
             self.storage_choice = 0;
+        }
+        // A join exchange saved mid-answer asks its question again.
+        if saved_scene != 2 && self.pending_join.is_some() {
+            self.return_scene = self.scene;
+            self.scene = Scene::Message;
+            self.battle_message = self.join_prompt();
+            self.message_page = 0;
         }
         self.audio_events.clear();
         self.audio_events

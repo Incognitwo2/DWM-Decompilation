@@ -1351,12 +1351,10 @@ impl Game {
         let item = ITEMS[id];
         let battle = self.return_scene == Scene::Battle;
         let feeding = battle && (19..=23).contains(&id);
-        let valid_food = feeding
-            && self.enemy_hp > 0
-            && !self.boss_encounter
-            && !self
-                .enemy_ailments
-                .has(Ailments::ASLEEP | Ailments::PARALYZED | Ailments::STUNS);
+        // `$52:$5589` only refuses a fainted target; the meat handlers
+        // (`$5940`/`$59B8`) feed sleeping, paralyzed or stunned opponents and
+        // bosses alike.
+        let valid_food = feeding && self.enemy_hp > 0;
         if battle && !self.resolving_round && (id <= 12 || valid_food) {
             self.submit_battle_action(PlannedAction {
                 kind: ActionKind::Item,
@@ -1497,15 +1495,23 @@ impl Game {
         let item = upper(ITEMS[id].name);
         let foe = upper(species(self.enemy().species_id).name);
         let who = upper(self.party[target].display_name());
-        let opening = announcement(0xaf + id, &hero, &item, &foe);
+        // `$58:$57A4`: meat (`$C2`-`$C6`) thrown at the opponents opens with
+        // page 1 `$00` + their class (`$58E8`, `$5955`), and the result
+        // (`$591E`) is `$03`/`$05`/`$07`, or `$04`/`$06`/`$08` for BadMeat.
+        let (class, group) = self.group_class(false);
+        let opening = if feeding {
+            fill_text(BATTLE_TEXT_1[class], &hero, &item, &group)
+        } else {
+            announcement(0xaf + id, &hero, &item, &foe)
+        };
         if !applied {
             return format!("{opening}{}", rom_line(0xbb, ""))
                 .trim()
                 .to_string();
         }
         let effect = if feeding {
-            let line = BATTLE_TEXT_1[if id == 22 { 0x04 } else { 0x03 }];
-            format!(" {}", fill_text(line, &foe, "", &hero))
+            let line = BATTLE_TEXT_1[3 + 2 * class + usize::from(id == 22)];
+            format!(" {}", fill_text(line, &group, "", &hero))
         } else {
             let lines = |message: u8, names: &[String]| -> String {
                 names.iter().map(|n| rom_line(message, n)).collect()

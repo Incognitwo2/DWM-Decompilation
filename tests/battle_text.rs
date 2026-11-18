@@ -45,7 +45,8 @@ fn a_fight_uses_the_rom_attack_damage_and_victory_lines() {
     assert!(text.contains("DAMAGE PTS!"), "{text}");
     assert!(text.contains("IS OUT OF HP AND FAINTS!"), "{text}");
     assert!(text.contains("KNOCKS OUT SLIME!"), "{text}");
-    assert!(text.contains("EXP PTS!"), "{text}");
+    // `$50:$6172`: a lone member gets `$23`, which ends with a full stop.
+    assert!(text.contains("RECEIVES 2 EXP PTS."), "{text}");
 }
 
 #[test]
@@ -103,9 +104,142 @@ fn the_join_prompt_waits_for_yes_or_no() {
 
     let mut text = String::new();
     g.try_post_battle_join(eid, &mut text);
+    assert!(g.answer_join(true).contains("PLEASE NAME"));
     assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
     assert!(g.answer_join(false).contains("HEADS TO THE FARM"));
     assert_eq!((g.party.len(), g.reserve.len()), (1, 1));
+}
+
+/// Pages to the end of the current message, then presses `key`.
+fn answer(g: &mut Game, key: i32) {
+    while (g.message_page + 1) * 3 < g.message_lines().len() {
+        g.handle_key(13);
+    }
+    g.handle_key(key);
+}
+
+fn open_join(g: &mut Game, eid: usize) {
+    let mut text = String::new();
+    g.try_post_battle_join(eid, &mut text);
+    g.battle_message = text.trim().to_string();
+    g.scene = Scene::Message;
+    g.return_scene = Scene::Dungeon;
+    g.message_page = 0;
+    while (g.message_page + 1) * 3 < g.message_lines().len() {
+        g.handle_key(13);
+    }
+}
+
+fn tier0() -> usize {
+    (0..ENEMIES.len())
+        .find(|&i| ENEMIES[i].joinability as u8 == 0 && ENEMIES[i].stats.hp > 0)
+        .unwrap()
+}
+
+#[test]
+fn a_new_monster_is_named_with_up_to_four_letters() {
+    let (mut g, _dir) = battle_game();
+    open_join(&mut g, tier0());
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message.contains("PLEASE NAME"),
+        "{}",
+        g.battle_message
+    );
+    for key in b"bobby" {
+        g.handle_key((*key).into());
+    }
+    g.handle_key(8);
+    g.handle_key(b'o'.into());
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message.contains("WANT TO TAKE BOBO WITH YOU"),
+        "{}",
+        g.battle_message
+    );
+    answer(&mut g, 13);
+    assert_eq!(g.party[1].nickname, "BOBO");
+    assert!(g.pending_join.is_none());
+    g.resolving_round = false;
+    g.save_game();
+    assert_eq!(resume(&g).party[1].nickname, "BOBO");
+}
+
+#[test]
+fn a_full_roster_releases_a_monster_first() {
+    let (mut g, _dir) = battle_game();
+    while g.reserve.len() < 19 {
+        g.reserve.push(g.party[0].clone());
+    }
+    g.reserve[5].nickname = "GONE".into();
+    open_join(&mut g, tier0());
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message
+            .starts_with("CANNOT TAKE ANY MORE MONSTERS"),
+        "{}",
+        g.battle_message
+    );
+    answer(&mut g, 13);
+    assert!(g.battle_message.contains("CHOOSE A MONSTER TO RELEASE"));
+    // `$51:$624C`: the lone party member cannot be released.
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message.contains("NO MONSTERS LEFT IN YOUR PARTY"),
+        "{}",
+        g.battle_message
+    );
+    assert_eq!(g.reserve.len(), 19);
+    // B returns to the question, which leads back to the list.
+    answer(&mut g, 27);
+    assert!(g.battle_message.starts_with("CANNOT TAKE"));
+    answer(&mut g, 13);
+    for _ in 0..6 {
+        g.handle_key(dwm_port::input::DOWN);
+    }
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message.contains("RETURNS GONE TO THE WILD"),
+        "{}",
+        g.battle_message
+    );
+    assert!(g.battle_message.contains("PLEASE NAME"));
+    assert!(g.reserve.iter().all(|m| m.nickname != "GONE"));
+    answer(&mut g, 13);
+    answer(&mut g, 13);
+    assert_eq!((g.party.len(), g.reserve.len()), (2, 18));
+}
+
+#[test]
+fn a_full_party_swaps_a_member_to_the_farm() {
+    let (mut g, _dir) = battle_game();
+    g.party.push(g.party[0].clone());
+    g.party.push(g.party[0].clone());
+    g.party[1].nickname = "MID".into();
+    open_join(&mut g, tier0());
+    answer(&mut g, 13);
+    answer(&mut g, 13);
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message.contains("CHOOSE A MONSTER BACK TO FARM"),
+        "{}",
+        g.battle_message
+    );
+    // B asks the quest question again.
+    answer(&mut g, 27);
+    assert!(g.battle_message.contains("WITH YOU ON YOUR QUEST"));
+    answer(&mut g, 13);
+    g.handle_key(dwm_port::input::DOWN);
+    answer(&mut g, 13);
+    assert!(
+        g.battle_message.contains("MID HEADS TO THE FARM"),
+        "{}",
+        g.battle_message
+    );
+    assert_eq!(g.party.len(), 3);
+    assert_eq!(g.party[2].species, ENEMIES[tier0()].species_id);
+    assert_eq!(g.reserve[0].nickname, "MID");
+    assert!(g.pending_join.is_none());
 }
 
 #[test]
@@ -243,4 +377,111 @@ fn confused_strikes_on_a_fainted_target_pick_a_random_living_one() {
         assert_eq!(g.enemy_hp, 0, "the fainted target is never struck: {text}");
     }
     assert!(hit[1] && hit[2], "{hit:?}");
+}
+
+#[test]
+fn a_pending_join_and_first_strike_survive_saves() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    open_join(&mut g, tier0());
+    answer(&mut g, 13);
+    g.handle_key(b'a'.into());
+    g.party[0].nickname = "LEAD".into();
+    g.save_game();
+    let mut loaded = resume(&g);
+    assert_eq!(loaded.scene, Scene::Message);
+    assert!(
+        loaded.battle_message.contains("PLEASE NAME"),
+        "{}",
+        loaded.battle_message
+    );
+    assert_eq!(loaded.party[0].nickname, "LEAD");
+    let join = loaded.pending_join.as_ref().unwrap();
+    assert_eq!(
+        (join.stage, join.monster.nickname.as_str()),
+        (JoinStage::Name, "A")
+    );
+    assert_eq!(
+        join.monster.stats,
+        g.pending_join.as_ref().unwrap().monster.stats
+    );
+    loaded.handle_key(b'b'.into());
+    answer(&mut loaded, 13);
+    answer(&mut loaded, 13);
+    assert_eq!(loaded.party[1].nickname, "AB");
+
+    // A first strike not yet used is kept in a mid-battle save.
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.first_round = 0;
+    g.scene = Scene::Battle;
+    g.save_game();
+    assert_eq!(resume(&g).first_round, 0);
+    let text = g.encode_save();
+    let older = text.replace("OPENING 0\n", "");
+    let mut plain = Game::default();
+    plain.decode_save(&older).unwrap();
+    assert_eq!(plain.first_round, 2);
+}
+
+#[test]
+fn farm_monsters_level_up_silently_without_new_skills() {
+    let (g, _dir) = battle_game();
+    let mut farm = g.party[0].clone();
+    farm.learned_skills = [255; 8];
+    farm.level = 1;
+    farm.experience = 0;
+    let mut party = farm.clone();
+    farm.grant_farm_experience(5000);
+    assert!(farm.level > 5);
+    assert_eq!(farm.learned_skills, [255; 8], "`$51:$5B31` learns nothing");
+    assert!(farm.hp <= farm.stats.hp);
+    let text = party.grant_experience(5000);
+    assert_eq!(party.level, farm.level);
+    assert_eq!(party.stats, farm.stats);
+    assert!(
+        text.contains("INCREASES TO LV") || text.contains("increases to LV"),
+        "{text}"
+    );
+}
+
+#[test]
+fn feeding_a_gang_uses_the_gang_lines() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.start_formation(&[2, 2]);
+    g.scene = Scene::Battle;
+    g.bag = vec![19, 22];
+    g.return_scene = Scene::Battle;
+    g.use_field_item(0, 0);
+    let text = g.battle_message.clone();
+    assert!(text.contains("GIVES BEEFJERKY TO THE"), "{text}");
+    assert!(
+        text.contains("GANG EATS THE TREAT! THEY START TO LIKE TERRY!"),
+        "{text}"
+    );
+    g.scene = Scene::Battle;
+    g.return_scene = Scene::Battle;
+    g.use_field_item(0, 0);
+    assert!(
+        g.battle_message
+            .contains("GANG NIBBLES THE TREAT! THEY FROWN AT TERRY!"),
+        "{}",
+        g.battle_message
+    );
+    g.start_formation(&[2, 3]);
+    g.scene = Scene::Battle;
+    g.bag = vec![19];
+    g.return_scene = Scene::Battle;
+    g.use_field_item(0, 0);
+    assert!(
+        g.battle_message.contains("TO THE MONSTERS!"),
+        "{}",
+        g.battle_message
+    );
+    assert!(
+        g.battle_message.contains("THE MONSTERS START EATING"),
+        "{}",
+        g.battle_message
+    );
 }

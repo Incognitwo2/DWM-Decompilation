@@ -371,9 +371,11 @@ fn farm_storage_full_roster_and_boss_join() {
     g.enter_dungeon();
     g.start_battle(Some(11), true);
     g.complete_win(&mut result);
-    // A full party sends the newcomer to the farm (results `$16`).
+    // Declining the quest sends the newcomer to the farm (results `$16`).
     assert!(g.pending_join.is_some(), "{result}");
-    assert!(g.answer_join(true).contains("HEADS TO THE FARM"));
+    assert!(g.answer_join(true).contains("PLEASE NAME"));
+    assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
+    assert!(g.answer_join(false).contains("HEADS TO THE FARM"));
     assert_eq!(g.reserve[0].species, ENEMIES[12].species_id);
     assert_eq!(g.return_scene, Scene::Farm);
 }
@@ -393,6 +395,7 @@ fn recruitment_history_and_creation_stats() {
     g.complete_win(&mut result);
     assert!(result.contains("GOT UP AND IS LOOKING AT US"), "{result}");
     assert_eq!(g.party.len(), 1, "the monster waits for an answer");
+    assert!(g.answer_join(true).contains("PLEASE NAME"));
     assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
     assert!(g.answer_join(true).is_empty());
     assert_eq!(g.party.len(), 2);
@@ -448,11 +451,12 @@ fn feeding_uses_enemy_power_and_survives_save() {
     let loaded = resume(&g);
     assert_eq!(loaded.scene, Scene::Battle);
     assert_eq!(loaded.recruitment_score, 410);
+    // `$52:$5589`: a sleeping opponent still eats.
     g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.return_scene = Scene::Battle;
+    g.bag = vec![19, 19];
     g.use_field_item(0, 0);
-    assert_eq!(g.bag.len(), 1);
-    assert_eq!(g.recruitment_score, 410);
+    assert!(g.recruitment_score > 410);
     g.enemy_ailments = Ailments::from_legacy(0, 0);
     g.recruitment_score = 1599;
     g.use_field_item(0, 0);

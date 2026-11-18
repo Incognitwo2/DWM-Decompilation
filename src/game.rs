@@ -387,6 +387,14 @@ impl PartyMonster {
         }
     }
     pub fn grant_experience(&mut self, amount: i32) -> String {
+        self.gain_experience(amount, true)
+    }
+    /// A farm monster's experience (`$50:$6208`): `$51:$5B31` raises its
+    /// level and stats one level at a time without a message or new skills.
+    pub fn grant_farm_experience(&mut self, amount: i32) {
+        self.gain_experience(amount, false);
+    }
+    fn gain_experience(&mut self, amount: i32, party: bool) -> String {
         let info = species(self.species);
         let cap = if self.max_level > 0 {
             self.max_level
@@ -412,6 +420,12 @@ impl PartyMonster {
             }
             self.stats = Stats::from_values(values);
             self.level += 1;
+            // `$51:$5BE1`: current HP/MP stay, clamped to the new maxima.
+            self.hp = self.hp.min(self.stats.hp);
+            self.mp = self.mp.min(self.stats.mp);
+            if !party {
+                continue;
+            }
             let before = self.learned_skills;
             self.learn_eligible_skills();
             // Results `$01` (a level) or `$02` (a level and a new skill),
@@ -451,13 +465,39 @@ pub fn species(id: usize) -> &'static Species {
 pub fn upper(text: &str) -> String {
     text.to_ascii_uppercase()
 }
-/// The post-battle join prompt (`$51:$5D27`-`$5EF9`) waiting for an answer.
+/// Where the post-battle join exchange (`$51:$5C33`, state `$D9F4`) waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinStage {
+    /// `$10` "Want to take X into your party?" (states 1-3).
+    Ask,
+    /// `$11` "Cannot take any more monsters! ... take a new one in?" (4-6).
+    RosterFull,
+    /// `$13` "Choose a monster to release." (7-`$0D`).
+    Release,
+    /// `$17` "Please name X." (`$15`, `$23`): up to four letters.
+    Name,
+    /// `$15` "Want to take X with you on your quest?" (`$0E`-`$11`).
+    Quest,
+    /// `$18` "Choose a monster back to farm." (`$12`-`$18`).
+    Swap,
+}
+impl JoinStage {
+    pub const ALL: [Self; 6] = [
+        Self::Ask,
+        Self::RosterFull,
+        Self::Release,
+        Self::Name,
+        Self::Quest,
+        Self::Swap,
+    ];
+}
+/// A monster that got up after the battle, waiting on the join exchange.
 #[derive(Clone, Debug)]
 pub struct PendingJoin {
     pub monster: PartyMonster,
-    /// `false`: "Want to take X into your party?" (results `$10`);
-    /// `true`: "Want to take X with you on your quest?" (`$15`).
-    pub quest: bool,
+    pub stage: JoinStage,
+    /// The highlighted monster in the release and swap lists.
+    pub cursor: usize,
 }
 #[derive(Clone, Debug)]
 pub struct Game {
@@ -749,53 +789,190 @@ impl Game {
         ));
         self.pending_join = Some(PendingJoin {
             monster,
-            quest: false,
+            stage: JoinStage::Ask,
+            cursor: 0,
         });
         true
     }
-    /// Answers the join prompt and returns the next message (empty when the
-    /// exchange is over).
+    /// The monsters the current join list offers: the whole roster for a
+    /// release (`$51:$5F64`, party first here), the party and the newcomer
+    /// for a swap (`$64AC`).
+    pub fn join_choices(&self) -> Vec<String> {
+        let Some(join) = &self.pending_join else {
+            return vec![];
+        };
+        let roster = self.party.iter().chain(&self.reserve);
+        match join.stage {
+            JoinStage::Release => roster.map(|m| m.display_name().to_string()).collect(),
+            JoinStage::Swap => self
+                .party
+                .iter()
+                .chain(std::iter::once(&join.monster))
+                .map(|m| m.display_name().to_string())
+                .collect(),
+            _ => vec![],
+        }
+    }
+    /// The question the current join stage shows.
+    pub fn join_prompt(&self) -> String {
+        let Some(join) = &self.pending_join else {
+            return String::new();
+        };
+        let id = match join.stage {
+            JoinStage::Ask => 0x10,
+            JoinStage::RosterFull => 0x11,
+            JoinStage::Release => 0x13,
+            JoinStage::Name => 0x17,
+            JoinStage::Quest => 0x15,
+            JoinStage::Swap => 0x18,
+        };
+        let mut monster = join.monster.clone();
+        if join.stage == JoinStage::Name {
+            monster.nickname.clear();
+        }
+        crate::battle::result_text(id, &upper(monster.display_name()), "", "")
+    }
+    /// Moves the release/swap cursor.
+    pub fn move_join_cursor(&mut self, down: bool) {
+        let count = self.join_choices().len();
+        if let Some(join) = &mut self.pending_join
+            && count > 0
+        {
+            join.cursor = if down {
+                (join.cursor + 1) % count
+            } else {
+                (join.cursor + count - 1) % count
+            };
+        }
+    }
+    /// Types into the name (`$09:$6540` stops at four letters); `None`
+    /// deletes the last one.
+    pub fn type_join_name(&mut self, letter: Option<char>) {
+        if let Some(join) = &mut self.pending_join
+            && join.stage == JoinStage::Name
+        {
+            match letter {
+                Some(c) if join.monster.nickname.len() < 4 && c.is_ascii_alphabetic() => {
+                    join.monster.nickname.push(c.to_ascii_uppercase());
+                }
+                Some(_) => {}
+                None => {
+                    join.monster.nickname.pop();
+                }
+            }
+        }
+    }
+    /// Answers the current join stage with A (`yes`) or B and returns the
+    /// next message (empty when the exchange is over).
     ///
-    /// - `$10` no: `$12` "looks sad and leaves".
-    /// - `$10` yes with a full roster: `$11` (choosing a monster to release
-    ///   is not ported; the newcomer leaves with `$12`).
-    /// - `$10` yes with room in the party: `$15`; yes joins the party, no
-    ///   sends it to the farm (`$16`).
-    /// - `$10` yes with a full party: the farm (`$16`); the ROM's swap
-    ///   (`$18`) is not ported.
-    ///
-    /// Naming (`$17`) keeps the species name.
+    /// - `$10`: no → `$12` "looks sad and leaves"; yes → naming (`$17`), or
+    ///   `$11` when all 20 roster slots are taken (`$5E34`).
+    /// - `$11`: no → `$12`; yes → `$13`, the release list. B there asks `$11`
+    ///   again; A releases the monster (`$14`) and moves on to naming, except
+    ///   that the lead cannot go when no other party member stands (`$24`,
+    ///   `$51:$624C`).
+    /// - Naming confirms the typed name; an empty one keeps the species name.
+    /// - `$15`: no → the farm (`$16`); yes → the party, or with three members
+    ///   `$18`, the swap list. B there asks `$15` again; A sends the chosen
+    ///   one to the farm (`$19`), and the newcomer takes the last place.
     pub fn answer_join(&mut self, yes: bool) -> String {
-        let Some(join) = self.pending_join.take() else {
+        let Some(mut join) = self.pending_join.take() else {
             return String::new();
         };
         let name = upper(join.monster.display_name());
-        let leaves = crate::battle::result_text(0x12, &name, "", "");
-        let farm = crate::battle::result_text(0x16, &name, "", "");
-        let text = if join.quest {
-            if yes {
-                self.party.push(join.monster);
-                String::new()
-            } else {
-                self.reserve.push(join.monster);
-                farm
+        let text = |id: usize, name: &str| crate::battle::result_text(id, name, "", "");
+        let mut next = None;
+        let message = match (join.stage, yes) {
+            (JoinStage::Ask | JoinStage::RosterFull, false) => text(0x12, &name),
+            (JoinStage::Ask, true) if self.party.len() + self.reserve.len() >= 20 => {
+                next = Some(JoinStage::RosterFull);
+                text(0x11, &name)
             }
-        } else if !yes {
-            leaves
-        } else if self.party.len() + self.reserve.len() >= 20 {
-            format!("{} {leaves}", self.roster_full_text())
-        } else if self.party.len() < 3 {
-            self.pending_join = Some(PendingJoin {
-                quest: true,
-                ..join
-            });
-            crate::battle::result_text(0x15, &name, "", "")
-        } else {
-            self.reserve.push(join.monster);
-            farm
+            (JoinStage::Ask, true) => {
+                next = Some(JoinStage::Name);
+                text(0x17, &name)
+            }
+            (JoinStage::RosterFull, true) => {
+                next = Some(JoinStage::Release);
+                text(0x13, &name)
+            }
+            (JoinStage::Release, false) => {
+                next = Some(JoinStage::RosterFull);
+                text(0x11, &name)
+            }
+            (JoinStage::Release, true) => {
+                let lead_alone =
+                    self.party.len() == 1 || self.party.get(1).is_some_and(|m| m.hp == 0);
+                if join.cursor == 0 && lead_alone && !self.party.is_empty() {
+                    next = Some(JoinStage::Release);
+                    text(0x24, &name)
+                } else {
+                    let released = if join.cursor < self.party.len() {
+                        let m = self.party.remove(join.cursor);
+                        if self.active_index >= self.party.len() {
+                            self.active_index = 0;
+                        }
+                        m
+                    } else {
+                        self.reserve.remove(join.cursor - self.party.len())
+                    };
+                    next = Some(JoinStage::Name);
+                    format!(
+                        "{} {}",
+                        text(0x14, &upper(released.display_name())),
+                        text(0x17, &name)
+                    )
+                }
+            }
+            (JoinStage::Name, _) => {
+                next = Some(JoinStage::Quest);
+                text(0x15, &name)
+            }
+            (JoinStage::Quest, false) => {
+                self.reserve.push(join.monster.clone());
+                text(0x16, &name)
+            }
+            (JoinStage::Quest, true) if self.party.len() < 3 => {
+                self.party.push(join.monster.clone());
+                String::new()
+            }
+            (JoinStage::Quest, true) => {
+                next = Some(JoinStage::Swap);
+                text(0x18, &name)
+            }
+            (JoinStage::Swap, false) => {
+                next = Some(JoinStage::Quest);
+                text(0x15, &name)
+            }
+            (JoinStage::Swap, true) => {
+                let leaving = if join.cursor < self.party.len() {
+                    let m = self.party.remove(join.cursor);
+                    self.party.push(join.monster.clone());
+                    m
+                } else {
+                    join.monster.clone()
+                };
+                let message = text(0x19, &upper(leaving.display_name()));
+                self.reserve.push(leaving);
+                message
+            }
         };
+        if let Some(stage) = next {
+            join.stage = stage;
+            if stage != JoinStage::Release || join.cursor >= self.join_choices_len(&join) {
+                join.cursor = 0;
+            }
+            self.pending_join = Some(join);
+        }
         self.save_game();
-        text
+        message
+    }
+    fn join_choices_len(&self, join: &PendingJoin) -> usize {
+        match join.stage {
+            JoinStage::Release => self.party.len() + self.reserve.len(),
+            JoinStage::Swap => self.party.len() + 1,
+            _ => 0,
+        }
     }
     /// Replaces the ROM's `$F6` hero name (`{HERO}` once upper-cased).
     pub fn hero_text(&self, text: &str) -> String {
@@ -846,6 +1023,14 @@ impl Game {
             self.return_scene = Scene::Battle;
             return;
         }
+        // `$51:$4B18–$4B2E`: the battle write-back raises each surviving
+        // member's evasion tendency by one, saturating at `$FF`, when
+        // `$DB55` holds the victory outcome 0 (`$50:$6CBE`); an escape leaves
+        // 1 or 2 (`$50:$581E`) and a defeat 1 (`$6CE8`). Arena wins count.
+        for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
+            let value = &mut monster.tendencies[crate::combat_rules::TENDENCY_EVASION];
+            *value = value.saturating_add(1);
+        }
         if self.arena_battle() {
             self.finish_arena_match(true, result);
             return;
@@ -860,12 +1045,6 @@ impl Game {
         let standing = self.party.iter().filter(|m| m.hp > 0).count() as u8;
         let share = crate::combat_rules::experience_share(total.max(0) as u32, standing) as i32;
         let farm = crate::combat_rules::farm_experience(total.max(0) as u32) as i32;
-        // `$51:$4B1E–$4B2E`: the battle write-back raises each surviving
-        // member's evasion tendency by one, saturating at `$FF`.
-        for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
-            let value = &mut monster.tendencies[crate::combat_rules::TENDENCY_EVASION];
-            *value = value.saturating_add(1);
-        }
         // Victory `$EC`-`$EE` by the number of opponents (`$50:$5CAE`), then
         // results `$0D` (`$41:$735E`) with the share, unless nothing was
         // earned (`$50:$6150`).
@@ -891,15 +1070,17 @@ impl Game {
         }
         if total > 0 {
             result.push(' ');
+            // `$50:$6172`: `$23` (a full stop) when one member stands, else `$0E`.
             result.push_str(&self.hero_text(&crate::battle::result_text(
-                0x0d,
+                if standing == 1 { 0x23 } else { 0x0e },
                 &share.to_string(),
                 "",
                 "",
             )));
             // `$50:$6208` walks all 20 roster slots: standing party members
-            // get the share, farm monsters a sixteenth of the total (their
-            // level-ups are not announced).
+            // get the share, farm monsters a sixteenth of the total. Party
+            // level-ups are announced (`$50:$62F0` → `$51:$5578`); the farm's
+            // are silent (`$6316` → `$51:$5B31`).
             for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
                 let m = monster.grant_experience(share);
                 if !m.is_empty() {
@@ -908,7 +1089,7 @@ impl Game {
                 }
             }
             for monster in &mut self.reserve {
-                monster.grant_experience(farm);
+                monster.grant_farm_experience(farm);
             }
         }
         if self.story.enabled && self.story.services {

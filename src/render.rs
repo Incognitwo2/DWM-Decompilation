@@ -897,10 +897,28 @@ impl Canvas<'_> {
             self.ui_text(8, 104 + row as i32 * 8, line);
         }
         let last = (g.message_page + 1) * 3 >= g.message_lines().len();
-        if g.pending_join.is_some() && last {
-            self.ui_text(64, 128, "A YES  B NO");
-        } else {
-            self.ui_text(144, 128, ">");
+        match g.pending_join.as_ref().filter(|_| last) {
+            Some(join) if matches!(join.stage, JoinStage::Release | JoinStage::Swap) => {
+                let choices = g.join_choices();
+                let shown = 5usize;
+                let top = join.cursor.saturating_sub(shown - 1);
+                self.window(96, 0, 8, shown as i32 * 2 + 2);
+                for (row, name) in choices.iter().enumerate().skip(top).take(shown) {
+                    let y = 8 + (row - top) as i32 * 16;
+                    self.ui_text(112, y, truncate(name, 5));
+                    if row == join.cursor {
+                        self.ui_text(104, y, ">");
+                    }
+                }
+                self.ui_text(64, 128, "A OK  B BACK");
+            }
+            Some(join) if join.stage == JoinStage::Name => {
+                self.window(96, 56, 8, 4);
+                self.ui_text(104, 64, format!("{}_", join.monster.nickname));
+                self.ui_text(64, 128, "ENTER  DONE");
+            }
+            Some(_) => self.ui_text(64, 128, "A YES  B NO"),
+            None => self.ui_text(144, 128, ">"),
         }
     }
     fn party(&mut self, g: &Game) {

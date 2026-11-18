@@ -236,6 +236,30 @@ impl Game {
             Scene::Message => {
                 // `$50:$5EF9` holds the battle text until `DA82` reports
                 // that the hit animation has finished.
+                let last = (self.message_page + 1) * 3 >= self.message_lines().len();
+                let stage = self.pending_join.as_ref().map(|j| j.stage);
+                if last && !self.battle_anim.busy() {
+                    match stage {
+                        Some(JoinStage::Release | JoinStage::Swap) if up(key) || down(key) => {
+                            self.move_join_cursor(down(key));
+                            return;
+                        }
+                        // `$09:$6120`: letters fill the name; B deletes.
+                        Some(JoinStage::Name) => {
+                            match key {
+                                97..=121 => self.type_join_name(Some(key as u8 as char)),
+                                8 | 27 => self.type_join_name(None),
+                                _ if confirm(key) => {
+                                    self.battle_message = self.answer_join(true);
+                                    self.message_page = 0;
+                                }
+                                _ => {}
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 if (confirm(key) || cancel(key)) && !self.battle_anim.busy() {
                     self.sync_message_page();
                     if (self.message_page + 1) * 3 < self.message_lines().len() {
