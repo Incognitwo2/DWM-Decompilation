@@ -516,6 +516,8 @@ struct Guarding {
     side_step: bool,
     /// Target used Beserker (`$DB08` bit 2): unguarded physical hits double.
     berserk: bool,
+    /// Target's `$DB42` bit 7 (SideStep's low-evasion roll).
+    easy_dodge: bool,
 }
 /// Messages `$93`, `$94` and `$90` (Barrier and MagicWall use [`veil_text`]
 /// or nothing).
@@ -723,6 +725,15 @@ impl Game {
             );
         }
         let helpless = status.helpless();
+        // `$53:$5640`: a target that can act and holds `$DB42` bit 7 easily
+        // dodges any byte-8-bit-7 action before the accuracy roll.
+        if guarding.easy_dodge && s.flags8 & 0x80 != 0 && !helpless {
+            return PhysicalHit {
+                counter,
+                dodged: true,
+                ..PhysicalHit::default()
+            };
+        }
         let word = self.rng.word();
         if !rules::attack_lands(
             s.flags7,
@@ -790,6 +801,7 @@ impl Game {
             critical,
             counter,
             iron: false,
+            dodged: false,
         }
     }
     /// `$58:$5955`: the size class of a target's group for messages (`$DD72`):
@@ -924,7 +936,7 @@ impl Game {
             ..Guarding::default()
         };
 
-        let mut hit = self.physical_hit(
+        let hit = self.physical_hit(
             a.species,
             a.stats.attack,
             a.accuracy_marks,
@@ -941,12 +953,11 @@ impl Game {
         if id == 0x3d {
             self.party[actor].wards.states |= ST_BESERK;
         }
+        // `$52:$7CA9`: the counter comes off first; even a knocked-out
+        // attacker's strike still lands (`$7D22` → `$7D6D`, group 5).
         if let Some(back) = hit.counter.filter(|&n| n > 0) {
             let m = &mut self.party[actor];
             m.hp = (m.hp - back).max(0);
-            if m.hp == 0 {
-                hit.damage = 0;
-            }
         }
         hit
     }
@@ -962,11 +973,12 @@ impl Game {
             iron: d.wards.iron,
             side_step: d.wards.has(ST_SIDE_STEP),
             berserk: d.wards.has(ST_BESERK),
+            easy_dodge: flags & rules::ROUND_EASY_DODGE != 0,
         };
         if id == 0x3d {
             self.enemy_wards.states |= ST_BESERK;
         }
-        let mut hit = self.physical_hit(
+        let hit = self.physical_hit(
             self.enemy().species_id,
             self.enemy().stats.attack,
             self.enemy_accuracy_marks,
@@ -982,9 +994,6 @@ impl Game {
         );
         if let Some(back) = hit.counter.filter(|&n| n > 0) {
             self.enemy_hp = (self.enemy_hp - back).max(0);
-            if self.enemy_hp == 0 {
-                hit.damage = 0;
-            }
         }
         hit
     }
@@ -995,19 +1004,31 @@ impl Game {
         attacker: &str,
         attacker_party: bool,
         fierce: bool,
+        attacker_down: bool,
     ) -> String {
         if hit.iron {
             return iron_text(defender);
         }
-        // The attacker takes the counter as `$82` (`$83` for a party member).
-        match hit.counter {
-            None => String::new(),
-            Some(0) => rom_line(0xd6, defender),
+        if hit.dodged {
+            return rom_line(0x6e, defender);
+        }
+        // The attacker takes the counter as `$82` (`$83` for a party member);
+        // `$52:$7D22` then shows `$E3` + its side when it fell.
+        let mut text = match hit.counter {
+            None => return String::new(),
+            Some(0) => return rom_line(0xd6, defender),
             Some(n) if fierce => {
                 rom_line(0x6a, defender) + &damage_line(attacker, n, attacker_party)
             }
             Some(n) => rom_line(0xd5, defender) + &damage_line(attacker, n, attacker_party),
+        };
+        if attacker_down {
+            text.push_str(&rom_line(
+                if attacker_party { 0xe3 } else { 0xe4 },
+                attacker,
+            ));
         }
+        text
     }
     pub fn party_counter_text(&self, actor: usize, hit: PhysicalHit) -> String {
         Self::counter_text(
@@ -1016,6 +1037,7 @@ impl Game {
             &upper(self.party[actor].display_name()),
             true,
             false,
+            hit.counter.is_some_and(|n| n > 0) && self.party[actor].hp == 0,
         )
     }
     pub fn enemy_counter_text(&self, target: usize, hit: PhysicalHit) -> String {
@@ -1028,6 +1050,7 @@ impl Game {
             &upper(species(self.enemy().species_id).name),
             false,
             fierce,
+            hit.counter.is_some_and(|n| n > 0) && self.enemy_hp == 0,
         )
     }
     pub fn use_skill(&mut self, id: usize, target: usize, in_field: bool) {
@@ -1317,16 +1340,14 @@ impl Game {
                     _ => 1,
                 };
                 for pass in 0..passes {
-                    if self.enemy_hp == 0 {
+                    // A counter that knocked the attacker out ends the passes.
+                    if self.enemy_hp == 0 || self.party[actor].hp == 0 {
                         break;
                     }
                     self.strike_pass = pass;
                     let hit = self.party_physical_hit(actor, id);
                     self.strike_pass = 0;
                     result.push_str(&self.party_counter_text(actor, hit));
-                    if self.party[actor].hp == 0 {
-                        break;
-                    }
                     self.enemy_hp = (self.enemy_hp - hit.damage).max(0);
                     let name = upper(species(self.enemy().species_id).name);
                     if hit.critical {
@@ -1843,8 +1864,15 @@ impl Game {
         // `$54:$4013` record byte 2 (`$DCFC`), so `$58:$5498` re-runs their
         // targeting: HitEnemy (`$58:$642C`) the actor's opposite side, HitAlly
         // (`$6479`) its own side, taking living battler `C899 % count`.
+        // `$53:$49DC` first: an actor whose INT is below 20 (`$DD0B` = 0,
+        // `$51:$47A5`) keeps its fainted target, so the strike lands on no
+        // one. `$4E01`'s tactic/menu test only matters for the party under
+        // the COMMAND tactic and is not modelled.
+        let dull = self.who_intelligence(w) < 20;
         let target = if self.who_hp(planned) > 0 {
             Some(planned)
+        } else if dull {
+            None
         } else if matches!(action, 0x99 | 0x9a) {
             let own_side = action == 0x99;
             let party_side = matches!(w, Who::Party(_)) == own_side;
@@ -2417,16 +2445,14 @@ impl Game {
                                 let hit = self.enemy_physical_hit(victim, id);
                                 self.strike_pass = 0;
                                 result.push_str(&self.enemy_counter_text(victim, hit));
-                                if self.enemy_hp == 0 {
-                                    self.complete_win(result);
-                                    return;
-                                }
                                 self.party[victim].hp = (self.party[victim].hp - hit.damage).max(0);
                                 let who = upper(self.party[victim].display_name());
                                 if hit.critical {
                                     result.push_str(&critical_line());
                                 }
-                                result.push_str(&damage_line(&who, hit.damage, true));
+                                if !hit.dodged {
+                                    result.push_str(&damage_line(&who, hit.damage, true));
+                                }
                                 if self.party[victim].hp == 0 {
                                     result.push_str(&knockout_line(&who, true));
                                 } else if hit.damage > 0 {
@@ -2435,8 +2461,13 @@ impl Game {
                                 if is_physical_rider(id)
                                     && hit.damage > 0
                                     && self.party[victim].hp > 0
+                                    && self.enemy_hp > 0
                                 {
                                     self.affect_party(victim, id, result);
+                                }
+                                if self.enemy_hp == 0 {
+                                    self.complete_win(result);
+                                    return;
                                 }
                             }
                         }
@@ -2535,16 +2566,14 @@ impl Game {
                     };
                     let hit = self.enemy_physical_hit(target, 0x3a);
                     result.push_str(&self.enemy_counter_text(target, hit));
-                    if self.enemy_hp == 0 {
-                        self.complete_win(result);
-                        return;
-                    }
                     self.party[target].hp = (self.party[target].hp - hit.damage).max(0);
                     let who = upper(self.party[target].display_name());
                     if hit.critical {
                         result.push_str(&critical_line());
                     }
-                    result.push_str(&damage_line(&who, hit.damage, true));
+                    if !hit.dodged {
+                        result.push_str(&damage_line(&who, hit.damage, true));
+                    }
                     if self.party[target].hp == 0 {
                         result.push_str(&knockout_line(&who, true));
                     } else if hit.damage > 0 {
@@ -2741,16 +2770,6 @@ impl Game {
                     self.struck(Who::Enemy(self.current_opponent()), 0x3a, &mut woke);
                 }
                 result.push_str(&self.party_counter_text(actor, hit));
-                if self.party[actor].hp == 0 {
-                    result.push_str(&knockout_line(
-                        &upper(self.party[actor].display_name()),
-                        true,
-                    ));
-                    self.battle_message = result;
-                    self.scene = Scene::Message;
-                    self.return_scene = Scene::Battle;
-                    return;
-                }
                 let name = upper(species(self.enemy().species_id).name);
                 if hit.critical {
                     result.push_str(&critical_line());

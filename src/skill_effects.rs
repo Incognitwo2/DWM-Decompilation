@@ -98,6 +98,13 @@ impl Game {
             }
         }
     }
+    /// INT, copied into `$DC13` at battle start (`$51:$45C8`).
+    pub fn who_intelligence(&self, w: Who) -> i32 {
+        match w {
+            Party(i) => self.party[i].stats.intelligence,
+            Enemy(s) => ENEMIES[self.opponent(s).id].stats.intelligence,
+        }
+    }
     fn who_max_hp(&self, w: Who) -> i32 {
         match w {
             Party(i) => self.party[i].stats.hp,
@@ -352,14 +359,12 @@ impl Game {
                 }
             }
         };
-        if self.who_hp(actor) == 0 {
-            return;
-        }
         if hit.critical {
             result.push_str(&critical_line());
         }
         if hit.iron {
             result.push_str(&rom_line(0xba, &self.who_name(target)));
+        } else if hit.dodged {
         } else if hit.damage == 0 {
             let party = matches!(target, Party(_));
             result.push_str(&damage_line(&self.who_name(target), 0, party));
@@ -739,13 +744,11 @@ impl Game {
                 if covered.is_empty() {
                     result.push_str(&rom_line(0xbb, ""));
                 }
-                // Cover's announcement (`$51`) names its ward; Guardian
-                // shows `$80` for each ally.
+                // `$52:$4C31` queues nothing: Cover's announcement (`$51`)
+                // names its ward, Guardian's (`$52`) only the caster; `$80`
+                // appears when a strike is redirected (`$53:$5531`/`$6796`).
                 for w in covered {
                     self.update_wards(w, |x| x.cover = slot);
-                    if id == 0x89 {
-                        result.push_str(&format!(" {}", rom_text(0x80, &a, &self.who_name(w), "")));
-                    }
                 }
             }
             0x3c | 0x3e => {

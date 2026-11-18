@@ -297,13 +297,16 @@ The two passes, both ladders, battle cry and the focus gate match 45,168 + 1,020
 tendencies per monster, roll both passes for party commands, and apply bits 0, 2,
 4 and 6 with their messages.
 
-Guards now make bits 1 and 3 reachable natively; Dodge and SideStep remain unusable,
-so bits 5 and 7 are still never produced.
+Guards make bits 1 and 3 reachable natively. Bit 5 feeds the Dodge redirect.
+Bit 7 is consumed by `$53:$5640`: a target holding it that passes `$2F76` (no
+`$DB02 & $D0`, `$DB05 & $3F` or `$DB07 & $C0` state) dodges any action with record
+byte 8 bit 7 before the accuracy roll, with `$6E`. The port applies this to opponent
+strikes on the party; ordinary opponents never roll the bit.
 
 Still unverified or approximate:
 - The `$DB06/$DB07` state bits are not mapped to native ailments.
-- `$DB55` is overloaded, so evasion growth is applied on ordinary non-arena
-  victories.
+- Easy dodge covers physical strikes; byte-8-bit-7 status skills (Whistle, Ahhh)
+  still reach the target.
 - Bred offspring and older saves use neutral tendencies; the ROM's breeding
   inheritance for these bytes has not been traced.
 - Gift monsters, including the starter, copy their row without the creation roll.
@@ -344,6 +347,11 @@ therefore still lands with its handler damage halved by the counter, and BladeD'
 physical halving applies on top. Bank `$57:$4B90` raises an enemy AI weight while
 an opponent guards (types 1, 3 or 4); the native AI does not model it.
 
+When the counter empties the attacker's HP, `$7CA9` advances to `$7D22`, which
+queues `$E3` ("collapses", party) or `$E4` ("is knocked out", opponent) by the
+attacker's side bit, runs the defeat handling (`$51:$03`) and still falls through
+to group 5, so the strike lands. Multi-hit attacks end there.
+
 The guard reduction matches 19,584 original-byte cases and the counter gate
 6,144. Natively, both sides can use the three guards. Party guards are kept on
 each monster and reset at battle start; opponent guards use snapshot value 11 of
@@ -353,18 +361,16 @@ The guard skill `$8D` was previously handled as the DEF-lowering spell `$1D`
 because both are named "Defence", so it lowered the caster's own DEF. Stat-skill
 checks now use skill IDs.
 
-Approximations:
-- When a counter knocks out the attacker, the native attack stops. The ROM's
-  `$7D22` defeat path is not traced.
-- Guard messages are native text.
+Guard announcements are the ROM's `$28`/`$54`/`$55`.
 
 ## Critical hits and physical skills
 
 Species critical bytes come from `$53:$4025` (party) and `$4102` (non-link enemy),
 221 bytes each. `$5ED9` turns raw 0/1/2/3 into thresholds 0/1/2/4 out of 256.
 Flags8 bit4 enables the ordinary roll. Native attacks and supported physical
-skills use these tables; modifiers for guaranteed-critical and TwinHits state
-remain unimplemented.
+skills use these tables. Massacre, EvilSlash on a helpless target and the
+full-force round bit take the critical path outright; TwinHits doubles instead of
+rolling.
 
 Critical damage `$53:$5941–$5977/$5D73` replaces the ordinary handler result
 with ATK (half ATK for QuadHits). With `q=ATK/10`, the low ten RNG bits are
@@ -669,8 +675,10 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     living battler `$C899 % count` on the actor's opposite side, HitAlly
     (`$6479`) on its own side; the port does the same. Other actions keep the
     first living battler of the target's group (`$47E8`).
-  - Unverified: the `$49DC`/`$4E01` gates (which can keep the fainted target)
-    are not modelled; the port always retargets.
+  - `$53:$49DC` keeps the fainted target when the actor's `$DD0B` class is 0.
+    `$51:$47A5` sets that class from INT (`$DC13`): 0 below 20, 1 below 179,
+    2 otherwise. The port leaves such an actor striking nobody. `$4E01` (an
+    actor under the COMMAND tactic `$81`, `$DD03` = 3) is not modelled.
 - **Battle messages** (`tools/extract_battle_text.py`, local
   `data/battle_text.json`): bank `$4C` entry 0 prints message `$C823` of page
   `$C822` from the page table at `$4C:$4009`; `$F9` arguments 0/`$10`/`$20`
@@ -748,14 +756,15 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     learned skill), `$10` the join prompt, `$16` heads to the farm; loose
     entry `$97` is the wipe-out line. Win/lose `$C3`/`$C4` are arena lines.
   - The port shows the templates in its upper-case style.
-  - Native approximations: releasing a monster for a full roster (`$11`,
-    `$13`/`$14`), swapping with a full party (`$18`) and naming (`$17`) are
-    not ported: the newcomer leaves, goes to the farm or keeps its species
-    name; the join prompt is not saved, so quitting on it loses the monster.
-    Farm level-ups are silent. Guardian shows `$80` per ally. Feeding shows
-    page 1 `$03` (`$04` for BadMeat) for a lone opponent; the gang lines
-    (`$05`-`$08`) and the staff/book items are not wired in. The surprise
-    round is not saved. Enemy AI still picks skills by weight, and opponent
+  - The join flow follows `$51:$5C33`: release for a full roster (`$11`,
+    `$13`/`$14`, refused with `$24` for the last standing lead), the quest
+    question and party swap (`$15`, `$18`, `$19`) and naming (`$17`, four
+    letters). A pending join and the surprise round survive saves. Farm
+    level-ups are silent and learn nothing (`$51:$5B31`). Cover and Guardian
+    queue nothing on cast (`$52:$4C31`); `$80` appears on each redirect.
+    Feeding uses the class lines `$00`-`$08`. Not ported: the INFO entries of
+    the release/swap lists and the egg branch; the release list is party
+    first rather than roster order. Enemy AI still picks skills by weight, and opponent
     cures/revives act on their own side with the party's messages.
 - **Poison** (`$50:$6B5E`), slots 0–7 in order, party first:
   - Ordinary poison (bit 0, `$E1`) deals max HP/16, at least 1. A share of 10

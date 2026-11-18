@@ -359,6 +359,7 @@ fn confused_strikes_on_a_fainted_target_pick_a_random_living_one() {
         g.enemy_hp = 0;
         g.party[0].ailments = Ailments(Ailments::CONFUSED);
         g.party[0].stats.attack = 300;
+        g.party[0].stats.intelligence = 20;
         g.rng = Rng::seeded(seed);
         let name = upper(g.party[0].display_name());
         let Some(text) = g.turn_start(Who::Party(0), &name, Who::Enemy(0)) else {
@@ -377,6 +378,25 @@ fn confused_strikes_on_a_fainted_target_pick_a_random_living_one() {
         assert_eq!(g.enemy_hp, 0, "the fainted target is never struck: {text}");
     }
     assert!(hit[1] && hit[2], "{hit:?}");
+
+    // `$53:$49DC`: below 20 INT the fainted target is kept and nobody is hit.
+    for seed in 0..300 {
+        g.start_formation(&[2, 3, 4]);
+        for slot in 0..3 {
+            g.select_opponent(slot);
+            g.enemy_hp = 999;
+        }
+        g.select_opponent(0);
+        g.enemy_hp = 0;
+        g.party[0].ailments = Ailments(Ailments::CONFUSED);
+        g.party[0].stats.intelligence = 19;
+        g.rng = Rng::seeded(seed);
+        let name = upper(g.party[0].display_name());
+        let _ = g.turn_start(Who::Party(0), &name, Who::Enemy(0));
+        for slot in 1..3 {
+            assert_eq!(g.opponent(slot).hp, 999);
+        }
+    }
 }
 
 #[test]
@@ -605,4 +625,54 @@ fn books_move_one_tendency_each() {
             assert!(others.map(|i| g.party[0].tendencies[i]).all(|v| v == 0x55));
         }
     }
+}
+
+#[test]
+fn easy_dodge_blocks_strikes_and_a_counter_knockout_still_lands() {
+    use dwm_port::combat_rules::*;
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    g.start_battle(Some(2), false);
+    g.resolving_round = true;
+    g.enemy_hp = 999;
+    g.party[0].hp = 500;
+    g.party[0].stats.hp = 500;
+    g.party_round_flags = [ROUND_EASY_DODGE, 0, 0];
+    for seed in 0..50 {
+        g.rng = Rng::seeded(seed);
+        let hit = g.enemy_physical_hit(0, 0x3a);
+        assert!(hit.dodged && hit.damage == 0);
+    }
+    // `$2F76`: a helpless target cannot dodge.
+    g.party[0].ailments = Ailments(Ailments::ASLEEP);
+    g.rng = Rng::seeded(1);
+    assert!(!g.enemy_physical_hit(0, 0x3a).dodged);
+    g.party[0].ailments = Ailments::default();
+    let mut text = String::new();
+    g.party[0].hp = 500;
+    g.enemy_turn(&mut text, false, Some(Some(0x3a)));
+    assert!(text.contains("EASILY DODGES"), "{text}");
+    assert_eq!(g.party[0].hp, 500);
+
+    // `$52:$7D22`: a counter that fells the attacker shows `$E4`; the strike lands.
+    g.party_round_flags = [0; 3];
+    g.party[0].wards.guard = 4;
+    let mut seen = false;
+    for seed in 0..200 {
+        g.enemy_hp = 1;
+        g.party[0].hp = 500;
+        g.rng = Rng::seeded(seed);
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(Some(0x3a)));
+        if g.enemy_hp == 0 && text.contains("IS KNOCKED OUT") {
+            let after = &text[text.find("IS KNOCKED OUT").unwrap()..];
+            assert!(
+                after.contains("DAMAGE PTS") || after.contains("NO DAMAGE"),
+                "{text}"
+            );
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen);
 }

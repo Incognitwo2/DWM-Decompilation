@@ -225,6 +225,8 @@ pub struct PhysicalHit {
     pub counter: Option<i32>,
     /// The target was an iron lump (`$53:$56E8`).
     pub iron: bool,
+    /// The target easily dodged it (`$DB42` bit 7, `$53:$5640`, `$6E`).
+    pub dodged: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroundItem {
