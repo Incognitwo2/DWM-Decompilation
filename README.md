@@ -287,7 +287,7 @@ port.
   party/enemy power fields, elemental and status resistance tables, per-skill
   AI weights, and target modes for supported skills. Save format 12 stores up to
   eight learned skills per monster and still reads the earlier formats. Physical
-  damage modifiers, status coexistence, enemy-row AI behavior, multi-enemy fights,
+  damage modifiers, confused actions, enemy-row AI behavior, multi-enemy fights,
   item skills, and some special-skill details (listed in `docs/ROM_RESEARCH.md`)
   still need closer ROM matching.
 - Breeding data comes from bank `$16`: 825 ordered special recipes at `$4B30`
@@ -321,6 +321,10 @@ Mid-battle guards and wards (Barrier, MagicWall, TwinHits, Ironize) use a simila
 optional `WARDS` line, five values per opponent and roster monster. Other skill
 states (Dodge, SideStep, reflection, seals, Cover partners, ...) follow on an
 optional `STATES` line, a state bitset and cover slot per battler.
+Stacked ailments (`$DB02` bits, StopSpell and stuns) go on an optional
+`AILMENTS` line, one bitset per battler. It is written only when the legacy
+status columns cannot express a set. Earlier builds read those columns, which
+show the most visible ailment, and older saves convert from them.
 Save format 13 adds the ROM room ID and maze cell/shape metadata, so the
 original floor graphics survive a reload. Format 12 preserves the generated floor, stairs, active party member,
 encounter counter, status effects, an unfinished battle/party round, the full

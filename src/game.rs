@@ -47,6 +47,112 @@ impl Default for PlannedAction {
         }
     }
 }
+/// The ailments one battler carries at once. The low byte is the ROM's
+/// `$DB02` byte bit for bit; the high bits hold StopSpell (`$DB03` bit 0),
+/// the stun bits of `$DB05` (bits 0-5) and a transient instant-death mark.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ailments(pub u16);
+impl Ailments {
+    /// `$DB02` bit 0: ordinary poison (`$E1`).
+    pub const POISON: u16 = 1 << 0;
+    /// `$DB02` bit 1: PoisonAir's heavier poison (`$E2`).
+    pub const POISON_AIR: u16 = 1 << 1;
+    /// `$DB02` bits 2-3: the sleep counter.
+    pub const SLEEP_COUNTER: u16 = 3 << 2;
+    pub const CONFUSED: u16 = 1 << 4;
+    pub const CURSED: u16 = 1 << 5;
+    pub const PARALYZED: u16 = 1 << 6;
+    pub const ASLEEP: u16 = 1 << 7;
+    /// `$DB03` bit 0.
+    pub const STOP_SPELL: u16 = 1 << 8;
+    /// `$DB05` bits 0-5, shifted up by 9: one-turn stuns.
+    pub const STUNS: u16 = 0x3f << 9;
+    /// Beat/Defeat/K.O.Dance landed; the caller faints the target.
+    pub const DOOMED: u16 = 1 << 15;
+    pub const ALL: u16 = u16::MAX;
+    pub const NONE: Self = Self(0);
+
+    pub fn has(self, bits: u16) -> bool {
+        self.0 & bits != 0
+    }
+    pub fn set(&mut self, bits: u16) {
+        self.0 |= bits;
+    }
+    pub fn clear(&mut self, bits: u16) {
+        self.0 &= !bits;
+    }
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    /// `$DB05` stun bit `n` (0-5).
+    pub fn stun(n: u8) -> u16 {
+        1 << (9 + n.min(5))
+    }
+    pub fn poisoned(self) -> bool {
+        self.has(Self::POISON | Self::POISON_AIR)
+    }
+    pub fn asleep(self) -> bool {
+        self.has(Self::ASLEEP)
+    }
+    pub fn sleep_counter(self) -> u8 {
+        (self.0 >> 2 & 3) as u8
+    }
+    /// `$52:$4235`: `DB02 |= $8C` puts a monster to sleep at counter 3.
+    pub fn fall_asleep(&mut self) {
+        self.set(Self::ASLEEP | Self::SLEEP_COUNTER);
+    }
+    pub fn set_sleep_counter(&mut self, counter: u8) {
+        self.0 = self.0 & !Self::SLEEP_COUNTER | u16::from(counter.min(3)) << 2;
+    }
+    pub fn wake(&mut self) {
+        self.clear(Self::ASLEEP | Self::SLEEP_COUNTER);
+    }
+    /// Asleep, paralyzed, stunned or confused: EvilSlash's helpless target.
+    pub fn helpless(self) -> bool {
+        self.has(Self::ASLEEP | Self::PARALYZED | Self::STUNS | Self::CONFUSED | Self::DOOMED)
+    }
+    /// Asleep, paralyzed or stunned: the turn start skips the monster.
+    pub fn held(self) -> bool {
+        self.has(Self::ASLEEP | Self::PARALYZED | Self::STUNS)
+    }
+    /// Convert the single native status of saves before `AILMENTS`.
+    pub fn from_legacy(status: u8, turns: u8) -> Self {
+        Self(match status {
+            1 => Self::ASLEEP | u16::from(turns.min(3)) << 2,
+            2 if turns == 0 => Self::PARALYZED,
+            2 => Self::stun(1),
+            3 if turns == 1 => Self::POISON_AIR,
+            3 => Self::POISON,
+            4 => Self::CONFUSED,
+            5 => Self::STOP_SPELL,
+            9 => Self::CURSED,
+            _ => 0,
+        })
+    }
+    /// The most visible ailment as the legacy (status, turns) pair, still
+    /// written so that earlier builds read a sensible state.
+    pub fn to_legacy(self) -> (u8, u8) {
+        if self.asleep() {
+            (1, self.sleep_counter())
+        } else if self.has(Self::PARALYZED) {
+            (2, 0)
+        } else if self.has(Self::STUNS) {
+            (2, 1)
+        } else if self.has(Self::CONFUSED) {
+            (4, 0)
+        } else if self.has(Self::CURSED) {
+            (9, 0)
+        } else if self.has(Self::STOP_SPELL) {
+            (5, 0)
+        } else if self.has(Self::POISON) {
+            (3, 0)
+        } else if self.has(Self::POISON_AIR) {
+            (3, 1)
+        } else {
+            (0, 0)
+        }
+    }
+}
 /// Battle-long protective states held in each slot's `$DB02` block.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wards {
@@ -136,8 +242,7 @@ pub struct PartyMonster {
     pub hp: i32,
     pub mp: i32,
     pub learned_skills: [usize; 8],
-    pub battle_status: u8,
-    pub status_turns: u8,
+    pub ailments: Ailments,
     pub attack_stage: i32,
     pub defense_stage: i32,
     pub agility_stage: i32,
@@ -171,8 +276,7 @@ impl Default for PartyMonster {
             hp: 30,
             mp: 0,
             learned_skills: [255; 8],
-            battle_status: 0,
-            status_turns: 0,
+            ailments: Ailments::NONE,
             attack_stage: 0,
             defense_stage: 0,
             agility_stage: 0,
@@ -234,10 +338,8 @@ impl PartyMonster {
         }
     }
     pub fn reset_battle(&mut self) {
-        if self.battle_status != 3 {
-            self.battle_status = 0;
-        }
-        self.status_turns = 0;
+        // Poison outlasts the battle; everything else ends with it.
+        self.ailments.0 &= Ailments::POISON | Ailments::POISON_AIR;
         self.accuracy_marks = 0;
         self.attack_stage = 0;
         self.defense_stage = 0;
@@ -394,8 +496,7 @@ pub struct Game {
     pub caught_species: [bool; 221],
     pub enemy_hp: i32,
     pub enemy_mp: i32,
-    pub enemy_status: u8,
-    pub enemy_status_turns: u8,
+    pub enemy_ailments: Ailments,
     pub enemy_attack_stage: i32,
     pub enemy_defense_stage: i32,
     pub enemy_agility_stage: i32,
@@ -470,8 +571,7 @@ impl Default for Game {
             caught_species: [false; 221],
             enemy_hp: 8,
             enemy_mp: 0,
-            enemy_status: 0,
-            enemy_status_turns: 0,
+            enemy_ailments: Ailments::NONE,
             enemy_attack_stage: 0,
             enemy_defense_stage: 0,
             enemy_agility_stage: 0,

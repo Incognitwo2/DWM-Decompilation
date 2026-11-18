@@ -233,7 +233,7 @@ impl Game {
                 for m in &mut self.party {
                     m.hp = m.stats.hp;
                     m.mp = m.stats.mp;
-                    m.battle_status = 0;
+                    m.ailments = Ailments::NONE;
                     m.reset_battle();
                 }
                 self.battle_message="YOUR MONSTERS REST. HP AND MP ARE RESTORED. R OPENS FARM STORAGE. B OPENS BREEDING.".into();

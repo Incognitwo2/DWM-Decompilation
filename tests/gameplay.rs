@@ -57,7 +57,7 @@ fn saves_preserve_floor_battle_and_roster_without_clobbering_on_failure() {
     g.active_index = 1;
     g.enter_dungeon();
     g.encounter_counter = 321;
-    g.party[1].battle_status = 3;
+    g.party[1].ailments = Ailments::from_legacy(3, 0);
     g.save_game();
     let mut loaded = resume(&g);
     assert_eq!(loaded.dungeon_map, g.dungeon_map);
@@ -66,8 +66,7 @@ fn saves_preserve_floor_battle_and_roster_without_clobbering_on_failure() {
     assert_eq!(loaded.active_index, 1);
     loaded.start_battle(Some(11), true);
     loaded.enemy_hp = 1;
-    loaded.enemy_status = 1;
-    loaded.enemy_status_turns = 2;
+    loaded.enemy_ailments = Ailments::from_legacy(1, 2);
     loaded.round_acted = 1;
     loaded.save_game();
     let mut resumed = resume(&loaded);
@@ -138,10 +137,20 @@ fn every_legacy_format_remains_readable() {
     g.party[0].agility_stage = -1;
     g.party[0].battle_defense = 225;
     g.party[0].battle_agility = 130;
-    g.party[0].battle_status = 8;
-    g.enemy_status = 8;
     let current = g.encode_save();
-    let lines: Vec<_> = current.lines().collect();
+    // Legacy status 8 (accuracy) has no ailment bit; patch it into the
+    // enemy line's status column and the first party state line.
+    let mut lines: Vec<String> = current.lines().map(String::from).collect();
+    let at = lines
+        .iter()
+        .position(|l| l.starts_with("2 0 ") && l.split(' ').count() == 9)
+        .unwrap();
+    let mut enemy: Vec<_> = lines[at].split(' ').map(String::from).collect();
+    enemy[4] = "8".into();
+    lines[at] = enemy.join(" ");
+    let mut party: Vec<_> = lines[at + 1].split(' ').map(String::from).collect();
+    party[0] = "8".into();
+    lines[at + 1] = party.join(" ");
     for version in 9..=11 {
         let removed = match version {
             9 => 6,
@@ -155,7 +164,7 @@ fn every_legacy_format_remains_readable() {
         let mut loaded = Game::default();
         loaded.decode_save(&text).unwrap();
         assert_eq!(loaded.party[0].accuracy_marks, 1);
-        assert_eq!(loaded.party[0].battle_status, 0);
+        assert_eq!(loaded.party[0].ailments.to_legacy().0, 0);
         assert_eq!(loaded.enemy_accuracy_marks, 1);
         assert_eq!(
             loaded.party[0].defense(),
@@ -233,9 +242,9 @@ fn field_recovery_targets_and_pagination_preserve_encounter_state() {
     g.use_skill(heal, 1, true);
     assert_eq!(g.party[1].hp, before);
     g.party[0].mp = 50;
-    g.party[1].battle_status = 3;
+    g.party[1].ailments = Ailments::from_legacy(3, 0);
     g.use_skill(antidote, 1, true);
-    assert_eq!(g.party[1].battle_status, 0);
+    assert_eq!(g.party[1].ailments.to_legacy().0, 0);
     g.battle_message = "X".repeat(300);
     g.scene = Scene::Message;
     g.return_scene = Scene::Dungeon;
@@ -264,9 +273,9 @@ fn field_inventory_pickups_caps_and_warp() {
     g.party[0].mp = 0;
     g.use_field_item(0, 0);
     assert!((20..=30).contains(&g.party[0].mp));
-    g.party[0].battle_status = 3;
+    g.party[0].ailments = Ailments::from_legacy(3, 0);
     g.use_field_item(0, 0);
-    assert_eq!(g.party[0].battle_status, 0);
+    assert_eq!(g.party[0].ailments.to_legacy().0, 0);
     g.party[0].stats.hp = 999;
     g.use_field_item(0, 0);
     assert_eq!(g.bag[0], 13);
@@ -305,8 +314,7 @@ fn battle_inventory_turns_and_ineligible_items() {
     let (mut g, _dir) = new_game();
     g.enter_dungeon();
     g.start_battle(Some(11), true);
-    g.enemy_status = 2;
-    g.enemy_status_turns = 3;
+    g.enemy_ailments = Ailments::from_legacy(2, 3);
     g.party[0].hp = 1;
     g.bag = vec![1, 13];
     g.handle_key(b'i'.into());
@@ -317,18 +325,23 @@ fn battle_inventory_turns_and_ineligible_items() {
     assert!(g.party[0].hp > 1);
     assert_eq!(g.bag, vec![13]);
     assert_eq!(
-        (g.enemy_status, g.enemy_status_turns),
+        (
+            g.enemy_ailments.to_legacy().0,
+            g.enemy_ailments.to_legacy().1
+        ),
         (0, 0),
         "the stun is spent"
     );
     dismiss(&mut g);
     g.return_scene = Scene::Battle;
-    g.enemy_status = 2;
-    g.enemy_status_turns = 1;
+    g.enemy_ailments = Ailments::from_legacy(2, 1);
     g.use_field_item(0, 0);
     assert_eq!(g.bag, vec![13]);
     assert_eq!(
-        (g.enemy_status, g.enemy_status_turns),
+        (
+            g.enemy_ailments.to_legacy().0,
+            g.enemy_ailments.to_legacy().1
+        ),
         (2, 1),
         "no round passed"
     );
@@ -428,12 +441,12 @@ fn feeding_uses_enemy_power_and_survives_save() {
     let loaded = resume(&g);
     assert_eq!(loaded.scene, Scene::Battle);
     assert_eq!(loaded.recruitment_score, 410);
-    g.enemy_status = 1;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.return_scene = Scene::Battle;
     g.use_field_item(0, 0);
     assert_eq!(g.bag.len(), 1);
     assert_eq!(g.recruitment_score, 410);
-    g.enemy_status = 0;
+    g.enemy_ailments = Ailments::from_legacy(0, 0);
     g.recruitment_score = 1599;
     g.use_field_item(0, 0);
     assert_eq!(g.recruitment_score, 1600);
@@ -456,7 +469,7 @@ fn battle_stats_and_accuracy_are_independent_persistent_effects() {
     m.stats.agility = 80;
     m.battle_defense = 100;
     m.battle_agility = 80;
-    m.battle_status = 3;
+    m.ailments = Ailments::from_legacy(3, 0);
     m.stats.hp = 999;
     m.hp = 999;
     let attack = m.stats.attack;
@@ -466,7 +479,7 @@ fn battle_stats_and_accuracy_are_independent_persistent_effects() {
     assert_eq!(g.party[0].stats.attack, attack);
     assert!(g.affect_party(0, skill("Speed"), &mut result));
     assert_eq!(g.party[0].agility(), 120);
-    assert_eq!(g.party[0].battle_status, 3);
+    assert_eq!(g.party[0].ailments.to_legacy().0, 3);
     for _ in 0..100 {
         if g.party[0].accuracy_marks == 3 {
             break;
@@ -475,15 +488,14 @@ fn battle_stats_and_accuracy_are_independent_persistent_effects() {
         g.affect_party(0, skill("SandStorm"), &mut result);
     }
     assert_eq!(g.party[0].accuracy_marks, 3);
-    g.enemy_status = 1;
-    g.enemy_status_turns = 9;
+    g.enemy_ailments = Ailments::from_legacy(1, 9);
     for _ in 0..5 {
         g.enemy_turn(&mut result, true, None);
     }
     assert_eq!(g.party[0].defense(), 150);
     assert_eq!(g.party[0].agility(), 120);
     assert_eq!(g.party[0].accuracy_marks, 3);
-    assert_eq!(g.party[0].battle_status, 3);
+    assert_eq!(g.party[0].ailments.to_legacy().0, 3);
     g.enemy_accuracy_marks = 2;
     g.save_game();
     let mut loaded = resume(&g);
@@ -513,8 +525,7 @@ fn queued_rounds_resume_and_order_by_agility() {
     g.enter_dungeon();
     g.start_battle(Some(2), false);
     g.enemy_battle_agility = 100;
-    g.enemy_status = 2;
-    g.enemy_status_turns = 5;
+    g.enemy_ailments = Ailments::from_legacy(2, 5);
     let hp = g.enemy_hp;
     g.choose_battle();
     assert_eq!(g.enemy_hp, hp);
@@ -524,16 +535,22 @@ fn queued_rounds_resume_and_order_by_agility() {
     assert_eq!(resumed.planned_actions[0].kind, ActionKind::Fight);
     resumed.choose_battle();
     assert_eq!(resumed.last_round_order, vec![1, 4, 0]);
-    assert_eq!((resumed.enemy_status, resumed.enemy_status_turns), (0, 0));
+    assert_eq!(
+        (
+            resumed.enemy_ailments.to_legacy().0,
+            resumed.enemy_ailments.to_legacy().1
+        ),
+        (0, 0)
+    );
     assert_eq!(resumed.round_acted, 0);
     assert_eq!(resumed.planned_actions[0].kind, ActionKind::None);
     dismiss(&mut resumed);
-    resumed.party[1].battle_status = 2;
-    resumed.party[1].status_turns = 3;
+    resumed.party[1].ailments = Ailments::from_legacy(2, 3);
     resumed.use_skill(skill("Heal"), 0, false);
     resumed.use_skill(skill("Heal"), 0, false);
     assert_eq!(
-        resumed.party[1].battle_status, 0,
+        resumed.party[1].ailments.to_legacy().0,
+        0,
         "the skipped turn spends the stun"
     );
     assert!(resumed.battle_message.contains("CANNOT MOVE"));
@@ -548,8 +565,7 @@ fn queued_items_follow_ids_and_cannot_duplicate_the_last_item() {
     }
     g.enter_dungeon();
     g.start_battle(Some(2), false);
-    g.enemy_status = 1;
-    g.enemy_status_turns = 5;
+    g.enemy_ailments = Ailments::from_legacy(1, 5);
     g.party[0].battle_agility = 511;
     g.party[1].battle_agility = 1;
     g.bag = vec![1, 2];
@@ -579,7 +595,7 @@ fn victory_and_defeat_cancel_pending_actions() {
     g.enemy_battle_agility = 511;
     g.party[0].battle_agility = 1;
     g.party[0].hp = 1;
-    g.party[0].battle_status = 1;
+    g.party[0].ailments = Ailments::from_legacy(1, 0);
     let hp = g.enemy_hp;
     g.choose_battle();
     assert_eq!(g.last_round_order, vec![4]);
@@ -593,8 +609,7 @@ fn victory_and_defeat_cancel_pending_actions() {
     g.party[0].stats.attack = 999;
     g.party[1].battle_agility = 1;
     g.enemy_battle_agility = 1;
-    g.enemy_status = 1;
-    g.enemy_status_turns = 5;
+    g.enemy_ailments = Ailments::from_legacy(1, 5);
     g.enemy_hp = 1;
     g.choose_battle();
     g.choose_battle();
@@ -611,9 +626,9 @@ fn poison_wipe_retreats_and_resets_boss_run() {
     g.start_battle(Some(11), true);
     for m in &mut g.party {
         m.hp = 1;
-        m.battle_status = 3;
+        m.ailments = Ailments::from_legacy(3, 0);
     }
-    g.enemy_status = 1;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     let mut result = String::new();
     g.finish_battle_round(&mut result);
     assert_eq!(g.scene, Scene::Farm);
@@ -633,7 +648,7 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
         g.start_battle(Some(11), true);
         g.enemy_hp = 999;
         g.enemy_battle_defense = 999;
-        g.enemy_status = 1;
+        g.enemy_ailments = Ailments::from_legacy(1, 0);
         g.party[0].mp = 999;
         g.use_skill(id, 0, false);
         assert_eq!(g.battle_message.matches("HIT ").count(), passes);
@@ -642,7 +657,7 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
     g.start_battle(Some(11), true);
     g.enemy_hp = 1;
     g.enemy_battle_defense = 0;
-    g.enemy_status = 1;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.use_skill(0x51, 0, false);
     assert_eq!(g.battle_message.matches("HIT ").count(), 1);
     assert_eq!(g.enemy_hp, 0);
@@ -655,7 +670,7 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
         g.enemy_mp = 999;
         for m in &mut g.party {
             m.hp = 1;
-            m.battle_status = 1;
+            m.ailments = Ailments::from_legacy(1, 0);
             m.battle_defense = 0;
         }
         let mut result = String::new();
@@ -677,7 +692,7 @@ fn critical_hits_bypass_defense_and_evil_slash_targets_helpless_foes() {
     g.enter_dungeon();
     g.start_battle(Some(2), false);
     g.enemy_battle_defense = 999;
-    g.enemy_status = 1;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.party[0].stats.attack = 200;
     g.rng = Rng::seeded(158);
     let mut criticals = 0;
@@ -718,27 +733,27 @@ fn physical_ailment_immunity_and_boss_protection_preserve_damage() {
         g.start_battle(Some(eid), false);
         g.enemy_hp = 999;
         g.enemy_battle_defense = 0;
-        g.enemy_status = 1;
+        g.enemy_ailments = Ailments::from_legacy(1, 0);
         g.rng = Rng::seeded(72);
         g.resolving_round = true;
         g.use_skill(id, 0, false);
         assert!(g.enemy_hp < 999);
-        assert_eq!(g.enemy_status, 1);
+        assert_eq!(g.enemy_ailments.to_legacy().0, 1);
         g.resolving_round = false;
     }
     g.start_battle(Some(11), true);
     g.enemy_hp = 999;
     g.enemy_battle_defense = 0;
-    g.enemy_status = 1;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.resolving_round = true;
     g.use_skill(0x69, 0, false);
     assert!(g.enemy_hp < 999);
-    assert_eq!(g.enemy_status, 1);
+    assert_eq!(g.enemy_ailments.to_legacy().0, 1);
     assert!(g.battle_message.contains("BOSS RESISTS PARALYSIS"));
     g.resolving_round = false;
     for id in [0x67, 0x68, 0x69] {
         g.start_battle(Some(2), false);
-        g.party[0].battle_status = 1;
+        g.party[0].ailments = Ailments::from_legacy(1, 0);
         g.party[0].hp = 999;
         g.enemy_mp = 999;
         g.rng = Rng::seeded(72);
@@ -811,8 +826,7 @@ fn keyboard_gate_to_boss_to_farm_loop() {
     g.party[0].stats.attack = 999;
     g.party[0].battle_agility = 511;
     g.enemy_hp = 1;
-    g.enemy_status = 1;
-    g.enemy_status_turns = 5;
+    g.enemy_ailments = Ailments::from_legacy(1, 5);
     g.enemy_battle_agility = 1;
     g.handle_key(13);
     assert_eq!(g.return_scene, Scene::Farm);

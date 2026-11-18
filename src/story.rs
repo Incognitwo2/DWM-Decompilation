@@ -836,7 +836,7 @@ impl Game {
                 for m in self.party.iter_mut().chain(self.reserve.iter_mut()) {
                     m.hp = m.stats.hp;
                     m.mp = m.stats.mp;
-                    m.battle_status = 0;
+                    m.ailments = Ailments::NONE;
                     m.reset_battle();
                 }
             }

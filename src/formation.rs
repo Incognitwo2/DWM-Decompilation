@@ -6,8 +6,9 @@ pub struct Opponent {
     pub id: usize,
     pub hp: i32,
     pub mp: i32,
-    pub status: u8,
-    pub turns: u8,
+    /// Snapshot value 3, with value 4 = -1 marking the bitset; older
+    /// snapshots hold the legacy (status, turns) pair there.
+    pub ailments: Ailments,
     pub attack: i32,
     pub defense: i32,
     pub agility: i32,
@@ -23,8 +24,8 @@ impl Opponent {
             self.id as i32,
             self.hp,
             self.mp,
-            i32::from(self.status),
-            i32::from(self.turns),
+            self.ailments.0 as i16 as i32,
+            -1,
             self.attack,
             self.defense,
             self.agility,
@@ -62,8 +63,7 @@ impl Game {
             id: self.enemy_id,
             hp: self.enemy_hp,
             mp: self.enemy_mp,
-            status: self.enemy_status,
-            turns: self.enemy_status_turns,
+            ailments: self.enemy_ailments,
             attack: self.enemy_attack_stage,
             defense: self.enemy_defense_stage,
             agility: self.enemy_agility_stage,
@@ -89,8 +89,11 @@ impl Game {
             id: v[0] as usize,
             hp: v[1],
             mp: v[2],
-            status: v[3] as u8,
-            turns: v[4] as u8,
+            ailments: if v[4] == -1 {
+                Ailments(v[3] as u16)
+            } else {
+                Ailments::from_legacy(v[3] as u8, v[4] as u8)
+            },
             attack: v[5],
             defense: v[6],
             agility: v[7],
@@ -117,8 +120,7 @@ impl Game {
         self.enemy_id = m.id;
         self.enemy_hp = m.hp;
         self.enemy_mp = m.mp;
-        self.enemy_status = m.status;
-        self.enemy_status_turns = m.turns;
+        self.enemy_ailments = m.ailments;
         self.enemy_attack_stage = m.attack;
         self.enemy_defense_stage = m.defense;
         self.enemy_agility_stage = m.agility;
@@ -161,8 +163,7 @@ impl Game {
             id: row,
             hp: e.stats.hp.max(1),
             mp: e.stats.mp,
-            status: 0,
-            turns: 0,
+            ailments: Ailments::NONE,
             attack: 0,
             defense: 0,
             agility: 0,
@@ -190,8 +191,7 @@ impl Game {
                 id,
                 hp: e.stats.hp.max(1),
                 mp: e.stats.mp,
-                status: 0,
-                turns: 0,
+                ailments: Ailments::NONE,
                 attack: 0,
                 defense: 0,
                 agility: 0,

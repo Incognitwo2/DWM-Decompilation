@@ -42,7 +42,7 @@ fn full_force_forces_the_critical_path_and_battle_cry_multiplies() {
     g.enter_dungeon();
     g.start_battle(Some(2), false);
     g.enemy_battle_defense = 999;
-    g.enemy_status = 1;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.party[0].stats.attack = 200;
     g.acting_flags = rules::ROUND_FULL_FORCE;
     for _ in 0..200 {
@@ -89,7 +89,7 @@ fn celestial_light_skips_mp_and_focus_lands_unless_immune() {
         g.acting_flags = rules::ROUND_FOCUS;
         let mut text = String::new();
         assert!(g.affect_enemy(sleep, &mut text), "seed {seed}: {text}");
-        assert_eq!(g.enemy_status, 1);
+        assert_eq!(g.enemy_ailments.to_legacy().0, 1);
     }
     let immune = ENEMIES
         .iter()

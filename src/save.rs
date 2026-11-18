@@ -132,8 +132,8 @@ impl Game {
             u8::from(self.boss_encounter),
             if battle { self.enemy_hp } else { 0 },
             if battle { self.enemy_mp } else { 0 },
-            self.enemy_status,
-            self.enemy_status_turns,
+            self.enemy_ailments.to_legacy().0,
+            self.enemy_ailments.to_legacy().1,
             self.enemy_attack_stage,
             self.enemy_defense_stage,
             self.enemy_agility_stage
@@ -143,7 +143,11 @@ impl Game {
             writeln!(
                 s,
                 "{} {} {} {} {}",
-                m.battle_status, m.status_turns, m.attack_stage, m.defense_stage, m.agility_stage
+                m.ailments.to_legacy().0,
+                m.ailments.to_legacy().1,
+                m.attack_stage,
+                m.defense_stage,
+                m.agility_stage
             )
             .unwrap();
         }
@@ -238,6 +242,21 @@ impl Game {
             s.push_str("STATES");
             for wards in all() {
                 write!(s, " {} {}", wards.states, wards.cover).unwrap();
+            }
+            s.push('\n');
+        }
+        // Optional full ailment sets, written only when the legacy columns
+        // above cannot express them (`Ailments::from_legacy`).
+        let ailments =
+            || std::iter::once(self.enemy_ailments).chain(roster.iter().map(|m| m.ailments));
+        let lossy = |a: Ailments| {
+            let (status, turns) = a.to_legacy();
+            Ailments::from_legacy(status, turns) != a
+        };
+        if ailments().any(lossy) {
+            s.push_str("AILMENTS");
+            for a in ailments() {
+                write!(s, " {}", a.0).unwrap();
             }
             s.push('\n');
         }
@@ -353,8 +372,9 @@ impl Game {
         self.boss_encounter = false;
         self.enemy_hp = 0;
         self.enemy_mp = 0;
-        self.enemy_status = 0;
-        self.enemy_status_turns = 0;
+        self.enemy_ailments = Ailments::NONE;
+        let mut enemy_legacy = (0, 0);
+        let mut legacy = vec![(0u8, 0u8); roster.len()];
         self.enemy_attack_stage = 0;
         self.enemy_defense_stage = 0;
         self.enemy_agility_stage = 0;
@@ -397,18 +417,16 @@ impl Game {
             self.enemy_hp = r.bounded(0, self.enemy().stats.hp)?;
             self.enemy_mp = r.bounded(0, self.enemy().stats.mp)?;
             let e = r.state()?;
-            self.enemy_status = e[0] as u8;
-            self.enemy_status_turns = e[1] as u8;
+            enemy_legacy = (e[0] as u8, e[1] as u8);
             self.enemy_attack_stage = e[2];
             self.enemy_defense_stage = e[3];
             self.enemy_agility_stage = e[4];
             if saved_scene == 2 && self.enemy_hp == 0 {
                 return Err("Saved battle has no opponent".into());
             }
-            for m in &mut roster {
+            for (m, legacy) in roster.iter_mut().zip(&mut legacy) {
                 let a = r.state()?;
-                m.battle_status = a[0] as u8;
-                m.status_turns = a[1] as u8;
+                *legacy = (a[0] as u8, a[1] as u8);
                 m.attack_stage = a[2];
                 m.defense_stage = a[3];
                 m.agility_stage = a[4];
@@ -455,15 +473,8 @@ impl Game {
             for m in &mut roster {
                 m.battle_defense = staged(m.stats.defense, m.defense_stage).min(999);
                 m.battle_agility = staged(m.stats.agility, m.agility_stage).min(511);
-                if matches!(m.battle_status, 6 | 7) {
-                    m.battle_status = 0;
-                    m.status_turns = 0;
-                }
             }
-            if matches!(self.enemy_status, 6 | 7) {
-                self.enemy_status = 0;
-                self.enemy_status_turns = 0;
-            }
+            // Legacy Sap/Slow states 6/7 drop out in `Ailments::from_legacy`.
         }
         self.planned_actions = [PlannedAction::default(); 3];
         if version >= 11 {
@@ -496,18 +507,18 @@ impl Game {
                 m.accuracy_marks = r.bounded(0, 3)? as u8;
             }
         } else {
-            for m in &mut roster {
-                if m.battle_status == 8 {
+            for (m, legacy) in roster.iter_mut().zip(&legacy) {
+                if legacy.0 == 8 {
                     m.accuracy_marks = 1;
-                    m.battle_status = 0;
-                    m.status_turns = 0;
                 }
             }
-            if self.enemy_status == 8 {
+            if enemy_legacy.0 == 8 {
                 self.enemy_accuracy_marks = 1;
-                self.enemy_status = 0;
-                self.enemy_status_turns = 0;
             }
+        }
+        self.enemy_ailments = Ailments::from_legacy(enemy_legacy.0, enemy_legacy.1);
+        for (m, legacy) in roster.iter_mut().zip(&legacy) {
+            m.ailments = Ailments::from_legacy(legacy.0, legacy.1);
         }
         self.rom_room = if version >= 13 {
             let id = r.bounded(0, 106)? as usize;
@@ -586,6 +597,13 @@ impl Game {
                 read(&mut r, &mut monster.wards)?;
             }
         }
+        if r.0.clone().next() == Some("AILMENTS") {
+            r.get::<String>()?;
+            self.enemy_ailments = Ailments(r.bounded(0, 0xffff)? as u16);
+            for monster in &mut roster {
+                monster.ailments = Ailments(r.bounded(0, 0xffff)? as u16);
+            }
+        }
         if self.story.get(0xf7f2) == 0
             && self
                 .planned_actions
@@ -629,7 +647,6 @@ impl Game {
                 || m.hp > row.stats.hp.max(1)
                 || m.mp < 0
                 || m.mp > row.stats.mp
-                || m.status > 10
                 || !(-3..=3).contains(&m.attack)
                 || !(-3..=3).contains(&m.defense)
                 || !(-3..=3).contains(&m.agility)

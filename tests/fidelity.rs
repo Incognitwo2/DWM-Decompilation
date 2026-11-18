@@ -413,7 +413,7 @@ fn defeat_returns_to_the_original_castle_recovery_event() {
     g.reserve.push(g.party[0].clone());
     g.reserve[0].hp = 1;
     g.reserve[0].mp = 0;
-    g.reserve[0].battle_status = 3;
+    g.reserve[0].ailments = Ailments::from_legacy(3, 0);
     g.set_gold(99999);
     g.bag = vec![1, 19, 30, 38, 39, 41, 43, 1];
     g.enter_dungeon();
@@ -421,7 +421,7 @@ fn defeat_returns_to_the_original_castle_recovery_event() {
     for m in &mut g.party {
         m.hp = 0;
         m.mp = 0;
-        m.battle_status = 3;
+        m.ailments = Ailments::from_legacy(3, 0);
     }
     g.story.services = true;
     let mut message = String::new();
@@ -455,7 +455,7 @@ fn defeat_returns_to_the_original_castle_recovery_event() {
         g.party
             .iter()
             .chain(&g.reserve)
-            .all(|m| { m.hp == m.stats.hp && m.mp == m.stats.mp && m.battle_status == 0 })
+            .all(|m| { m.hp == m.stats.hp && m.mp == m.stats.mp && m.ailments.to_legacy().0 == 0 })
     );
     assert_eq!(g.bag, vec![30, 38, 39, 41, 43, 1]); // original consolation Herb
     assert_eq!(g.scene, Scene::Farm);

@@ -164,19 +164,19 @@ fn demagic_breaks_wards_and_surge_cures() {
         states: ST_BOUNCE | ST_EERIE | ST_DODGE,
         ..Wards::default()
     };
-    g.enemy_status = 5;
+    g.enemy_ailments = Ailments::from_legacy(5, 0);
     g.use_skill(0x80, 0, false);
     assert!(!g.enemy_wards.barrier && !g.enemy_wards.magic_wall);
     assert_eq!(
         g.enemy_wards.states, ST_DODGE,
         "Dodge survives the $DB08 & $3D mask"
     );
-    assert_eq!(g.enemy_status, 0);
+    assert_eq!(g.enemy_ailments.to_legacy().0, 0);
     g.scene = Scene::Battle;
-    g.party[0].battle_status = 3;
+    g.party[0].ailments = Ailments::from_legacy(3, 0);
     g.party[0].battle_defense = 1;
     g.use_skill(0x81, 0, false);
-    assert_eq!(g.party[0].battle_status, 0);
+    assert_eq!(g.party[0].ailments.to_legacy().0, 0);
     assert_eq!(g.party[0].battle_defense, g.party[0].stats.defense);
 }
 
@@ -248,8 +248,7 @@ fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
     let (mut woke, mut counted) = (false, false);
     for seed in 0..60 {
         g.rng = Rng::seeded(seed);
-        g.enemy_status = 1;
-        g.enemy_status_turns = 3;
+        g.enemy_ailments = Ailments::from_legacy(1, 3);
         let hp = g.party[0].hp;
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(None));
@@ -257,21 +256,26 @@ fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
             g.party[0].hp, hp,
             "a sleeper loses its turn even when it wakes: {text}"
         );
-        match g.enemy_status {
+        match g.enemy_ailments.to_legacy().0 {
             0 => woke |= text.contains("WAKES UP"),
-            1 => counted |= g.enemy_status_turns == 2 && text.contains("IS ASLEEP"),
+            1 => counted |= g.enemy_ailments.to_legacy().1 == 2 && text.contains("IS ASLEEP"),
             other => panic!("{other}"),
         }
     }
     assert!(woke && counted);
     // Counter 0 always wakes; the end of the round leaves sleep alone.
-    g.enemy_status = 1;
-    g.enemy_status_turns = 0;
+    g.enemy_ailments = Ailments::from_legacy(1, 0);
     let mut text = String::new();
     g.finish_battle_round(&mut text);
-    assert_eq!((g.enemy_status, g.enemy_status_turns), (1, 0));
+    assert_eq!(
+        (
+            g.enemy_ailments.to_legacy().0,
+            g.enemy_ailments.to_legacy().1
+        ),
+        (1, 0)
+    );
     g.enemy_turn(&mut text, false, Some(None));
-    assert_eq!(g.enemy_status, 0);
+    assert_eq!(g.enemy_ailments.to_legacy().0, 0);
     // A landed Sleep starts at counter 3, and an existing sleeper is refused.
     let target = ENEMIES
         .iter()
@@ -281,7 +285,13 @@ fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
     g.rng = Rng::seeded(1);
     let mut text = String::new();
     while !g.affect_enemy(sleep, &mut text) {}
-    assert_eq!((g.enemy_status, g.enemy_status_turns), (1, 3));
+    assert_eq!(
+        (
+            g.enemy_ailments.to_legacy().0,
+            g.enemy_ailments.to_legacy().1
+        ),
+        (1, 3)
+    );
     assert!(!g.affect_enemy(sleep, &mut text));
     assert!(text.contains("ALREADY SLEEPING"));
 }
@@ -295,8 +305,7 @@ fn physical_hits_can_wake_sleepers_and_snap_confusion() {
     for seed in 0..200 {
         g.rng = Rng::seeded(seed);
         g.enemy_hp = 999;
-        g.enemy_status = 1;
-        g.enemy_status_turns = 3;
+        g.enemy_ailments = Ailments::from_legacy(1, 3);
         let mut text = String::new();
         g.who_strike(
             dwm_port::skill_effects::Who::Party(0),
@@ -305,7 +314,7 @@ fn physical_hits_can_wake_sleepers_and_snap_confusion() {
             &mut text,
         );
         if g.enemy_hp < 999 {
-            if g.enemy_status == 0 {
+            if g.enemy_ailments.to_legacy().0 == 0 {
                 woke += 1;
                 assert!(text.contains("WAKES UP"), "{text}");
             } else {
@@ -325,27 +334,35 @@ fn ailments_last_until_cured_and_poison_uses_the_rom_formula() {
         g.party.push(g.party[0].clone());
     }
     // Confusion and curse never wear off at the round end.
-    g.enemy_status = 4;
-    g.enemy_status_turns = 0;
-    g.party[0].battle_status = 9;
-    g.party[0].status_turns = 0;
+    g.enemy_ailments = Ailments::from_legacy(4, 0);
+    g.party[0].ailments = Ailments::from_legacy(9, 0);
     g.party[0].stats.hp = 999;
-    g.party[1].battle_status = 3;
-    g.party[1].status_turns = 1;
+    g.party[1].ailments = Ailments::from_legacy(3, 1);
     g.party[1].stats.hp = 600;
     g.party[1].hp = 600;
     for _ in 0..5 {
         let mut text = String::new();
         g.finish_battle_round(&mut text);
     }
-    assert_eq!((g.enemy_status, g.party[0].battle_status), (4, 9));
+    assert_eq!(
+        (
+            g.enemy_ailments.to_legacy().0,
+            g.party[0].ailments.to_legacy().0
+        ),
+        (4, 9)
+    );
     // PoisonAir: max HP/6 = 100 caps to 30..=40 a round.
     let lost = 600 - g.party[1].hp;
     assert!((150..=200).contains(&lost), "{lost}");
-    assert_eq!((g.party[1].battle_status, g.party[1].status_turns), (3, 1));
+    assert_eq!(
+        (
+            g.party[1].ailments.to_legacy().0,
+            g.party[1].ailments.to_legacy().1
+        ),
+        (3, 1)
+    );
     // Ordinary poison on a small monster: max HP/16, at least 1.
-    g.enemy_status = 3;
-    g.enemy_status_turns = 0;
+    g.enemy_ailments = Ailments::from_legacy(3, 0);
     g.enemy_hp = 50;
     let max = g.enemy().stats.hp;
     let mut text = String::new();
@@ -358,10 +375,8 @@ fn ailments_last_until_cured_and_poison_uses_the_rom_formula() {
         assert!((10..=15).contains(&lost), "{lost}");
     }
     // A landed Paralyze never counts down; a party all paralyzed loses.
-    g.party[0].battle_status = 2;
-    g.party[0].status_turns = 0;
-    g.party[1].battle_status = 2;
-    g.party[1].status_turns = 0;
+    g.party[0].ailments = Ailments::from_legacy(2, 0);
+    g.party[1].ailments = Ailments::from_legacy(2, 0);
     g.party[1].hp = 600;
     let mut text = String::new();
     g.finish_battle_round(&mut text);
@@ -379,8 +394,7 @@ fn poison_air_upgrades_poison_and_poison_gas_refuses_it() {
         })
         .unwrap();
     g.start_battle(Some(target), false);
-    g.enemy_status = 3;
-    g.enemy_status_turns = 0;
+    g.enemy_ailments = Ailments::from_legacy(3, 0);
     let mut text = String::new();
     assert!(!g.affect_enemy(skill("PoisonGas"), &mut text));
     assert!(text.contains("ALREADY POISONED"));
@@ -389,7 +403,13 @@ fn poison_air_upgrades_poison_and_poison_gas_refuses_it() {
     let rank = species(g.enemy().species_id).resistances[SKILLS[air].status_id as usize - 1];
     if rank < 3 {
         while !g.affect_enemy(air, &mut text) {}
-        assert_eq!((g.enemy_status, g.enemy_status_turns), (3, 1));
+        assert_eq!(
+            (
+                g.enemy_ailments.to_legacy().0,
+                g.enemy_ailments.to_legacy().1
+            ),
+            (3, 1)
+        );
         assert!(!g.affect_enemy(air, &mut text));
     }
 }
@@ -403,28 +423,35 @@ fn stuns_skip_the_next_turn_even_across_the_round_end() {
     let (mut g, _dir) = battle_game();
     g.resolving_round = false;
     // Stunned after acting: the round end keeps the stun for the next turn.
-    g.enemy_status = 2;
-    g.enemy_status_turns = 1;
+    g.enemy_ailments = Ailments::from_legacy(2, 1);
     let mut text = String::new();
     g.finish_battle_round(&mut text);
-    assert_eq!((g.enemy_status, g.enemy_status_turns), (2, 1));
+    assert_eq!(
+        (
+            g.enemy_ailments.to_legacy().0,
+            g.enemy_ailments.to_legacy().1
+        ),
+        (2, 1)
+    );
     let hp = g.party[0].hp;
     let mut text = String::new();
     g.enemy_turn(&mut text, false, Some(None));
     assert!(text.contains("CANNOT MOVE"), "{text}");
     assert_eq!(g.party[0].hp, hp);
-    assert_eq!(g.enemy_status, 0, "the skipped turn spends the stun");
+    assert_eq!(
+        g.enemy_ailments.to_legacy().0,
+        0,
+        "the skipped turn spends the stun"
+    );
     // Paralysis (no counter) survives the skipped turn; StopSpell never ages.
-    g.enemy_status = 2;
-    g.enemy_status_turns = 0;
+    g.enemy_ailments = Ailments::from_legacy(2, 0);
     g.enemy_turn(&mut text, false, Some(None));
-    assert_eq!(g.enemy_status, 2);
-    g.party[0].battle_status = 5;
-    g.party[0].status_turns = 0;
+    assert_eq!(g.enemy_ailments.to_legacy().0, 2);
+    g.party[0].ailments = Ailments::from_legacy(5, 0);
     for _ in 0..4 {
         g.finish_battle_round(&mut text);
     }
-    assert_eq!(g.party[0].battle_status, 5);
+    assert_eq!(g.party[0].ailments.to_legacy().0, 5);
 }
 
 #[test]
@@ -433,8 +460,7 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
     let (mut seen, mut quiet) = ([false; 4], 0);
     for seed in 0..400 {
         g.rng = Rng::seeded(seed);
-        g.enemy_status = 9;
-        g.enemy_status_turns = 0;
+        g.enemy_ailments = Ailments::from_legacy(9, 0);
         g.enemy_hp = g.enemy().stats.hp;
         g.enemy_mp = g.enemy().stats.mp;
         g.party[0].hp = 999;
@@ -453,11 +479,11 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
             || (text.contains("IS CURSED") && g.enemy().stats.mp / 6 == 0)
         {
             seen[2] = true;
-        } else if g.enemy_status == 4 {
+        } else if g.enemy_ailments.to_legacy().0 == 4 {
             seen[3] = true;
         } else {
             quiet += 1;
-            assert_eq!(g.enemy_status, 9, "{text}");
+            assert_eq!(g.enemy_ailments.to_legacy().0, 9, "{text}");
         }
     }
     // $C899 < $40 fires a quarter of the time; $C89A splits it four ways.
@@ -472,10 +498,114 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
         g.party[0].hp = 0;
         g.party[1].hp = 999;
         g.rng = Rng::seeded(seed);
-        g.enemy_status = 9;
+        g.enemy_ailments = Ailments::from_legacy(9, 0);
         g.enemy_hp = max;
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(None));
         assert!(!text.contains("HP FROM"), "{text}");
     }
+}
+
+#[test]
+fn ailments_stack_like_the_rom_bits_and_survive_saves() {
+    let (mut g, _dir) = battle_game();
+    let target = ENEMIES
+        .iter()
+        .position(|r| {
+            let res = species(r.species_id).resistances;
+            r.stats.hp > 0
+                && ["Sleep", "PoisonGas", "Curse"]
+                    .iter()
+                    .all(|n| res[SKILLS[skill(n)].status_id as usize - 1] == 0)
+        })
+        .unwrap();
+    g.start_battle(Some(target), false);
+    g.enemy_hp = 999.min(g.enemy().stats.hp);
+    for name in ["PoisonGas", "Curse", "Sleep"] {
+        g.rng = Rng::seeded(5);
+        let mut text = String::new();
+        while !g.affect_enemy(skill(name), &mut text) {}
+    }
+    let all = Ailments::POISON | Ailments::CURSED | Ailments::ASLEEP | Ailments::SLEEP_COUNTER;
+    assert_eq!(
+        g.enemy_ailments,
+        Ailments(all),
+        "each skill adds its own bit"
+    );
+    // Poison keeps hurting a sleeper.
+    let hp = g.enemy_hp;
+    let mut text = String::new();
+    g.finish_battle_round(&mut text);
+    assert!(g.enemy_hp < hp && g.enemy_ailments.asleep(), "{text}");
+    // The full set round-trips; the legacy columns keep the visible one.
+    g.resolving_round = false;
+    g.scene = Scene::Battle;
+    let saved = g.encode_save();
+    assert!(saved.contains(&format!("AILMENTS {all}")), "{saved}");
+    let mut loaded = Game::default();
+    loaded.decode_save(&saved).unwrap();
+    assert_eq!(loaded.enemy_ailments, Ailments(all));
+    let legacy = saved
+        .lines()
+        .filter(|l| !l.starts_with("AILMENTS"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let mut old = Game::default();
+    old.decode_save(&legacy).unwrap();
+    assert_eq!(
+        old.enemy_ailments,
+        Ailments::from_legacy(1, 3),
+        "sleep shows first"
+    );
+}
+
+#[test]
+fn turn_start_follows_the_rom_order_and_cures_use_their_masks() {
+    let (mut g, _dir) = battle_game();
+    let me = fx::Who::Enemy(0);
+    // Paralysis is checked before sleep: the sleep counter is untouched.
+    g.enemy_ailments = Ailments(Ailments::PARALYZED | Ailments::ASLEEP | Ailments::SLEEP_COUNTER);
+    let text = g.turn_start(me, "FOE").unwrap();
+    assert!(text.contains("PARALYZED"), "{text}");
+    assert_eq!(g.enemy_ailments.sleep_counter(), 3);
+    // Any skipped turn spends the stun bits too.
+    g.enemy_ailments = Ailments(Ailments::ASLEEP | Ailments::stun(2));
+    g.turn_start(me, "FOE").unwrap();
+    assert!(!g.enemy_ailments.has(Ailments::STUNS));
+    // NumbOff (`& $33`) lifts sleep and paralysis but leaves poison, curse
+    // and confusion.
+    g.party[0].ailments = Ailments(
+        Ailments::ASLEEP
+            | Ailments::SLEEP_COUNTER
+            | Ailments::PARALYZED
+            | Ailments::POISON
+            | Ailments::CURSED
+            | Ailments::CONFUSED,
+    );
+    g.party[0].mp = 99;
+    g.use_skill(skill("NumbOff"), 0, false);
+    assert_eq!(
+        g.party[0].ailments,
+        Ailments(Ailments::POISON | Ailments::CURSED | Ailments::CONFUSED),
+        "{}",
+        g.battle_message
+    );
+    // A waking hit clears sleep and confusion together (`& $63`).
+    g.enemy_ailments = Ailments(Ailments::ASLEEP | Ailments::CONFUSED | Ailments::POISON);
+    g.party[0].stats.attack = 300;
+    g.enemy_battle_defense = 0;
+    let mut woke = false;
+    for seed in 0..200 {
+        g.rng = Rng::seeded(seed);
+        g.enemy_hp = 999;
+        let mut text = String::new();
+        g.struck(me, 0x3a, &mut text);
+        if !g.enemy_ailments.asleep() {
+            woke = true;
+            assert_eq!(g.enemy_ailments, Ailments(Ailments::POISON));
+            break;
+        }
+    }
+    assert!(woke);
 }

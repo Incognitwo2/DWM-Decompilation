@@ -13,8 +13,8 @@ pub fn is_stat_skill(id: usize) -> bool {
 pub fn is_physical_rider(id: usize) -> bool {
     (0x67..=0x69).contains(&id)
 }
-fn spell_blocked(status: u8, s: Skill) -> bool {
-    status == 5 && (s.damage_class == 4 || matches!(s.category >> 4, 2 | 3))
+fn spell_blocked(ailments: Ailments, s: Skill) -> bool {
+    ailments.has(Ailments::STOP_SPELL) && (s.damage_class == 4 || matches!(s.category >> 4, 2 | 3))
 }
 pub fn battle_skill_supported(id: usize) -> bool {
     if id >= 218 {
@@ -145,20 +145,6 @@ pub fn battle_skill_supported(id: usize) -> bool {
                 | "WarCry"
         )
 }
-/// Apply one sleeping turn (`$53:$4AEB`): wake (`$DB`) or count down.
-fn sleep_text(name: &str, outcome: Option<u8>, state: &mut u8, turns: &mut u8) -> String {
-    match outcome {
-        None => {
-            *state = 0;
-            *turns = 0;
-            format!("{name} WAKES UP.")
-        }
-        Some(left) => {
-            *turns = left;
-            format!("{name} IS ASLEEP.")
-        }
-    }
-}
 /// MP an enemy pays for `id`; `mp 999` skills take everything left.
 fn enemy_skill_cost(id: usize, mp: i32) -> Option<i32> {
     let cost = SKILLS[id].mp_cost;
@@ -236,10 +222,29 @@ fn apply_stat_skill(
     }
     before != after
 }
+/// The `$DB02`/`$DB03`/`$DB05` bit an ailment skill sets.
+fn ailment_bit(name: &str) -> Option<u16> {
+    Some(match name {
+        "Sleep" | "SleepAll" | "NapAttack" | "SleepAir" => Ailments::ASLEEP,
+        "Paralyze" | "PalsyAir" => Ailments::PARALYZED,
+        "PoisonHit" | "PoisonGas" => Ailments::POISON,
+        "PoisonAir" => Ailments::POISON_AIR,
+        "PaniDance" | "PanicAll" => Ailments::CONFUSED,
+        "StopSpell" => Ailments::STOP_SPELL,
+        "Curse" => Ailments::CURSED,
+        "Beat" | "Defeat" | "K.O.Dance" => Ailments::DOOMED,
+        // `$52:$4AC5-$4B7F`: LureDance bit 1, LegSweep/BigTrip bit 2,
+        // LushLicks bit 3, WarCry bit 4 of `$DB05`.
+        "LureDance" => Ailments::stun(1),
+        "LegSweep" | "BigTrip" => Ailments::stun(2),
+        "LushLicks" => Ailments::stun(3),
+        "WarCry" => Ailments::stun(4),
+        _ => return None,
+    })
+}
 #[allow(clippy::too_many_arguments)]
 fn apply_ailment(
-    state: &mut u8,
-    turns: &mut u8,
+    ailments: &mut Ailments,
     marks: &mut u8,
     id: usize,
     target: usize,
@@ -253,15 +258,38 @@ fn apply_ailment(
         return false;
     }
     let rank = species(target).resistances[s.status_id as usize - 1].min(3);
+    let bit = ailment_bit(s.name);
     // `$52:$4235`: a sleeper (`$DB02 & $8C`) is not put to sleep again (`$BD`).
-    if matches!(s.name, "Sleep" | "SleepAll" | "SleepAir") && *state == 1 {
+    if matches!(s.name, "Sleep" | "SleepAll" | "SleepAir") && ailments.asleep() {
         result.push_str(" BUT IT IS ALREADY SLEEPING.");
         return false;
     }
     // `$52:$497B`: PoisonGas refuses any poison, PoisonAir only its own
     // (`$548D`); PoisonAir upgrades ordinary poison.
-    if *state == 3 && (s.name == "PoisonGas" || (s.name == "PoisonAir" && *turns == 1)) {
+    if (s.name == "PoisonGas" && ailments.poisoned())
+        || (s.name == "PoisonAir" && ailments.has(Ailments::POISON_AIR))
+    {
         result.push_str(" BUT IT IS ALREADY POISONED.");
+        return false;
+    }
+    // PanicAll (`$42D8`), PalsyAir (`$4954`), StopSpell (`$427C`), Curse
+    // (`$49D2`) and each stun handler refuse a monster already carrying
+    // their bit (`$BE`/`$548D`).
+    if matches!(
+        s.name,
+        "PaniDance"
+            | "PanicAll"
+            | "PalsyAir"
+            | "StopSpell"
+            | "Curse"
+            | "LureDance"
+            | "LushLicks"
+            | "LegSweep"
+            | "BigTrip"
+            | "WarCry"
+    ) && bit.is_some_and(|b| ailments.has(b))
+    {
+        result.push_str(" BUT IT HAD NO EFFECT.");
         return false;
     }
     // `$52:$6ADC`: a focused caster lands any status short of full immunity.
@@ -284,40 +312,22 @@ fn apply_ailment(
         result.push_str(&format!(" {} TAKES HOLD.", upper(s.name)));
         return true;
     }
-    let new_state = match s.name {
-        "Sleep" | "SleepAll" | "NapAttack" | "SleepAir" => 1,
-        "Paralyze" | "PalsyAir" => 2,
-        "PoisonHit" | "PoisonGas" | "PoisonAir" => 3,
-        "PaniDance" | "PanicAll" => 4,
-        "StopSpell" => 5,
-        "Sap" => 6,
-        "Slow" | "SlowAll" => 7,
-        "Curse" => 9,
-        "Beat" | "Defeat" | "K.O.Dance" => 10,
-        "LureDance" | "LushLicks" | "LegSweep" | "BigTrip" | "WarCry" => 2,
-        _ => return false,
-    };
-    *state = new_state;
-    let duration = rng.range(
-        if new_state == 2 { 1 } else { 2 },
-        if new_state == 2 { 1 } else { 4 },
-    );
-    // `$DB02` ailments never count down (the round end at `$50:$6ABC` leaves
-    // `$DB02` alone): paralysis, confusion and curse last until cured, and
-    // poison's counter field marks PoisonAir (`$DB02` bit 1). Sleep starts at
-    // counter 3 (`DB02 |= $8C`); see `sleep_turn`.
-    let paralysis = matches!(s.name, "Paralyze" | "PalsyAir");
-    *turns = match new_state {
-        1 => 3,
-        3 => u8::from(s.name == "PoisonAir"),
-        10 => 0,
-        2 if paralysis => 0,
-        // Stuns (`$DB05` bits) skip the target's next turn, whenever it comes.
-        2 => 1,
-        // StopSpell is `$DB03` bit 0, which the round end never ages either.
-        4 | 5 | 9 => 0,
-        _ => duration as u8,
-    };
+    let Some(bit) = bit else { return false };
+    // The bits stack: the ROM keeps every ailment in its own bit, and none of
+    // them ages at the round end (`$50:$6ABC`). Sleep starts at counter 3
+    // (`DB02 |= $8C`), and the two poisons replace each other (`$49BB`).
+    match bit {
+        Ailments::ASLEEP => ailments.fall_asleep(),
+        Ailments::POISON => {
+            ailments.clear(Ailments::POISON_AIR);
+            ailments.set(Ailments::POISON);
+        }
+        Ailments::POISON_AIR => {
+            ailments.clear(Ailments::POISON);
+            ailments.set(Ailments::POISON_AIR);
+        }
+        other => ailments.set(other),
+    }
     result.push_str(&format!(" {} TAKES HOLD.", upper(s.name)));
     true
 }
@@ -451,8 +461,7 @@ impl Game {
             )
         } else {
             apply_ailment(
-                &mut self.enemy_status,
-                &mut self.enemy_status_turns,
+                &mut self.enemy_ailments,
                 &mut self.enemy_accuracy_marks,
                 id,
                 ENEMIES[self.enemy_id].species_id,
@@ -482,8 +491,7 @@ impl Game {
             )
         } else {
             apply_ailment(
-                &mut m.battle_status,
-                &mut m.status_turns,
+                &mut m.ailments,
                 &mut m.accuracy_marks,
                 id,
                 m.species,
@@ -506,7 +514,7 @@ impl Game {
         target: usize,
         defense: i32,
         agility: i32,
-        status: u8,
+        status: Ailments,
         enemy: bool,
         rear: bool,
         id: usize,
@@ -564,7 +572,7 @@ impl Game {
                 },
             );
         }
-        let helpless = matches!(status, 1 | 2 | 4 | 10);
+        let helpless = status.helpless();
         let word = self.rng.word();
         if !rules::attack_lands(
             s.flags7,
@@ -747,7 +755,7 @@ impl Game {
             self.enemy().species_id,
             self.enemy_defense(),
             self.enemy_agility(),
-            self.enemy_status,
+            self.enemy_ailments,
             false,
             false,
             id,
@@ -789,7 +797,7 @@ impl Game {
             d.species,
             d.defense(),
             d.agility(),
-            d.battle_status,
+            d.ailments,
             true,
             target == 2,
             id,
@@ -866,8 +874,8 @@ impl Game {
             crate::skill_effects::shut_text(self.party[actor].wards, id)
         };
         if self.party[actor].mp < cost
-            || spell_blocked(self.party[actor].battle_status, s)
-            || (in_field && self.party[actor].battle_status == 5)
+            || spell_blocked(self.party[actor].ailments, s)
+            || (in_field && self.party[actor].ailments.has(Ailments::STOP_SPELL))
             || shut.is_some()
         {
             self.battle_message = if self.party[actor].mp < cost {
@@ -966,21 +974,23 @@ impl Game {
                         } else {
                             (m.stats.hp / 2).max(1)
                         };
-                        m.battle_status = 0;
-                        m.status_turns = 0;
+                        m.ailments = Ailments::NONE;
                     }
                     applied = true;
                 } else if matches!(s.name, "Antidote" | "NumbOff" | "DeChaos" | "CurseOff") {
+                    // Antidote `& $FC` (`$52:$4597`), NumbOff `& $33` (sleep and
+                    // paralysis, `$45BF`), DeChaos `& $EF` (`$45DF`).
                     let m = &mut self.party[i];
-                    let before = m.battle_status;
-                    if (s.name == "Antidote" && before == 3)
-                        || (s.name == "NumbOff" && matches!(before, 1 | 2))
-                        || (s.name == "DeChaos" && before == 4)
-                        || (s.name == "CurseOff" && before == 9)
-                    {
-                        m.battle_status = 0;
-                    }
-                    applied |= before != m.battle_status;
+                    let before = m.ailments;
+                    m.ailments.clear(match s.name {
+                        "Antidote" => Ailments::POISON | Ailments::POISON_AIR,
+                        "NumbOff" => {
+                            Ailments::ASLEEP | Ailments::SLEEP_COUNTER | Ailments::PARALYZED
+                        }
+                        "DeChaos" => Ailments::CONFUSED,
+                        _ => Ailments::CURSED,
+                    });
+                    applied |= before != m.ailments;
                 } else if is_stat_skill(id) {
                     self.affect_party(i, id, &mut result);
                     applied = true;
@@ -1065,7 +1075,8 @@ impl Game {
         let s = SKILLS[id];
         if s.damage_class == 3 && s.party_min == 0 && !is_physical_rider(id) {
             self.affect_enemy(id, result);
-            if self.enemy_status == 10 {
+            if self.enemy_ailments.has(Ailments::DOOMED) {
+                self.enemy_ailments.clear(Ailments::DOOMED);
                 self.enemy_hp = 0;
             }
         } else if s.category >> 4 == 1 {
@@ -1136,7 +1147,9 @@ impl Game {
         let valid_food = feeding
             && self.enemy_hp > 0
             && !self.boss_encounter
-            && !matches!(self.enemy_status, 1 | 2);
+            && !self
+                .enemy_ailments
+                .has(Ailments::ASLEEP | Ailments::PARALYZED | Ailments::STUNS);
         if battle && !self.resolving_round && (id <= 12 || valid_food) {
             self.submit_battle_action(PlannedAction {
                 kind: ActionKind::Item,
@@ -1205,9 +1218,15 @@ impl Game {
                 }
                 7..=11 => {
                     let m = &mut self.party[target];
-                    if m.hp > 0 && m.battle_status == [3, 2, 4, 9, 1][id - 7] {
-                        m.battle_status = 0;
-                        m.status_turns = 0;
+                    let cures = [
+                        Ailments::POISON | Ailments::POISON_AIR,
+                        Ailments::PARALYZED,
+                        Ailments::CONFUSED,
+                        Ailments::CURSED,
+                        Ailments::ASLEEP | Ailments::SLEEP_COUNTER,
+                    ][id - 7];
+                    if m.hp > 0 && m.ailments.has(cures) {
+                        m.ailments.clear(cures);
                         applied = true;
                     }
                 }
@@ -1215,8 +1234,7 @@ impl Game {
                     let m = &mut self.party[target];
                     if m.hp == 0 {
                         m.hp = m.stats.hp;
-                        m.battle_status = 0;
-                        m.status_turns = 0;
+                        m.ailments = Ailments::NONE;
                         applied = true;
                     }
                 }
@@ -1285,7 +1303,7 @@ impl Game {
                 battle_skill_supported(id)
                     && enemy_skill_cost(id, self.enemy_mp).is_some()
                     && crate::skill_effects::shut_text(self.enemy_wards, id).is_none()
-                    && !spell_blocked(self.enemy_status, SKILLS[id])
+                    && !spell_blocked(self.enemy_ailments, SKILLS[id])
                     && SKILLS[id].ai_weight > 0
             })
             .collect();
@@ -1328,8 +1346,7 @@ impl Game {
         }
     }
     /// `$53:$45CA`/`$4C50`: the curse's turn-start roll. Returns the text when
-    /// the turn is lost. A curse that confuses (`$19`) turns the monster's
-    /// state to confusion, since the native model holds one ailment.
+    /// the turn is lost; a curse that confuses (`$19`) adds confusion.
     fn curse_strikes(&mut self, w: Who, name: &str) -> Option<String> {
         let (byte, byte2) = (self.rng.byte(), self.rng.byte());
         let (max_hp, max_mp) = match w {
@@ -1353,46 +1370,67 @@ impl Game {
                 Some(format!("THE CURSE SAPS {n} MP FROM {name}."))
             }
             rules::CurseTurn::Confused => {
-                self.set_who_status(w, 4, 0);
+                self.update_ailments(w, |a| a.set(Ailments::CONFUSED));
                 None
             }
         }
     }
+    /// The turn start of `$53:$4546`, in its order: paralysis (`$13`), the
+    /// sleep roll (`$4AEB`), the `$DB05` stuns, the curse roll and confusion.
+    /// Every skipped turn clears the stun bits (`$462C` -> `$4B39`). Returns
+    /// the text when the turn is lost.
+    pub fn turn_start(&mut self, w: Who, name: &str) -> Option<String> {
+        let a = self.who_ailments(w);
+        if a.has(Ailments::PARALYZED) {
+            self.update_ailments(w, |a| a.clear(Ailments::STUNS));
+            return Some(format!("{name} IS PARALYZED AND CANNOT MOVE."));
+        }
+        if a.asleep() {
+            let byte = self.rng.byte();
+            let outcome = rules::sleep_turn(a.sleep_counter(), byte);
+            self.update_ailments(w, |a| {
+                a.clear(Ailments::STUNS);
+                match outcome {
+                    None => a.wake(),
+                    Some(left) => a.set_sleep_counter(left),
+                }
+            });
+            return Some(match outcome {
+                None => format!("{name} WAKES UP."),
+                Some(_) => format!("{name} IS ASLEEP."),
+            });
+        }
+        if a.has(Ailments::STUNS) {
+            self.update_ailments(w, |a| a.clear(Ailments::STUNS));
+            return Some(format!("{name} CANNOT MOVE."));
+        }
+        if a.has(Ailments::CURSED)
+            && let Some(text) = self.curse_strikes(w, name)
+        {
+            return Some(text);
+        }
+        if self.who_ailments(w).has(Ailments::CONFUSED) && self.rng.range(1, 100) <= 50 {
+            let attack = match w {
+                Who::Party(i) => self.party[i].stats.attack,
+                Who::Enemy(_) => self.enemy().stats.attack,
+            };
+            let damage = (attack / 2).max(1);
+            let hp = self.who_hp(w);
+            self.set_who_hp(w, (hp - damage).max(0));
+            return Some(format!("{name} HITS ITSELF FOR {damage}."));
+        }
+        None
+    }
     pub fn actor_cannot_act(&mut self, result: &mut String) -> bool {
         let i = self.active_index;
-        let state = self.party[i].battle_status;
         let name = upper(self.party[i].display_name());
-        if state == 9
-            && let Some(text) = self.curse_strikes(Who::Party(i), &name)
-        {
-            *result = text;
-            return true;
+        match self.turn_start(Who::Party(i), &name) {
+            Some(text) => {
+                *result = text;
+                true
+            }
+            None => false,
         }
-        let state = self.party[i].battle_status;
-        if state == 1 {
-            let byte = self.rng.byte();
-            let m = &mut self.party[i];
-            *result = sleep_text(
-                &name,
-                rules::sleep_turn(m.status_turns, byte),
-                &mut m.battle_status,
-                &mut m.status_turns,
-            );
-            return true;
-        }
-        if matches!(state, 1 | 2) {
-            let m = &mut self.party[i];
-            rules::consume_stun(&mut m.battle_status, &mut m.status_turns);
-            *result = format!("{name} CANNOT MOVE.");
-            return true;
-        }
-        if state == 4 && self.rng.range(1, 100) <= 50 {
-            let damage = (self.party[i].stats.attack / 2).max(1);
-            self.party[i].hp = (self.party[i].hp - damage).max(0);
-            *result = format!("{name} HITS ITSELF FOR {damage}.");
-            return true;
-        }
-        false
     }
     fn battle_ended(&self) -> bool {
         self.enemy_hp == 0
@@ -1640,29 +1678,8 @@ impl Game {
             " ENEMY TARGETS {}.",
             upper(self.party[target].display_name())
         ));
-        let mut cursed = None;
-        if self.enemy_status == 9 {
-            cursed = self.curse_strikes(Who::Enemy(self.current_opponent()), &name);
-        }
-        if let Some(text) = cursed {
+        if let Some(text) = self.turn_start(Who::Enemy(self.current_opponent()), &name) {
             result.push_str(&format!(" {text}"));
-        } else if self.enemy_status == 1 {
-            let byte = self.rng.byte();
-            let outcome = rules::sleep_turn(self.enemy_status_turns, byte);
-            let text = sleep_text(
-                &name,
-                outcome,
-                &mut self.enemy_status,
-                &mut self.enemy_status_turns,
-            );
-            result.push_str(&format!(" {text}"));
-        } else if matches!(self.enemy_status, 1 | 2) {
-            rules::consume_stun(&mut self.enemy_status, &mut self.enemy_status_turns);
-            result.push_str(" THE ENEMY CANNOT MOVE.");
-        } else if self.enemy_status == 4 && self.rng.range(1, 100) <= 50 {
-            let damage = (foe.stats.attack / 2).max(1);
-            self.enemy_hp = (self.enemy_hp - damage).max(0);
-            result.push_str(&format!(" THE ENEMY HITS ITSELF FOR {damage}."));
         } else {
             let selected = if let Some(plan) = planned {
                 plan
@@ -1675,7 +1692,7 @@ impl Game {
                 .filter(|&id| id < SKILLS.len() && enemy_skill_cost(id, self.enemy_mp).is_some())
             {
                 let s = SKILLS[id];
-                if spell_blocked(self.enemy_status, s) {
+                if spell_blocked(self.enemy_ailments, s) {
                     result.push_str(" CANNOT CAST SPELLS.");
                 } else if let Some(text) = crate::skill_effects::shut_text(self.enemy_wards, id) {
                     result.push_str(&format!(" {name}{text}"));
@@ -1819,8 +1836,10 @@ impl Game {
                                 Reaction::None => {}
                             }
                             self.affect_party(victim, id, result);
-                            if self.party[victim].battle_status == 10 {
-                                self.party[victim].hp = 0;
+                            let m = &mut self.party[victim];
+                            if m.ailments.has(Ailments::DOOMED) {
+                                m.ailments.clear(Ailments::DOOMED);
+                                m.hp = 0;
                             }
                             self.imitate_back(Who::Party(victim), me, id, result);
                         }
@@ -1851,8 +1870,10 @@ impl Game {
                                 Reaction::None => {}
                             }
                             self.affect_party(victim, id, result);
-                            if self.party[victim].battle_status == 10 {
-                                self.party[victim].hp = 0;
+                            let m = &mut self.party[victim];
+                            if m.ailments.has(Ailments::DOOMED) {
+                                m.ailments.clear(Ailments::DOOMED);
+                                m.hp = 0;
                             }
                             self.imitate_back(Who::Party(victim), me, id, result);
                         }
@@ -1959,43 +1980,28 @@ impl Game {
     }
     pub fn finish_battle_round(&mut self, result: &mut String) {
         // `$50:$6B5E` walks slots 0-7: the party first, then the opponents.
+        // Bit 0 is checked first, so ordinary poison wins over PoisonAir's.
         for m in &mut self.party {
-            if m.hp == 0 {
+            if m.hp == 0 || !m.ailments.poisoned() {
                 continue;
             }
-            if m.battle_status == 3 {
-                let word = self.rng.word();
-                let poison = rules::poison_damage(m.stats.hp, m.status_turns == 1, word);
-                m.hp = (m.hp - poison).max(0);
-                result.push_str(&format!(
-                    " POISON HURTS {} {poison}.",
-                    upper(m.display_name())
-                ));
-            } else if m.status_turns > 0 && !matches!(m.battle_status, 1 | 2) {
-                m.status_turns -= 1;
-                if m.status_turns == 0 {
-                    m.battle_status = 0;
-                }
-            }
+            let word = self.rng.word();
+            let heavy = !m.ailments.has(Ailments::POISON);
+            let poison = rules::poison_damage(m.stats.hp, heavy, word);
+            m.hp = (m.hp - poison).max(0);
+            result.push_str(&format!(
+                " POISON HURTS {} {poison}.",
+                upper(m.display_name())
+            ));
         }
         for slot in 0..self.opponent_count() {
             self.select_opponent(slot);
-            if self.enemy_status == 3 {
-                if self.enemy_hp > 0 {
-                    let word = self.rng.word();
-                    let poison = rules::poison_damage(
-                        self.enemy().stats.hp,
-                        self.enemy_status_turns == 1,
-                        word,
-                    );
-                    self.enemy_hp = (self.enemy_hp - poison).max(0);
-                    result.push_str(&format!(" POISON HURTS {poison}."));
-                }
-            } else if self.enemy_status_turns > 0 && !matches!(self.enemy_status, 1 | 2) {
-                self.enemy_status_turns -= 1;
-                if self.enemy_status_turns == 0 {
-                    self.enemy_status = 0;
-                }
+            if self.enemy_hp > 0 && self.enemy_ailments.poisoned() {
+                let word = self.rng.word();
+                let heavy = !self.enemy_ailments.has(Ailments::POISON);
+                let poison = rules::poison_damage(self.enemy().stats.hp, heavy, word);
+                self.enemy_hp = (self.enemy_hp - poison).max(0);
+                result.push_str(&format!(" POISON HURTS {poison}."));
             }
         }
         if let Some(slot) = self.living_opponents().first().copied() {
@@ -2006,7 +2012,7 @@ impl Game {
             && self
                 .party
                 .iter()
-                .all(|m| m.hp == 0 || rules::is_paralysis(m.battle_status, m.status_turns))
+                .all(|m| m.hp == 0 || m.ailments.has(Ailments::PARALYZED))
         {
             result.push_str(" THE PARTY IS PARALYZED.");
             self.retreat(result);

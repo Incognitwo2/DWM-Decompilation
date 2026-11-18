@@ -120,23 +120,26 @@ fn opposing_statuses_damage_and_match_state_survive_save_load() {
     g.select_opponent(1);
     g.enemy_hp = 2;
     g.enemy_mp = 0;
-    g.enemy_status = 3;
+    g.enemy_ailments = Ailments(Ailments::POISON | Ailments::CONFUSED | Ailments::CURSED);
     g.enemy_defense_stage = -1;
     g.enemy_battle_defense = 4;
     g.select_opponent(2);
     g.enemy_hp = 3;
-    g.enemy_status = 1;
-    g.enemy_status_turns = 2;
+    g.enemy_ailments = Ailments::from_legacy(1, 2);
     g.save_game();
     let loaded = resume(&g);
     assert_eq!(loaded.scene, Scene::Battle);
     assert!(loaded.arena_battle());
     assert_eq!(loaded.opponent_count(), 3);
     assert_eq!(loaded.opponent(1).hp, 2);
-    assert_eq!(loaded.opponent(1).status, 3);
+    assert_eq!(
+        loaded.opponent(1).ailments,
+        Ailments(Ailments::POISON | Ailments::CONFUSED | Ailments::CURSED),
+        "stacked ailments survive the formation snapshot"
+    );
     assert_eq!(loaded.opponent(1).battle_defense, 4);
     assert_eq!(loaded.opponent(2).hp, 3);
-    assert_eq!(loaded.opponent(2).turns, 2);
+    assert_eq!(loaded.opponent(2).ailments.sleep_counter(), 2);
     assert_eq!((loaded.player_x, loaded.player_y), (g.player_x, g.player_y));
 }
 #[test]
@@ -552,8 +555,7 @@ fn opposing_target_selection_works_with_one_ally_and_survives_pending_commands()
     g.party[0].hp = 999;
     for slot in 0..2 {
         g.select_opponent(slot);
-        g.enemy_status = 1;
-        g.enemy_status_turns = 10;
+        g.enemy_ailments = Ailments::from_legacy(1, 10);
     }
     let before = g.opponent(0).hp;
     g.menu_choice = 0;
@@ -609,7 +611,7 @@ fn enemy_group_magic_and_healing_address_the_correct_teams() {
     }
     g.select_opponent(0);
     g.enemy_mp = 100;
-    g.enemy_status = 0;
+    g.enemy_ailments = Ailments::from_legacy(0, 0);
     let fire = skill("Firebal");
     g.enemy_turn(&mut String::new(), false, Some(Some(fire)));
     assert!(g.party.iter().all(|m| m.hp < 999));

@@ -312,8 +312,7 @@ impl Game {
         }
         self.enemy_hp = self.enemy().stats.hp.max(1);
         self.enemy_mp = self.enemy().stats.mp;
-        self.enemy_status = 0;
-        self.enemy_status_turns = 0;
+        self.enemy_ailments = Ailments::NONE;
         self.enemy_wards = Wards::default();
         self.enemy_accuracy_marks = 0;
         self.enemy_attack_stage = 0;
@@ -423,7 +422,7 @@ impl Game {
                 for m in &mut self.party {
                     m.hp = m.stats.hp;
                     m.mp = m.stats.mp;
-                    m.battle_status = 0;
+                    m.ailments = Ailments::NONE;
                     m.reset_battle();
                 }
                 self.status = "THE KING RESTORES HP AND MP.".into();

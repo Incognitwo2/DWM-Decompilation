@@ -760,19 +760,6 @@ pub fn poison_damage(max_hp: i32, heavy: bool, word: u16) -> i32 {
         cap + i32::from(word % spread)
     }
 }
-/// Native state 2 with no counter is true paralysis (`$DB02` bit 6); state 2
-/// with a counter is a one-turn stun (LureDance, LegSweep, ...).
-pub fn is_paralysis(state: u8, turns: u8) -> bool {
-    state == 2 && turns == 0
-}
-/// `$53:$4594`/`$4B39`: a stun (`$DB05` bits 0-5) is spent by the turn it
-/// skips; paralysis (no counter) is not.
-pub fn consume_stun(state: &mut u8, turns: &mut u8) {
-    if *state == 2 && *turns > 0 {
-        *state = 0;
-        *turns = 0;
-    }
-}
 /// What a curse does on the cursed monster's turn (`$53:$45CA`/`$4C50`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurseTurn {

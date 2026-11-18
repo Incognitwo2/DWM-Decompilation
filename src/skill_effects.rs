@@ -161,24 +161,25 @@ impl Game {
         f(&mut wards);
         self.set_who_wards(w, wards);
     }
-    fn who_status(&self, w: Who) -> u8 {
+    pub fn who_ailments(&self, w: Who) -> Ailments {
         match w {
-            Party(i) => self.party[i].battle_status,
-            Enemy(s) => self.opponent(s).status,
+            Party(i) => self.party[i].ailments,
+            Enemy(s) => self.opponent(s).ailments,
         }
     }
-    pub(crate) fn set_who_status(&mut self, w: Who, status: u8, turns: u8) {
+    pub(crate) fn set_who_ailments(&mut self, w: Who, ailments: Ailments) {
         match w {
-            Party(i) => {
-                self.party[i].battle_status = status;
-                self.party[i].status_turns = turns;
-            }
+            Party(i) => self.party[i].ailments = ailments,
             Enemy(s) => {
                 self.select_opponent(s);
-                self.enemy_status = status;
-                self.enemy_status_turns = turns;
+                self.enemy_ailments = ailments;
             }
         }
+    }
+    pub(crate) fn update_ailments(&mut self, w: Who, f: impl FnOnce(&mut Ailments)) {
+        let mut a = self.who_ailments(w);
+        f(&mut a);
+        self.set_who_ailments(w, a);
     }
     fn who_base(&self, w: Who) -> Stats {
         match w {
@@ -287,8 +288,8 @@ impl Game {
     }
     /// `$53:$5F29`: a damaging hit may wake (`$DB`) or unconfuse (`$DC`).
     pub fn struck(&mut self, target: Who, id: usize, result: &mut String) {
-        let status = self.who_status(target);
-        if self.who_hp(target) == 0 || !matches!(status, 1 | 4) {
+        let before = self.who_ailments(target);
+        if self.who_hp(target) == 0 || !before.has(Ailments::ASLEEP | Ailments::CONFUSED) {
             return;
         }
         let byte = self.rng.byte();
@@ -297,9 +298,13 @@ impl Game {
             matches!(target, Enemy(_)) && !self.arena_link(),
             byte,
         ) {
-            self.set_who_status(target, 0, 0);
+            // `& $63`: sleep, its counter and confusion all clear.
+            self.update_ailments(target, |a| {
+                a.wake();
+                a.clear(Ailments::CONFUSED);
+            });
             let name = self.who_name(target);
-            result.push_str(&if status == 1 {
+            result.push_str(&if before.asleep() {
                 format!(" {name} WAKES UP!")
             } else {
                 format!(" {name} COMES TO ITS SENSES!")
@@ -386,14 +391,17 @@ impl Game {
         match target {
             Party(i) => {
                 self.affect_party(i, id, result);
-                if self.party[i].battle_status == 10 {
-                    self.party[i].hp = 0;
+                let m = &mut self.party[i];
+                if m.ailments.has(Ailments::DOOMED) {
+                    m.ailments.clear(Ailments::DOOMED);
+                    m.hp = 0;
                 }
             }
             Enemy(s) => {
                 self.select_opponent(s);
                 self.affect_enemy(id, result);
-                if self.enemy_status == 10 {
+                if self.enemy_ailments.has(Ailments::DOOMED) {
+                    self.enemy_ailments.clear(Ailments::DOOMED);
                     self.enemy_hp = 0;
                 }
             }
@@ -592,7 +600,7 @@ impl Game {
         } else {
             self.set_who_hp(w, if full { max } else { (max / 2).max(1) });
         }
-        self.set_who_status(w, 0, 0);
+        self.set_who_ailments(w, Ailments::NONE);
         result.push_str(&format!(" {} IS REVIVED!", self.who_name(w)));
     }
     /// DeMagic (`$53:$60B3`): clear the masked state bits of one battler.
@@ -624,9 +632,8 @@ impl Game {
                 | ST_TRANSFORMED
                 | ST_POWER);
         });
-        if self.who_status(w) == 5 {
-            self.set_who_status(w, 0, 0);
-        }
+        // `$53:$60EB`: `DB03 & $30` lifts StopSpell.
+        self.update_ailments(w, |a| a.clear(Ailments::STOP_SPELL));
         if !quiet {
             result.push_str(&format!(" THE SPELL ON {} IS BROKEN!", self.who_name(w)));
         }
@@ -844,7 +851,13 @@ impl Game {
                     return;
                 }
                 // `$DB05` bits 5/3: the next own turn is lost (`$53:$45B2-$45C6`).
-                self.set_who_status(t, 2, 1);
+                let bit = Ailments::stun(if id == 0x70 { 5 } else { 3 });
+                if id == 0x7a && self.who_ailments(t).has(bit) {
+                    // `$52:$4AEA`: SickLick refuses a monster already licked.
+                    result.push_str(" BUT IT HAD NO EFFECT.");
+                    return;
+                }
+                self.update_ailments(t, |a| a.set(bit));
                 let n = self.who_name(t);
                 if id == 0x70 {
                     result.push_str(&format!(" {n} SEEMS TO BE FEELING GOOD!"));
@@ -948,7 +961,7 @@ impl Game {
                         defense.max(base.defense),
                         agility.max(base.agility),
                     );
-                    self.set_who_status(w, 0, 0);
+                    self.set_who_ailments(w, Ailments::NONE);
                     if let Party(i) = w {
                         self.party[i].accuracy_marks = 0;
                     } else if let Enemy(s) = w {
@@ -1109,10 +1122,11 @@ impl Game {
             }
             0xa7 => {
                 for t in foes {
-                    if self.who_status(t) == 1 {
+                    if self.who_ailments(t).asleep() {
                         result.push_str(&format!(" {} IS ALREADY SLEEPING!", self.who_name(t)));
                     } else {
-                        self.set_who_status(t, 1, 3);
+                        // `$52:$4F69`: `DB02 & $73 | $8C`.
+                        self.update_ailments(t, Ailments::fall_asleep);
                         result.push_str(&format!(" {} FALLS ASLEEP!", self.who_name(t)));
                     }
                 }
@@ -1138,7 +1152,7 @@ impl Game {
             0xac => {
                 for t in foes {
                     result.push_str(&format!(" COLD WINDS STRIKE {}!", self.who_name(t)));
-                    self.set_who_status(t, 2, 1);
+                    self.update_ailments(t, |a| a.set(Ailments::stun(0)));
                     result.push_str(&format!(" {} IS FROZEN!", self.who_name(t)));
                 }
             }

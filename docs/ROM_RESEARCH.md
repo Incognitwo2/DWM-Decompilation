@@ -400,7 +400,7 @@ damage handler. Native combat now deals damage before attempting the ailment
 on a surviving target. `$52:$6749/$6825` uses byte thresholds 191/127/63/0,
 with an alternate amplified-target ladder; both rows match 2,048 cases. The
 ordinary native row is active. Boss Paralyze vetoes only its secondary effect.
-Native ailment coexistence, the timing of the paralysis defeat check, complete boss-protection flags,
+The timing of the paralysis defeat check, complete boss-protection flags,
 original RNG sequencing, and the full charge/guard/post-calc pipeline still differ.
 
 ## Joined-monster creation
@@ -564,7 +564,6 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   - StopSpell (`$DB03` bit 0) and Surround (bit 1) are equally permanent.
   - The turn start (`$53:$4546`) skips a paralyzed monster without a roll
     (message `$13`).
-  - Natively these states now have no counter.
 - **Stuns:** LureDance (`$DB05` bit 1), LushLicks/SickLick (bit 3),
   LegSweep/BigTrip (bit 2) and WarCry (bit 4) set `$DB05` bits that the round
   end leaves alone. The target's next turn start (`$53:$4594`) skips it and
@@ -580,8 +579,22 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   - The first three end the turn.
   - Quirk: `$4CE5` tests `$DBA3` without the slot offset, i.e. the party
     lead's HP. With a fainted lead the HP outcome silently does nothing.
-  - Natively a curse that confuses replaces the curse, because one ailment is
-    held at a time.
+  - A curse that confuses keeps the curse as well.
+- **Ailments stack** as in the ROM:
+  - Each battler holds an `Ailments` set. Its low byte is `$DB02` bit for bit:
+    poison 0, PoisonAir 1, sleep counter 2–3, confusion 4, curse 5,
+    paralysis 6, sleep 7.
+  - Above that come StopSpell (`$DB03` bit 0), the six `$DB05` stun bits, and
+    a transient Beat/Defeat mark.
+  - Each skill sets only its own bit, so a sleeping monster keeps taking
+    poison damage and a cursed one can also be confused.
+  - Cures use the ROM masks: Antidote `& $FC`, NumbOff `& $33` (sleep and
+    paralysis), DeChaos `& $EF`. A waking hit clears sleep and confusion
+    together (`& $63`). DeMagic lifts StopSpell (`DB03 & $30`).
+  - Poison outlasts the battle; everything else ends with it.
+  - The turn start runs in `$53:$4546`'s order: paralysis, the sleep roll,
+    stuns, the curse roll, then confusion. Any skipped turn clears the stun
+    bits (`$4B39`).
 - **Paralysis defeat** (`$52:$76C8`): a party whose members are all fainted or
   paralyzed loses (`$BA`). Natively this is checked at the round end. Enemy
   paralysis counts only in link play.
@@ -592,7 +605,6 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     30 + (word mod 11).
   - PoisonGas refuses any poisoned target. PoisonAir refuses only its own
     poison, so it can upgrade ordinary poison (`$52:$497B`).
-  - Natively the status counter marks PoisonAir.
 
 Implemented from static reading, without an executed oracle yet:
 
