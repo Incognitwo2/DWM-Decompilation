@@ -232,6 +232,15 @@ impl Game {
             0
         }
     }
+    /// Handler damage of `id` against `w` after its resistance ladder.
+    pub fn skill_damage_vs(&self, id: usize, damage: i32, w: Who) -> i32 {
+        rules::skill_resist(
+            id,
+            damage.max(0),
+            self.rank(w, SKILLS[id].status_id),
+            self.who_db05(w),
+        )
+    }
     /// Living battlers on `w`'s side, including `w`.
     pub fn allies_of(&self, w: Who) -> Vec<Who> {
         match w {
@@ -260,8 +269,8 @@ impl Game {
     fn power(&mut self, actor: Who, id: usize) -> i32 {
         let s = SKILLS[id];
         match actor {
-            Party(_) => s.party_min + self.rng.range(0, s.party_range.max(0)),
-            Enemy(_) => s.enemy_min + self.rng.range(0, s.enemy_range.max(0)),
+            Party(_) => rules::skill_power(s.party_min, s.party_range, self.rng.byte()),
+            Enemy(_) => rules::skill_power(s.enemy_min, s.enemy_range, self.rng.byte()),
         }
     }
     fn damage(&mut self, target: Who, amount: i32, result: &mut String) {
@@ -340,7 +349,7 @@ impl Game {
         }
         let s = SKILLS[id];
         let raw = self.power(actor, id);
-        let mut amount = raw * crate::battle::resistance_factor(self.who_species(target), s) / 100;
+        let mut amount = self.skill_damage_vs(id, raw, target);
         let wards = self.who_wards(target);
         amount = rules::barrier_damage(amount.max(0), wards.barrier, id);
         amount = rules::guarded_damage(amount, wards.guard, s.flags7, false);
@@ -411,31 +420,45 @@ impl Game {
                 target = coverer;
             }
         }
-        if !self.who_wards(target).has(ST_DODGE) {
-            return target;
-        }
-        let byte = self.rng.byte();
-        let name = self.who_name(target);
-        if byte < 0x33 {
-            result.push_str(&format!(" {name} CANNOT DODGE IN TIME!"));
-            return target;
-        }
-        let neighbours: Vec<_> = self
-            .allies_of(target)
-            .into_iter()
-            .filter(|&w| w != target)
-            .collect();
-        let back = self.allies_of(attacker);
-        let pool = if byte < 0xcc || neighbours.is_empty() {
-            back
-        } else {
-            neighbours
+        let counter = match target {
+            Party(i) => {
+                self.party_round_flags.get(i).copied().unwrap_or(0) & rules::ROUND_DODGE_COUNTER
+                    != 0
+            }
+            Enemy(_) => false,
         };
-        if pool.is_empty() {
+        if !self.who_wards(target).has(ST_DODGE) && !counter {
             return target;
         }
-        result.push_str(&format!(" {name} DODGES THE ATTACK!"));
-        pool[self.rng.index(pool.len())]
+        let global = |w: Who| match w {
+            Party(i) => i as u8,
+            Enemy(s) => 4 + s as u8,
+        };
+        let living: Vec<u8> = self
+            .allies_of(Party(0))
+            .into_iter()
+            .chain(self.allies_of(Enemy(0)))
+            .map(global)
+            .collect();
+        let (byte, rand) = (self.rng.byte(), self.rng.byte());
+        let name = self.who_name(target);
+        match rules::dodge_redirect(global(target), byte, rand, counter, |s| living.contains(&s)) {
+            None => {
+                result.push_str(&format!(" {name} CANNOT DODGE IN TIME!"));
+                target
+            }
+            Some(slot) => {
+                let to = if slot < 4 {
+                    Party(usize::from(slot))
+                } else {
+                    Enemy(usize::from(slot - 4))
+                };
+                if to != target {
+                    result.push_str(&format!(" {name} DODGES THE ATTACK!"));
+                }
+                to
+            }
+        }
     }
     /// SuckAll, TailWind, MagicBack/Bounce and TakeMagic for a skill aimed at
     /// `target` (`$53:$547D`, `$53:$55CA`, `$53:$5458`).
@@ -489,7 +512,7 @@ impl Game {
         if s.party_min > 0 || s.enemy_min > 0 {
             // The reflected spell keeps its caster's power row.
             let raw = self.power(caster, id);
-            let amount = raw * crate::battle::resistance_factor(self.who_species(caster), s) / 100;
+            let amount = self.skill_damage_vs(id, raw, caster);
             self.damage(caster, amount.max(0), result);
         } else {
             self.who_affect(caster, id, result);
@@ -589,9 +612,9 @@ impl Game {
     /// The 6749/6710 status ladders used by the debuff specials.
     fn debuff_lands(&mut self, target: Who, id: usize) -> bool {
         let rank = self.rank(target, SKILLS[id].status_id);
-        let resistant = id < 0x7c && !matches!(id, 0x74 | 0x75 | 0x76 | 0x1a);
+        let focus = self.acting_flags & rules::ROUND_FOCUS != 0;
         let byte = self.rng.byte();
-        rules::ailment_lands(resistant, rank, byte, self.who_db05(target))
+        rules::special_debuff_lands(id, rank, byte, self.who_db05(target), focus)
     }
 
     // ----- the skills ---------------------------------------------------------------
@@ -735,22 +758,26 @@ impl Game {
                 result.push_str(" ALLIES APPEAR FROM NOWHERE!");
                 let enemy = matches!(actor, Enemy(_));
                 let mut index: u8 = 0x0f + if enemy { (id - 0x51) as u8 } else { 0 };
+                // `$52:$6F9C`/`$6FA8`: CallHelp stops at `$13` or a 2-bit match,
+                // YellHelp at `$17` or a 3-bit match, checked before each strike.
+                let (stop, mask) = if id == 0x52 { (0x13, 3) } else { (0x17, 7) };
                 loop {
                     let pool = self.foes_of(actor);
-                    if pool.is_empty() {
+                    if pool.is_empty() || index >= stop || index & mask == self.rng.byte() & mask {
                         break;
                     }
                     let t = pool[self.rng.index(pool.len())];
                     if !self.iron_stops(actor, t, id, result) {
+                        // `$52:$63DC`: level * 2 (party) or * 1.5, then the Aid ladder.
                         let amount = rules::help_strike_damage(self.who_level(actor), enemy);
-                        let amount =
-                            rules::guarded_damage(amount, self.who_wards(t).guard, s.flags7, false);
+                        let amount = rules::resist_scale(
+                            amount,
+                            self.rank(t, s.status_id),
+                            self.who_db05(t),
+                        );
                         self.damage(t, amount, result);
                     }
                     index += 1;
-                    if index >= 0x17 || index & 7 == self.rng.byte() & 7 {
-                        break;
-                    }
                 }
                 result.push_str(" ALLIES HAVE GONE!");
             }
@@ -868,7 +895,7 @@ impl Game {
                     result.push_str(" BUT IT HAD NO EFFECT.");
                     return;
                 }
-                let cut = (self.who_base(t).defense / 2).min(defense - 1);
+                let cut = rules::ultra_down_cut(self.who_base(t).defense, defense);
                 self.set_who_defense_agility(t, defense - cut, agility);
                 self.update_wards(t, |w| w.states |= ST_ULTRA_DOWN);
                 result.push_str(&format!(" {} LOSES {cut} DEFENSE!", self.who_name(t)));
@@ -906,19 +933,45 @@ impl Game {
                 }
             }
             0x14 => {
+                // `$53:$6752`: a covered target is replaced by its protector.
+                let mut targets = vec![];
                 for t in foes {
+                    let cover = self.who_wards(t).cover;
+                    let coverer = match t {
+                        Party(_) => Party(usize::from(cover.max(1) - 1)),
+                        Enemy(_) => Enemy(usize::from(cover.max(1) - 1)),
+                    };
+                    if cover != 0
+                        && coverer != t
+                        && self.who_hp(coverer) > 0
+                        && !targets.contains(&coverer)
+                    {
+                        result.push_str(&format!(
+                            " {} PROTECTS {}!",
+                            self.who_name(coverer),
+                            self.who_name(t)
+                        ));
+                        targets.push(coverer);
+                    } else if !targets.contains(&t) {
+                        targets.push(t);
+                    }
+                }
+                for t in targets {
                     if self.iron_stops(actor, t, id, result) {
                         continue;
                     }
                     let rank = self.rank(t, s.status_id);
-                    if !rules::sacrifice_lands(rank, self.rng.byte()) {
-                        result.push_str(&format!(" HAS NO EFFECT ON {}!", self.who_name(t)));
-                    } else if self.rng.byte() < 0x7f {
-                        result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
-                        self.set_who_hp(t, 0);
-                    } else {
-                        let hp = self.who_hp(t);
-                        self.damage(t, hp - hp / 100, result);
+                    let (byte, rand) = (self.rng.byte(), self.rng.byte());
+                    let hp = self.who_hp(t);
+                    match rules::sacrifice_outcome(rank, byte, rand, hp) {
+                        None => {
+                            result.push_str(&format!(" HAS NO EFFECT ON {}!", self.who_name(t)))
+                        }
+                        Some(n) if n >= hp => {
+                            result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                            self.set_who_hp(t, 0);
+                        }
+                        Some(n) => self.damage(t, n, result),
                     }
                 }
                 self.set_who_hp(actor, 0);
@@ -987,8 +1040,7 @@ impl Game {
                     }
                     let word = self.rng.word();
                     let raw = rules::mega_magic_damage(self.spent_mp, self.who_level(actor), word);
-                    let amount =
-                        rules::resist_scale(raw, self.rank(t, s.status_id), self.who_db05(t));
+                    let amount = self.skill_damage_vs(id, raw, t);
                     self.damage(t, amount, result);
                 }
             }
@@ -1040,11 +1092,15 @@ impl Game {
                 }
             }
             0xa8 => {
+                let before = result.len();
                 for t in foes {
                     if self.who_mp(t) > 0 {
                         self.set_who_mp(t, 0);
                         result.push_str(&format!(" {} IS OUT OF MP!", self.who_name(t)));
                     }
+                }
+                if result.len() == before {
+                    result.push_str(" BUT NOTHING HAPPENS!");
                 }
             }
             0xab => {
@@ -1061,10 +1117,16 @@ impl Game {
                 }
             }
             0xad => {
-                for w in self.all_of(actor) {
-                    if self.who_hp(w) == 0 {
-                        self.revive(w, true, result);
-                    }
+                let fallen: Vec<_> = self
+                    .all_of(actor)
+                    .into_iter()
+                    .filter(|&w| self.who_hp(w) == 0)
+                    .collect();
+                if fallen.is_empty() {
+                    result.push_str(" BUT NOTHING HAPPENS!");
+                }
+                for w in fallen {
+                    self.revive(w, true, result);
                 }
             }
             0xae => {

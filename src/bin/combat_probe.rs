@@ -238,6 +238,55 @@ fn main() {
             "--rain" => println!("{}", r::rain_slash_damage(v[0], v[1] as u8)),
             "--family" => println!("{}", r::family_bonus(v[0])),
             "--mega" => println!("{}", r::mega_magic_damage(v[0], v[1], v[2] as u16)),
+            "--debuff" => println!(
+                "{}",
+                u8::from(r::special_debuff_lands(
+                    v[0] as usize,
+                    v[1] as u8,
+                    v[2] as u8,
+                    v[3] as u8,
+                    v[4] != 0
+                ))
+            ),
+            "--ultra-down" => println!("{}", r::ultra_down_cut(v[0], v[1])),
+            "--dodge" => {
+                let alive = v[4] as u32;
+                let slot = r::dodge_redirect(v[0] as u8, v[1] as u8, v[2] as u8, v[3] != 0, |s| {
+                    s < 8 && alive & (1 << s) != 0
+                });
+                println!("{}", slot.map_or(-1, i32::from))
+            }
+            "--sacrifice" => println!(
+                "{}",
+                r::sacrifice_outcome(v[0] as u8, v[1] as u8, v[2] as u8, v[3]).unwrap_or(-1)
+            ),
+            "--chance" => {
+                // v[0] fixed battle, v[1] enemy, v[2..] the rolled bytes in order.
+                let pick = v[2..].iter().find_map(|&n| {
+                    r::chance_outcome(n as u8, v[0] != 0, v[1] != 0, |i| {
+                        dwm_port::data::SKILLS[i].flags9
+                    })
+                });
+                println!("{}", pick.map_or(-1, |n| n as i32))
+            }
+            "--spell" => {
+                // id, enemy caster, power byte, target rank, $DB05
+                let s = dwm_port::data::SKILLS[v[0] as usize];
+                let (min, range) = if v[1] != 0 {
+                    (s.enemy_min, s.enemy_range)
+                } else {
+                    (s.party_min, s.party_range)
+                };
+                let power = r::skill_power(min, range, v[2] as u8);
+                println!(
+                    "{}",
+                    r::skill_resist(v[0] as usize, power, v[3] as u8, v[4] as u8)
+                )
+            }
+            "--sleep" => println!(
+                "{}",
+                r::sleep_turn(v[0] as u8, v[1] as u8).map_or(-1, i32::from)
+            ),
             "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
             "--twin" => println!(
                 "{}",

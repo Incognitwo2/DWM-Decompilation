@@ -498,6 +498,57 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   base leaves the sum. It spends all MP (`mp 999`), and so does Farewell.
 - Boss handler addresses for Chance's outcomes (`$A2`–`$AF`) and the
   Smashlime entry are checked statically.
+- **Spell and breath damage:**
+  - Power is `min + ($C899 mod (range+1))` (`$66D6`/`$679C`), using the party
+    row at record offset `$0B` or the enemy row at `$0F`.
+  - Spells (`$5BFF`–`$5C4D`) then use `$6756`. Breaths, RockThrow, BigBang and
+    MegaMagic (`$6506`–`$653A`, `$65AA`) use `$676C`: ×1/×0.75/×0.4/0, with
+    MagicWall `$6879` (×0.75/×0.5/×0.25/0) and EerieLite `$6862`.
+  - This replaces the former 100/85/50% and 100/75/40% tables. The oracle runs
+    every damaging spell and breath family for both sides.
+- **Packed resistances:** the per-slot table at `$DD28 + 7·slot` is packed by
+  `$51:$4404` (byte 0 holds r26/r0/r1/r2, then four ranks per byte). Every
+  check reads its skill's `status_id` slot from it. The oracles pack 27 random
+  ranks with the original packer.
+- **Debuff checks:**
+  - `$5C51` sends actions below `$72` to `$6749`, UltraDown to `$6733`, and
+    EerieLite to `$6710`.
+  - `$5D25` (OddDance/RobMagic/RobDance) and SickLick's `$5DCC` land outright
+    for a focused caster (`$6ADC`). The thieves then use `$6710`, SickLick
+    `$6749`.
+  - DanceShut (`$6692`), MouthShut (`$669E`) and Ahhh (`$65E3`) use `$6710`.
+- **UltraDown** (`$53:$65C8`): the cut is max(base/2, 1), reduced to DEF − 1
+  when it would reach zero.
+- **Dodge** (`$53:$5091`), slot for slot:
+  - Below `$33` it fails (`$7F`), unless the `$DB42` bit 5 counter flag
+    retries band A.
+  - Band A (`$33`–`$65`) picks the dodger's own side, slots 0/1/2, so the
+    dodger or a teammate can take the hit.
+  - Band B (`$66`–`$98`) picks the attacker's side, slot 0 or 2 by `$C89A`
+    bit 1, then the other, then 1.
+  - Band C (`$99`–`$CB`) picks base + 1/2, then base − 2/1, then base.
+  - `$CC` and above picks the dodger's neighbours, retrying a band via `$5130`.
+- **Sacrifice** (`$53:$67B4`): one `$4E33` roll. Rank 3 is immune and rank 2
+  needs `$C899` < `$C0`. `$C89A` < `$7F` kills outright (`$E9`); otherwise the
+  damage is HP − max(HP/100, 1), and a zero remainder kills. A covered target
+  is replaced by its protector (`$6752`).
+- **CallHelp/YellHelp** (`$480C`, `$6F9C`/`$6FA8`, `$63DC`):
+  - `$C899` bit 0 decides success. The index starts at `$0F`, plus one for an
+    enemy CallHelp or two for an enemy YellHelp.
+  - Before each strike, CallHelp stops at `$13` or a 2-bit match with the
+    random byte; YellHelp stops at `$17` or a 3-bit match.
+  - Each strike deals level × 2 (party) or × 1.5 (enemy), through `$6756` on
+    the Aid slot.
+- **Chance** (`$53:$4D7E`): `$C899 & $0F` picks the outcome. Fixed battles
+  reroll when record byte 9 bit 1 is clear, and enemy slots outside link play
+  reroll `$A2`/`$A4`.
+- **Sleep:**
+  - Sleep (`$52:$4235`) refuses a sleeper (`$BD`) before its check and otherwise
+    sets `$DB02 |= $8C`, so the counter starts at 3.
+  - On each of the sleeper's turns, `$53:$4AEB` wakes it when `$C899` ≤
+    `$60/$A0/$E0/$FF` for counter 3/2/1/0 (`$DB`), or else lowers the counter.
+    The turn is lost either way.
+  - The end of the round no longer counts sleep down.
 
 Implemented from static reading, without an executed oracle yet:
 
@@ -511,9 +562,6 @@ Implemented from static reading, without an executed oracle yet:
   - Massacre always takes the critical path.
 - **Strike redirection:**
   - SideStep sets the existing 50% dodge in `attack_lands`.
-  - Dodge (`$53:$5091`): byte < `$33` fails (`$7F`); `$33`–`$CB` sends the strike
-    to a random monster on the attacker's side; ≥ `$CC` sends it to the dodger's
-    neighbour.
   - Cover/Guardian redirect physical strikes to the protector (`$80`).
 - **Reflection and absorption:**
   - MagicBack (one-shot) and Bounce (permanent) reflect flags8-bit-0 spells.
@@ -527,8 +575,8 @@ Implemented from static reading, without an executed oracle yet:
   - Ahhh, SickLick and FREEZY cost the target its next turn (`$DB05`
     bits 5/3/0 → `$53:$45B2`). SickLick also sets DEF to 1.
   - EerieLite sets `$DB05` bit 7.
-  - UltraDown takes half of base DEF once (`$DB08` bit 7).
-  - OddDance/RobMagic/RobDance move min(level/4 + 5, MP).
+  - UltraDown applies once (`$DB08` bit 7). `$DD72` is taken to be base DEF.
+  - OddDance/RobMagic/RobDance move min(level/4 + 5, MP) (`$5D7A`, read).
 - **Dispels and cures:**
   - DeMagic clears the `$60B3` masks: twin, seals, TakeMagic, Bounce, Barrier,
     MagicBack, MagicWall, EerieLite, iron, SideStep, SuckAll and Transform
@@ -537,17 +585,12 @@ Implemented from static reading, without an executed oracle yet:
   - ThickFog and FILTHZONE dispel every battler.
   - Surge fully cures allies and restores lowered DEF/AGL.
 - **Self-sacrifice and revival:**
-  - Sacrifice (`$670E`): iron and rank 3 are immune, and rank 2 lands below
-    `$C0`. Below `$7F` the target falls to pieces; otherwise it takes
-    HP − HP/100. The actor faints.
+  - Sacrifice skips iron targets, and the actor faints.
   - Farewell and LifeDance (50%) restore every ally and revive the fallen.
   - LifeSong revives one fallen ally at half HP on the singer's next turn (50%).
 - **Calls:** `$84`–`$87` work once per side and succeed below `$C0`. An enemy
   call adds the named monster to a free formation slot.
-- **CallHelp/YellHelp:** 50% success. Helper strikes deal level × 2 (party) or
-  × 1.5 (enemy) until `$DD69` reaches `$17` or matches the random low bits.
-- **Chance:** 0 → ECHO, 1 → HealUsAll, otherwise `$A0 + n`. Fixed battles reroll
-  outcomes without record byte 9 bit 1, and enemies reroll `$A2`/`$A4`.
+- **Chance outcomes:**
   - CALLHOROR and Smashed set HP to 0, METEOR leaves 1 HP, MP0 empties MP.
   - BIGSLEEP sleeps foes (`$8C`), RESTOREMP refills allies, ALLREVIVE uses the
     revive handler.
@@ -563,9 +606,6 @@ Native approximations:
 
 - A party Call has no free roster slot, so the called monster strikes every foe
   once and leaves.
-- Status landing for EerieLite, MouthShut, DanceShut, UltraDown and the MP
-  thieves uses the `$6710`/`$6749` ladders, because their own checks (`$5C51`,
-  `$5D25`, `$6692`, `$669E`) are unread.
 - MegaMagic uses the MP held before the cast; when the ROM deducts the cost is
   unverified.
 - Message wording for states without a decoded message is native.

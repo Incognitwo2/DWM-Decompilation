@@ -145,6 +145,20 @@ pub fn battle_skill_supported(id: usize) -> bool {
                 | "WarCry"
         )
 }
+/// Apply one sleeping turn (`$53:$4AEB`): wake (`$DB`) or count down.
+fn sleep_text(name: &str, outcome: Option<u8>, state: &mut u8, turns: &mut u8) -> String {
+    match outcome {
+        None => {
+            *state = 0;
+            *turns = 0;
+            format!("{name} WAKES UP.")
+        }
+        Some(left) => {
+            *turns = left;
+            format!("{name} IS ASLEEP.")
+        }
+    }
+}
 /// MP an enemy pays for `id`; `mp 999` skills take everything left.
 fn enemy_skill_cost(id: usize, mp: i32) -> Option<i32> {
     let cost = SKILLS[id].mp_cost;
@@ -239,6 +253,11 @@ fn apply_ailment(
         return false;
     }
     let rank = species(target).resistances[s.status_id as usize - 1].min(3);
+    // `$52:$4235`: a sleeper (`$DB02 & $8C`) is not put to sleep again (`$BD`).
+    if matches!(s.name, "Sleep" | "SleepAll" | "SleepAir") && *state == 1 {
+        result.push_str(" BUT IT IS ALREADY SLEEPING.");
+        return false;
+    }
     // `$52:$6ADC`: a focused caster lands any status short of full immunity.
     let lands = if focus && rank != 3 {
         true
@@ -277,8 +296,11 @@ fn apply_ailment(
         if new_state == 2 { 1 } else { 2 },
         if new_state == 2 { 1 } else { 4 },
     );
+    // Sleep always starts at counter 3 (`DB02 |= $8C`); see `sleep_turn`.
     *turns = if matches!(new_state, 3 | 10) {
         0
+    } else if new_state == 1 {
+        3
     } else {
         duration as u8
     };
@@ -362,17 +384,6 @@ fn iron_worn_text(name: &str) -> String {
 /// Message `$BA`.
 fn iron_text(name: &str) -> String {
     format!(" {name} TURNS TO IRON AND BECOMES INVULNERABLE.")
-}
-pub(crate) fn resistance_factor(target: usize, s: Skill) -> i32 {
-    if s.status_id == 0 || s.status_id > 26 {
-        return 100;
-    }
-    let rank = species(target).resistances[s.status_id as usize - 1].min(3) as usize;
-    if s.damage_class == 5 {
-        [100, 75, 40, 0][rank]
-    } else {
-        [100, 85, 50, 0][rank]
-    }
 }
 impl Game {
     pub fn field_skills(&self) -> Vec<usize> {
@@ -866,7 +877,7 @@ impl Game {
         if self.acting_flags & rules::ROUND_CELESTIAL == 0 {
             self.party[actor].mp -= cost;
         }
-        let amount = s.party_min + self.rng.range(0, s.party_range.max(0));
+        let amount = rules::skill_power(s.party_min, s.party_range, self.rng.byte());
         let physical = s.category >> 4 == 1 && s.party_min == 0;
         let mut result = format!(
             "{} {} {}.",
@@ -984,7 +995,7 @@ impl Game {
                 let amount = if index == 0 {
                     amount
                 } else {
-                    s.party_min + self.rng.range(0, s.party_range.max(0))
+                    rules::skill_power(s.party_min, s.party_range, self.rng.byte())
                 };
                 self.apply_offensive_skill(id, actor, amount, &mut result);
             }
@@ -1047,7 +1058,11 @@ impl Game {
         } else if s.category >> 4 == 1 {
             if s.party_min > 0 {
                 let mut damage = rules::barrier_damage(
-                    (amount * resistance_factor(self.enemy().species_id, s) / 100).max(0),
+                    self.skill_damage_vs(
+                        id,
+                        amount,
+                        crate::skill_effects::Who::Enemy(self.current_opponent()),
+                    ),
                     self.enemy_wards.barrier,
                     id,
                 );
@@ -1301,6 +1316,17 @@ impl Game {
         let i = self.active_index;
         let state = self.party[i].battle_status;
         let name = upper(self.party[i].display_name());
+        if state == 1 {
+            let byte = self.rng.byte();
+            let m = &mut self.party[i];
+            *result = sleep_text(
+                &name,
+                rules::sleep_turn(m.status_turns, byte),
+                &mut m.battle_status,
+                &mut m.status_turns,
+            );
+            return true;
+        }
         if matches!(state, 1 | 2) || (state == 9 && self.rng.range(1, 100) <= 25) {
             *result = format!("{name} CANNOT MOVE.");
             return true;
@@ -1559,7 +1585,17 @@ impl Game {
             " ENEMY TARGETS {}.",
             upper(self.party[target].display_name())
         ));
-        if matches!(self.enemy_status, 1 | 2)
+        if self.enemy_status == 1 {
+            let byte = self.rng.byte();
+            let outcome = rules::sleep_turn(self.enemy_status_turns, byte);
+            let text = sleep_text(
+                &name,
+                outcome,
+                &mut self.enemy_status,
+                &mut self.enemy_status_turns,
+            );
+            result.push_str(&format!(" {text}"));
+        } else if matches!(self.enemy_status, 1 | 2)
             || (self.enemy_status == 9 && self.rng.range(1, 100) <= 25)
         {
             result.push_str(" THE ENEMY CANNOT MOVE.");
@@ -1615,7 +1651,8 @@ impl Game {
                                     Reaction::Reflected => continue,
                                     Reaction::None => {}
                                 }
-                                let raw = s.enemy_min + self.rng.range(0, s.enemy_range);
+                                let raw =
+                                    rules::skill_power(s.enemy_min, s.enemy_range, self.rng.byte());
                                 let fear = self.party_round_flags.get(victim).copied().unwrap_or(0)
                                     & rules::ROUND_FEAR_GUARD
                                     != 0;
@@ -1632,9 +1669,7 @@ impl Game {
                                 }
                                 let damage = rules::guarded_damage(
                                     rules::barrier_damage(
-                                        (raw * resistance_factor(self.party[victim].species, s)
-                                            / 100)
-                                            .max(0),
+                                        self.skill_damage_vs(id, raw, Who::Party(victim)),
                                         self.party[victim].wards.barrier,
                                         id,
                                     ),
@@ -1861,7 +1896,7 @@ impl Game {
     pub fn finish_battle_round(&mut self, result: &mut String) {
         for slot in 0..self.opponent_count() {
             self.select_opponent(slot);
-            if self.enemy_status_turns > 0 {
+            if self.enemy_status_turns > 0 && self.enemy_status != 1 {
                 self.enemy_status_turns -= 1;
                 if self.enemy_status_turns == 0 {
                     self.enemy_status = 0;
@@ -1884,7 +1919,7 @@ impl Game {
                 m.hp = (m.hp - (m.stats.hp / 16).max(1)).max(0);
                 result.push_str(&format!(" POISON HURTS {}.", upper(m.display_name())));
             }
-            if m.status_turns > 0 {
+            if m.status_turns > 0 && m.battle_status != 1 {
                 m.status_turns -= 1;
                 if m.status_turns == 0 && m.battle_status != 3 {
                     m.battle_status = 0;

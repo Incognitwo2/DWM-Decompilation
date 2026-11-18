@@ -155,6 +155,10 @@ class LeafCpu:
                 value=self.reg[7]
                 self.reg[7]=(value>>1)|((value&1)<<7)
                 self.zero,self.carry=False,bool(value&1)
+            elif op == 0x07:
+                value=self.reg[7]
+                self.reg[7]=((value<<1)|(value>>7))&255
+                self.zero,self.carry=False,bool(value&128)
             elif op == 0x2F:
                 self.reg[7] ^= 255
             elif op in (0x02, 0x12):
@@ -178,6 +182,12 @@ class LeafCpu:
                     self.zero = not (value & (1 << bit))
                 elif group in (2, 3):
                     self.write(reg, value & ~(1 << bit) if group == 2 else value | (1 << bit))
+                elif group == 0 and bit in (0, 1):
+                    # rlc / rrc
+                    result = ((value << 1) | (value >> 7)) & 255 if bit == 0 else (value >> 1) | ((value & 1) << 7)
+                    self.carry = bool(value & (128 if bit == 0 else 1))
+                    self.write(reg, result)
+                    self.zero = result == 0
                 elif group == 0 and bit in (2, 4):
                     old_carry = int(self.carry)
                     self.carry = bool(value & 128)

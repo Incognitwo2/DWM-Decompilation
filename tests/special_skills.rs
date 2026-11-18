@@ -240,3 +240,48 @@ fn enemy_run_ends_a_lone_battle_without_rewards() {
     assert_eq!(g.return_scene, Scene::Dungeon);
     assert_eq!(g.party[0].experience, exp);
 }
+
+#[test]
+fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
+    let sleep = skill("Sleep");
+    let (mut g, _dir) = battle_game();
+    let (mut woke, mut counted) = (false, false);
+    for seed in 0..60 {
+        g.rng = Rng::seeded(seed);
+        g.enemy_status = 1;
+        g.enemy_status_turns = 3;
+        let hp = g.party[0].hp;
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(None));
+        assert_eq!(
+            g.party[0].hp, hp,
+            "a sleeper loses its turn even when it wakes: {text}"
+        );
+        match g.enemy_status {
+            0 => woke |= text.contains("WAKES UP"),
+            1 => counted |= g.enemy_status_turns == 2 && text.contains("IS ASLEEP"),
+            other => panic!("{other}"),
+        }
+    }
+    assert!(woke && counted);
+    // Counter 0 always wakes; the end of the round leaves sleep alone.
+    g.enemy_status = 1;
+    g.enemy_status_turns = 0;
+    let mut text = String::new();
+    g.finish_battle_round(&mut text);
+    assert_eq!((g.enemy_status, g.enemy_status_turns), (1, 0));
+    g.enemy_turn(&mut text, false, Some(None));
+    assert_eq!(g.enemy_status, 0);
+    // A landed Sleep starts at counter 3, and an existing sleeper is refused.
+    let target = ENEMIES
+        .iter()
+        .position(|r| r.stats.hp > 0 && species(r.species_id).resistances[7] == 0)
+        .unwrap();
+    g.start_battle(Some(target), false);
+    g.rng = Rng::seeded(1);
+    let mut text = String::new();
+    while !g.affect_enemy(sleep, &mut text) {}
+    assert_eq!((g.enemy_status, g.enemy_status_turns), (1, 3));
+    assert!(!g.affect_enemy(sleep, &mut text));
+    assert!(text.contains("ALREADY SLEEPING"));
+}

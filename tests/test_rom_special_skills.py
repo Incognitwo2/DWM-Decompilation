@@ -88,6 +88,207 @@ def original_mega(rom, mp, level, word):
     return cpu.word(0xDB56)
 
 
+DEBUFF_CHECKS = {0x74: 0x5C51, 0x82: 0x5C51, 0x1A: 0x5D25, 0x75: 0x5D25, 0x76: 0x5D25,
+                 0x91: 0x6692, 0x92: 0x669E, 0x70: 0x65E3, 0x7A: 0x5DCC}
+
+
+def packed_resistances(rom, ranks, slot):
+    """Pack 27 ranks with the original $51:$4404 into $DD28 + 7 * slot."""
+    cpu = LeafCpu(rom, 0x51)
+    for i, rank in enumerate(ranks):
+        cpu.mem[0xC200 + i] = rank
+    cpu.set_pair(2, 0xC200)
+    cpu.set_pair(1, 0xDD28 + 7 * slot)
+    cpu.run(0x4404)
+    return [cpu.mem[0xDD28 + 7 * slot + i] for i in range(7)]
+
+
+def original_debuff(rom, action, packed, slot, byte, db05, focus):
+    cpu = LeafCpu(rom, 0x52)
+    for i, value in enumerate(packed):
+        cpu.mem[0xDD28 + 7 * slot + i] = value
+    cpu.mem[0xDB89] = slot
+    cpu.mem[0xDB8A] = action
+    cpu.mem[0xDB05 + 8 * slot] = db05
+
+    def rng(c):
+        c.mem[0xC899] = byte
+
+    def not_iron(c):
+        c.reg[7] = 0
+        c.zero = False
+
+    def focused(c):
+        c.zero = not focus
+    cpu.stubs[0x5559] = rng
+    cpu.stubs[0x6B21] = not_iron
+    cpu.stubs[0x6ADC] = focused
+    cpu.run(DEBUFF_CHECKS[action])
+    return int(cpu.carry)
+
+
+def original_ultra_down(rom, base, defense):
+    """$53:$65C8 after the $5707 fetch of $DD72; returns the DEF cut."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB89] = 4
+    cpu.set_word(0xDD72, base)
+    cpu.set_word(0xDBF3 + 8, defense)
+    cpu.stubs[0x4FF3] = stop
+    try:
+        cpu.run(0x65C8)
+    except Stop:
+        pass
+    return cpu.word(0xDB56)
+
+
+def original_dodge(rom, dodger, byte, rand, counter, alive):
+    """$53:$5091: the redirected slot, or -1 for the failed dodge ($7F)."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB89] = dodger
+    cpu.mem[0xDB42 + dodger] = 0x20 if counter else 0
+    hits = []
+
+    def rng(c):
+        c.mem[0xC899], c.mem[0xC89A] = byte, rand
+
+    def dead(c):
+        slot = c.reg[7]
+        c.carry = not (slot < 8 and alive >> slot & 1)
+
+    def no_carry(c):
+        c.carry = False
+
+    def done(result):
+        def stub(c):
+            hits.append(c.reg[3] if result else -1)
+            raise Stop
+        return stub
+    cpu.stubs[0x2F76] = no_carry
+    cpu.stubs[0x4E33] = rng
+    cpu.stubs[0x2FA5] = dead
+    cpu.stubs[0x5146] = done(True)
+    cpu.stubs[0x5123] = done(False)
+    try:
+        cpu.run(0x5091)
+    except Stop:
+        pass
+    except ValueError:
+        return -1  # the original loops forever when nothing is alive
+    return hits[0]
+
+
+def original_sacrifice(rom, rank, byte, rand, hp):
+    """$53:$67B4: -1 for no effect, else the HP removed (all of it on $E9)."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB89] = 5
+    cpu.mem[0xDD2B + 7 * 5] = 0xFC | rank
+    seen = {}
+
+    def rng(c):
+        c.mem[0xC899], c.mem[0xC89A] = byte, rand
+
+    def target_hp(c):
+        c.set_pair(2, hp)
+
+    def message(c):
+        seen['message'] = c.mem[0xC823]
+        raise Stop
+
+    def no_effect(_c):
+        seen['message'] = None
+        raise Stop
+    for address in (0x44A0, 0x4FFD):
+        cpu.stubs[address] = lambda _: None
+    cpu.stubs[0x4E33] = rng
+    cpu.stubs[0x2FE8] = target_hp
+    cpu.stubs[0x6C48] = lambda c: setattr(c, 'carry', False)
+    cpu.stubs[0x0010] = message
+    cpu.stubs[0x6858] = no_effect
+    try:
+        cpu.run(0x67B4)
+    except Stop:
+        pass
+    if seen['message'] is None:
+        return -1
+    return hp if seen['message'] == 0xE9 else cpu.word(0xDB56)
+
+
+def original_chance(rom, flags9, special, actor, rolls):
+    """$53:$4D7E: the action Chance settles on, rerolling from `rolls`."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB73] = special
+    cpu.mem[0xDB88] = actor
+    queue = list(rolls)
+
+    def rng(c):
+        if not queue:
+            raise Stop
+        c.mem[0xC899] = queue.pop(0)
+
+    def far(c):
+        if c.pair(2) == 0x5400:
+            c.mem[0xDB4C] = flags9[c.mem[0xDB8A]]
+        else:
+            raise Stop
+    cpu.stubs[0x4E33] = rng
+    cpu.stubs[0x0010] = far
+    try:
+        cpu.run(0x4D7E)
+    except Stop:
+        pass
+    return cpu.mem[0xDB8A] if cpu.mem[0xDCEC + 2 * actor] == cpu.mem[0xDB8A] and cpu.mem[0xDB8A] else -1
+
+
+SPELL_WRAPPERS = {0x00: 0x5BFF, 0x03: 0x5C0D, 0x06: 0x5C1B, 0x09: 0x5C27, 0x0C: 0x5C43, 0x0F: 0x5C35,
+                  0x5B: 0x6506, 0x5C: 0x6514, 0x60: 0x6522, 0x65: 0x6530}
+
+
+def original_spell(rom, skill, action, packed, slot, enemy, byte, db05):
+    """A $52 damage wrapper: power roll ($66D6/$679C) then its resistance ladder."""
+    cpu = LeafCpu(rom, 0x52)
+    for i, value in enumerate(packed):
+        cpu.mem[0xDD28 + 7 * slot + i] = value
+    cpu.mem[0xDB88] = 4 if enemy else 0
+    cpu.mem[0xDB89] = slot
+    cpu.mem[0xDB8A] = action
+    cpu.mem[0xDB05 + 8 * slot] = db05
+    cpu.mem[0xC899] = byte
+    power = skill['enemy_power' if enemy else 'party_power']
+
+    def fetch(c):
+        offset = c.mem[0xDB4E]
+        assert offset == (0x0F if enemy else 0x0B), offset
+        c.mem[0xDB4C], c.mem[0xDB4D] = power['min'] & 255, power['min'] >> 8
+        c.mem[0xDB4E] = power['range']
+    cpu.stubs[0x0010] = fetch
+    cpu.run(SPELL_WRAPPERS[action])
+    return cpu.word(0xDB56)
+
+
+def original_sleep_turn(rom, db02, byte):
+    """$53:$4AEB: -1 when the sleeper wakes, else its new `$DB02` counter."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB88] = 1
+    cpu.mem[0xDB02 + 8] = db02
+    cpu.mem[0xC899] = byte
+    cpu.set_pair(2, 0xDB02 + 8)
+    woke = []
+
+    def far(_c):
+        woke.append(True)
+        raise Stop
+    cpu.stubs[0x0010] = far
+    try:
+        cpu.run(0x4AEB)
+    except Stop:
+        pass
+    if woke:
+        assert cpu.mem[0xDB02 + 8] & 0x8C == 0
+        return -1
+    assert cpu.reg[7] == 0x0F
+    return cpu.mem[0xDB02 + 8] >> 2 & 3
+
+
 class RomSpecialSkillChecks(unittest.TestCase):
     def setUp(self):
         self.probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
@@ -131,6 +332,80 @@ class RomSpecialSkillChecks(unittest.TestCase):
                  for mp in (0, 1, 4, 7, 100, 999) for level in (1, 20, 99) for _ in range(12)]
         expected = [original_mega(self.rom, *c) for c in cases]
         self.assertEqual(self.run_probe('--mega', cases), expected)
+
+    def test_debuff_landing_checks_match_original_bytes(self):
+        """Ranks come from the packed $DD28 table at each skill's status slot."""
+        from_data = __import__('json').loads((ROOT / 'data' / 'skills.json').read_text())['skills']
+        rng = random.Random(0x5C51)
+        cases, expected = [], []
+        for action in DEBUFF_CHECKS:
+            status = from_data[action]['status_id']
+            for _ in range(600):
+                ranks = [rng.randrange(4) for _ in range(27)]
+                slot, byte, db05 = rng.randrange(7), rng.randrange(256), rng.choice((0, 0x40, 0x80, 0xC0))
+                focus = rng.randrange(4) == 0
+                packed = packed_resistances(self.rom, ranks, slot)
+                expected.append(original_debuff(self.rom, action, packed, slot, byte, db05, focus))
+                cases.append((action, ranks[status - 1], byte, db05, int(focus)))
+        self.assertEqual(self.run_probe('--debuff', cases), expected)
+
+    def test_ultra_down_cut_matches_original_bytes(self):
+        values = [0, 1, 2, 3, 4, 50, 255, 999]
+        cases = [(b, d) for b in values for d in values if d > 1]
+        self.assertEqual(self.run_probe('--ultra-down', cases), [original_ultra_down(self.rom, *c) for c in cases])
+
+    def test_dodge_redirect_matches_original_bytes(self):
+        rng = random.Random(0x5091)
+        cases = []
+        for dodger in (0, 1, 2, 4, 5, 6):
+            for _ in range(500):
+                alive = rng.randrange(256) & 0x77 | 1 << dodger
+                cases.append((dodger, rng.randrange(256), rng.randrange(256), int(rng.randrange(5) == 0), alive))
+        expected = [original_dodge(self.rom, *c) for c in cases]
+        self.assertEqual(self.run_probe('--dodge', cases), expected)
+
+    def test_sacrifice_outcome_matches_original_bytes(self):
+        rng = random.Random(0x67B4)
+        hps = [1, 2, 99, 100, 101, 199, 200, 999]
+        cases = [(rank, rng.randrange(256), rng.randrange(256), hp) for rank in range(4) for hp in hps
+                 for _ in range(40)]
+        self.assertEqual(self.run_probe('--sacrifice', cases), [original_sacrifice(self.rom, *c) for c in cases])
+
+    def test_chance_pick_matches_original_bytes(self):
+        flags9 = [s['flags'][2] for s in __import__('json').loads((ROOT / 'data' / 'skills.json').read_text())['skills']]
+        rng = random.Random(0x4D7E)
+        cases, expected = [], []
+        for _ in range(1500):
+            special, actor = rng.randrange(2), rng.choice((0, 1, 2, 4, 5, 6))
+            rolls = [rng.randrange(256) for _ in range(12)]
+            expected.append(original_chance(self.rom, flags9, special, actor, rolls))
+            cases.append((special, int(actor >= 4), *rolls))
+        self.assertEqual(self.run_probe('--chance', cases), expected)
+
+    def test_spell_and_breath_damage_match_original_bytes(self):
+        skills = __import__('json').loads((ROOT / 'data' / 'skills.json').read_text())['skills']
+        bank = 0x52 * 0x4000
+        word = lambda a: self.rom[bank + a - 0x4000] | self.rom[bank + a - 0x3FFF] << 8
+        rng = random.Random(0x5BFF)
+        cases, expected = [], []
+        for first, wrapper in SPELL_WRAPPERS.items():
+            handler = word(0x4011 + 2 * first)
+            family = [i for i in range(0xB0) if word(0x4011 + 2 * i) == handler and skills[i]['party_power']['min']]
+            for action in family:
+                status = skills[action]['status_id']
+                for _ in range(120):
+                    ranks = [rng.randrange(4) for _ in range(27)]
+                    slot, enemy = rng.randrange(7), rng.randrange(2)
+                    byte, db05 = rng.randrange(256), rng.choice((0, 0x40, 0x80, 0xC0))
+                    packed = packed_resistances(self.rom, ranks, slot)
+                    expected.append(original_spell(self.rom, skills[action], first, packed, slot, enemy, byte, db05))
+                    cases.append((action, enemy, byte, ranks[status - 1], db05))
+        self.assertEqual(self.run_probe('--spell', cases), expected)
+
+    def test_sleep_turn_matches_original_bytes(self):
+        cases = [(counter, byte) for counter in range(4) for byte in range(256)]
+        expected = [original_sleep_turn(self.rom, 0x80 | c << 2 | 0x11, b) for c, b in cases]
+        self.assertEqual(self.run_probe('--sleep', cases), expected)
 
     def test_special_handlers_are_wired_as_documented(self):
         bank = 0x52 * 0x4000

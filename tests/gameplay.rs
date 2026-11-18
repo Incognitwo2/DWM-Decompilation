@@ -305,7 +305,7 @@ fn battle_inventory_turns_and_ineligible_items() {
     let (mut g, _dir) = new_game();
     g.enter_dungeon();
     g.start_battle(Some(11), true);
-    g.enemy_status = 1;
+    g.enemy_status = 2;
     g.enemy_status_turns = 3;
     g.party[0].hp = 1;
     g.bag = vec![1, 13];
@@ -503,7 +503,7 @@ fn queued_rounds_resume_and_order_by_agility() {
     g.enter_dungeon();
     g.start_battle(Some(2), false);
     g.enemy_battle_agility = 100;
-    g.enemy_status = 1;
+    g.enemy_status = 2;
     g.enemy_status_turns = 5;
     let hp = g.enemy_hp;
     g.choose_battle();

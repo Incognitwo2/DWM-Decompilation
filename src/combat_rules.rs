@@ -574,3 +574,171 @@ pub fn chance_outcome(
         Some(id)
     }
 }
+/// Landing checks of the debuff specials. `$5C51` sends actions below `$72` to
+/// `$6749`, UltraDown (`$82`) to `$6733` and the rest (EerieLite) to `$6710`;
+/// `$5D25` (OddDance/RobMagic/RobDance) lands outright for a focused caster
+/// (`$6ADC`), then uses `$6710`, as do DanceShut (`$6692`), MouthShut (`$669E`)
+/// and Ahhh (`$65E3`). SickLick's `$5DCC` has the same focus bypass, then `$6749`.
+pub fn special_debuff_lands(id: usize, rank: u8, byte: u8, db05: u8, focus: bool) -> bool {
+    match id {
+        0x82 => kamikaze_lands(rank, byte, db05),
+        0x1a | 0x75 | 0x76 | 0x7a if focus => true,
+        0x7a => ailment_lands(false, rank, byte, db05),
+        _ => ailment_lands(true, rank, byte, db05),
+    }
+}
+/// UltraDown (`$53:$65C8`): half of `$DD72` (base DEF), at least 1
+/// (`$66E1`), cut back to DEF - 1 when it would reach zero (`$66E8`).
+pub fn ultra_down_cut(base: i32, defense: i32) -> i32 {
+    let cut = (base.clamp(0, 0xffff) / 2).max(1);
+    if defense - cut <= 0 {
+        (defense - 1) & 0xffff
+    } else {
+        cut
+    }
+}
+/// Dodge redirection (`$53:$5091`), transcribed slot for slot. Slots are
+/// global (`0-2` party, `4-6` enemies). `byte`/`rand` are `$C899`/`$C89A`,
+/// `counter` is the dodger's `$DB42` bit 5, and `valid` is `$5192`/`$2FA5`
+/// (alive and not airborne). `None` is the failed dodge (message `$7F`).
+pub fn dodge_redirect(
+    dodger: u8,
+    byte: u8,
+    rand: u8,
+    counter: bool,
+    valid: impl Fn(u8) -> bool,
+) -> Option<u8> {
+    let c = dodger;
+    let commit = |e: u8| valid(e).then_some(e);
+    // `$5021`: dodger side slots 0, 1, then 2 unconditionally.
+    let band_a = || {
+        let flipped = if c & 4 == dodger & 4 { c ^ 4 } else { c };
+        let e = (flipped & 4) ^ 4;
+        [e, e + 1]
+            .into_iter()
+            .find(|&s| valid(s))
+            .or_else(|| commit(e + 2))
+    };
+    // `$5048`: opposite side slot 0 or 2 by `rand` bit 1, the other, then 1.
+    let band_b = || {
+        let d = (c & 4) ^ 4;
+        let e = (rand & 2) | d;
+        [e, e ^ 2]
+            .into_iter()
+            .find(|&s| valid(s))
+            .or_else(|| commit(d + 1))
+    };
+    // `$506B`: base + (1 or 2), then base - (2 or 1), then base.
+    let band_c = || {
+        let d = (rand & 1) + 1;
+        let base = (c & 4) ^ 4;
+        let second = base.wrapping_sub(d ^ 3);
+        [base + d, second]
+            .into_iter()
+            .find(|&s| valid(s))
+            .or_else(|| commit(base))
+    };
+    let fail = || if counter { band_a() } else { None };
+    // `$5130`: a fresh band from the same byte.
+    let retry = || {
+        match byte {
+            0..=0x54 => band_a(),
+            0x55..=0xa9 => band_b(),
+            _ => band_c(),
+        }
+        .or_else(fail)
+    };
+    let result = match byte {
+        0..=0x32 => return fail(),
+        0x33..=0x65 => band_a(),
+        0x66..=0x98 => band_b(),
+        0x99..=0xcb => band_c(),
+        _ => {
+            let side = c & 4;
+            let mut d = rand & 1;
+            match c & 3 {
+                1 => {
+                    let order = if d == 0 {
+                        [c.wrapping_sub(1), c + 1]
+                    } else {
+                        [c + 1, c.wrapping_sub(1)]
+                    };
+                    match order.into_iter().find(|&s| valid(s)) {
+                        Some(s) => Some(s),
+                        None if d == 0 => return fail(),
+                        None => return retry(),
+                    }
+                }
+                low => {
+                    d += 1;
+                    let first = if low == 0 { d } else { low.wrapping_sub(d) } | side;
+                    let mut other = d ^ 3;
+                    if other == 3 {
+                        other = 1;
+                    }
+                    match [first, other | side].into_iter().find(|&s| valid(s)) {
+                        Some(s) => Some(s),
+                        None => return retry(),
+                    }
+                }
+            }
+        }
+    };
+    result.or_else(fail)
+}
+/// Sacrifice on one target (`$53:$67B4`): `None` has no effect, `Some(hp)` is
+/// an outright kill (message `$E9`), otherwise the damage dealt (`$82`). One
+/// `$4E33` roll gives `byte` (rank-2 gate) and `rand` (kill gate).
+pub fn sacrifice_outcome(rank: u8, byte: u8, rand: u8, hp: i32) -> Option<i32> {
+    if !sacrifice_lands(rank, byte) {
+        return None;
+    }
+    if rand < 0x7f {
+        return Some(hp);
+    }
+    let left = (hp / 100).max(1);
+    Some(if hp - left <= 0 { hp } else { hp - left })
+}
+/// `$52:$676C`: the breath ladder (breaths, RockThrow, BigBang, MegaMagic).
+/// Bit 6 selects `$6879`, bit 7 `$6862` (as in `$6756`), otherwise `$684F`.
+pub fn breath_scale(damage: i32, rank: u8, db05: u8) -> i32 {
+    if db05 & 0x40 != 0 {
+        let x = damage.clamp(0, 0xffff);
+        match rank.min(3) {
+            0 => (x / 2 + x / 4) & 0xffff,
+            1 => x / 2,
+            2 => x / 4,
+            _ => 0,
+        }
+    } else if db05 & 0x80 != 0 {
+        resist_scale(damage, rank, 0x80)
+    } else {
+        resist_scale(damage, rank, 0x40)
+    }
+}
+/// Handler damage after resistance: `$676C` for the breath-ladder skills
+/// (`$6506-$653A`, `$65AA`), `$6756` for spells (`$5BFF-$5C4D`).
+pub fn skill_resist(id: usize, damage: i32, rank: u8, db05: u8) -> i32 {
+    if matches!(id, 0x5b..=0x63 | 0x65 | 0x66) {
+        breath_scale(damage, rank, db05)
+    } else {
+        resist_scale(damage, rank, db05)
+    }
+}
+/// `$52:$679C`: skill power is the record minimum plus `$C899` modulo
+/// (range + 1); a zero range adds nothing.
+pub fn skill_power(min: i32, range: i32, byte: u8) -> i32 {
+    let span = (range.clamp(0, 254) + 1) as u8;
+    min + i32::from(if range <= 0 { 0 } else { byte % span })
+}
+/// `$53:$4AEB`: a sleeper wakes on its own turn when `$C899` is at most
+/// `$60/$A0/$E0/$FF` for counter 3/2/1/0; otherwise the counter drops by one.
+/// The turn is lost either way. Returns the new counter, or `None` on waking.
+pub fn sleep_turn(counter: u8, byte: u8) -> Option<u8> {
+    let limit = [0xff, 0xe0, 0xa0, 0x60][usize::from(counter.min(3))];
+    if byte <= limit {
+        None
+    } else {
+        Some(counter.min(3).saturating_sub(1))
+    }
+}
