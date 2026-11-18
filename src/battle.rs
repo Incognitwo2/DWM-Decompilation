@@ -13,16 +13,67 @@ pub fn is_stat_skill(id: usize) -> bool {
 /// Battle message `id` from bank `$4C` page 0 (`$4C:$42D1`), with its `$F9`
 /// arguments: `{0}` the subject, `{1}` a value and `{2}` the other monster.
 pub fn rom_text(id: u8, subject: &str, value: &str, other: &str) -> String {
+    fill_text(BATTLE_TEXT[usize::from(id)], subject, value, other)
+}
+/// Fills a ROM template's `{0}`/`{1}`/`{2}` arguments, upper-cased.
+pub fn fill_text(template: &str, subject: &str, value: &str, other: &str) -> String {
     upper(
-        &BATTLE_TEXT[usize::from(id)]
+        &template
             .replace("{0}", subject)
             .replace("{1}", value)
             .replace("{2}", other),
     )
 }
+/// Bank `$4C` page 1 (`$4C:$4215`): feeding, veils, MP shortage, commands.
+pub fn page1_text(id: usize, subject: &str) -> String {
+    fill_text(BATTLE_TEXT_1[id], subject, "", "")
+}
+/// Post-battle results, bank `$41` page `$0B` (`$41:$49CD`).
+pub fn result_text(id: usize, subject: &str, value: &str, other: &str) -> String {
+    fill_text(RESULT_TEXT[id], subject, value, other)
+}
+/// A loose bank `$41` line (`$41:$4007`), such as `$97` (wiped out).
+pub fn loose_result(id: u16) -> &'static str {
+    RESULT_LOOSE
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map_or("", |(_, t)| t)
+}
 /// [`rom_text`] as a sentence appended to a running message.
 pub fn rom_line(id: u8, subject: &str) -> String {
     format!(" {}", rom_text(id, subject, "", ""))
+}
+/// `$53:$57E6`: the line a turn opens with for action `id` (`$58:$5806`),
+/// naming the actor, the skill (`{1}`) and the target (`{2}`).
+pub fn announcement(id: usize, actor: &str, skill: &str, target: &str) -> String {
+    // `$FF` opens with no line (the handler prints its own).
+    match ANNOUNCEMENTS.get(id).copied().unwrap_or(0x22) {
+        0xff => String::new(),
+        message => format!(" {}", rom_text(message, actor, skill, target)),
+    }
+}
+/// `$53:$54EA` (mode `$A8`, `hl = $B682`): `$82` when damage lands, else the
+/// miss `$B6`; a party target gets `$83`/`$B7` (`$5BC6`/`$5C07`).
+pub fn damage_line(target: &str, damage: i32, party: bool) -> String {
+    let message = match (damage > 0, party) {
+        (true, false) => 0x82,
+        (true, true) => 0x83,
+        (false, false) => 0xb6,
+        (false, true) => 0xb7,
+    };
+    format!(
+        " {}",
+        rom_text(message, target, &damage.max(0).to_string(), "")
+    )
+}
+/// `$53:$4A99`: a party monster collapses (`$E3`); an opponent is out of HP
+/// and faints (`$E7`).
+pub fn knockout_line(name: &str, party: bool) -> String {
+    rom_line(if party { 0xe3 } else { 0xe7 }, name)
+}
+/// `$79`: a critical hit.
+pub fn critical_line() -> String {
+    rom_line(0x79, "")
 }
 pub fn is_physical_rider(id: usize) -> bool {
     (0x67..=0x69).contains(&id)
@@ -187,17 +238,22 @@ fn apply_stat_skill(
     enemy: bool,
     focus: bool,
     wall: bool,
+    who: &str,
     rng: &mut Rng,
     result: &mut String,
 ) -> bool {
     let name = SKILLS[id].name;
+    let party = !enemy;
     let defense_change = matches!(name, "Upper" | "Increase" | "Sap" | "Defence");
     let down = matches!(name, "Sap" | "Defence" | "Slow" | "SlowAll");
     if down {
         let rank = species(target).resistances[if defense_change { 12 } else { 13 }].min(3);
         let byte = if matches!(rank, 1 | 2) { rng.byte() } else { 0 };
         if !rules::stat_debuff_lands(rank, byte, if wall { 0x40 } else { 0 }, focus) {
-            result.push_str(" BUT IT HAD NO EFFECT.");
+            result.push_str(&rom_line(
+                rules::failure_message(0xb8, id as u8, party),
+                who,
+            ));
             return false;
         }
     }
@@ -225,14 +281,23 @@ fn apply_stat_skill(
         *agility = after;
     }
     if before == after {
-        result.push_str(" BUT IT HAD NO EFFECT.");
+        result.push_str(&rom_line(0xbb, who));
     } else {
-        result.push_str(if defense_change {
-            " DEFENSE"
+        // `$86`/`$87` DEF loss, `$92` DEF gain, `$95`/`$96` AGL loss and `$97`
+        // AGL gain, with the change as `{1}`.
+        let message = match (defense_change, down) {
+            (true, true) => 0x86,
+            (true, false) => 0x92,
+            (false, true) => 0x95,
+            (false, false) => 0x97,
+        };
+        let message = if party {
+            rules::party_result_message(message)
         } else {
-            " AGILITY"
-        });
-        result.push_str(if down { " FALLS." } else { " RISES." });
+            message
+        };
+        let change = (after - before).abs().to_string();
+        result.push_str(&format!(" {}", rom_text(message, who, &change, "")));
     }
     before != after
 }
@@ -391,17 +456,17 @@ fn apply_ailment(
 fn tendency_announcement(flags: u8, skill: Option<usize>, name: &str) -> String {
     let mut text = String::new();
     if flags & rules::ROUND_BATTLE_CRY != 0 {
-        text = format!("{name} SHOUTS A BATTLE CRY!");
+        text = rom_text(0x6d, name, "", "");
     } else if flags & rules::ROUND_FOCUS != 0 {
-        text = format!("{name} FOCUSES ITS ENERGY!");
+        text = rom_text(0x69, name, "", "");
     } else if flags & rules::ROUND_CELESTIAL != 0 {
-        text = format!("A CELESTIAL LIGHT COVERS {name}!");
+        text = rom_text(0x6b, name, "", "");
     }
     let critical = skill.is_some_and(|id| id < SKILLS.len() && SKILLS[id].flags8 & 0x10 != 0);
     let second = if flags & rules::ROUND_FEAR_GUARD != 0 {
-        format!("{name}'S FEAR BOOSTS ITS GUARD!")
+        rom_text(0x68, name, "", "")
     } else if flags & rules::ROUND_FULL_FORCE != 0 && critical {
-        format!("{name} ATTACKS WITH FULL FORCE!")
+        rom_text(0x67, name, "", "")
     } else {
         String::new()
     };
@@ -447,22 +512,26 @@ struct Guarding {
     /// Target used Beserker (`$DB08` bit 2): unguarded physical hits double.
     berserk: bool,
 }
-/// Messages `$99`, `$9B` and `$93`.
-fn ward_text(ward: WardSkill, name: &str) -> String {
-    match ward {
-        WardSkill::Barrier => format!(" A WALL OF LIGHT RISES BEFORE {name}!"),
-        WardSkill::MagicWall => format!(" A VEIL OF LIGHT COVERS {name} AND THE GANG!"),
-        WardSkill::Ironize => format!(" {name}'S GANG BECOME IRON LUMPS!"),
-        WardSkill::TwinHits => String::new(),
-    }
+/// Messages `$99`, `$9B`, `$93`, `$90` and `$94`.
+fn ward_text(ward: WardSkill, name: &str, gang: bool) -> String {
+    rom_line(
+        match ward {
+            WardSkill::Barrier => 0x99,
+            WardSkill::MagicWall => 0x9b,
+            WardSkill::Ironize if gang => 0x93,
+            WardSkill::Ironize => 0x94,
+            WardSkill::TwinHits => 0x90,
+        },
+        name,
+    )
 }
 /// Message `$DD`.
 fn iron_worn_text(name: &str) -> String {
-    format!("{name}'S IRONIZE WEARS OFF!")
+    rom_text(0xdd, name, "", "")
 }
 /// Message `$BA`.
 fn iron_text(name: &str) -> String {
-    format!(" {name} TURNS TO IRON AND BECOMES INVULNERABLE.")
+    rom_line(0xba, name)
 }
 impl Game {
     pub fn field_skills(&self) -> Vec<usize> {
@@ -519,6 +588,7 @@ impl Game {
                 true,
                 focus,
                 wall,
+                &name,
                 &mut self.rng,
                 result,
             )
@@ -552,6 +622,7 @@ impl Game {
                 false,
                 focus,
                 wall,
+                &name,
                 &mut self.rng,
                 result,
             )
@@ -724,10 +795,7 @@ impl Game {
                 if m.hp > 0 && !m.wards.twin {
                     m.wards.twin = true;
                     changed = true;
-                    result.push_str(&format!(
-                        " {}'S ATTACK POWER IS DOUBLED!",
-                        upper(m.display_name())
-                    ));
+                    result.push_str(&ward_text(ward, &upper(m.display_name()), false));
                 }
             }
             WardSkill::Barrier | WardSkill::MagicWall | WardSkill::Ironize => {
@@ -752,12 +820,13 @@ impl Game {
                     result.push_str(&ward_text(
                         ward,
                         &upper(self.party[living[0]].display_name()),
+                        true,
                     ));
                 }
             }
         }
         if !changed {
-            result.push_str(" BUT NOTHING HAPPENS!");
+            result.push_str(&rom_line(0xbb, ""));
         }
     }
     /// Enemy ward casts: Barrier and MagicWall cover every opponent; Ironize
@@ -794,14 +863,10 @@ impl Game {
             }
         }
         self.select_opponent(caster);
-        if !changed {
-            result.push_str(" BUT NOTHING HAPPENS!");
-        } else if ward == WardSkill::TwinHits {
-            result.push_str(&format!(" {name}'S ATTACK POWER IS DOUBLED!"));
-        } else if ward == WardSkill::Ironize {
-            result.push_str(&format!(" {name} TURNS INTO AN IRON LUMP!"));
+        if changed {
+            result.push_str(&ward_text(ward, &name, false));
         } else {
-            result.push_str(&ward_text(ward, &name));
+            result.push_str(&rom_line(0xbb, ""));
         }
     }
     pub fn party_physical_hit(&mut self, actor: usize, id: usize) -> PhysicalHit {
@@ -881,17 +946,24 @@ impl Game {
         hit
     }
     /// Messages `$D5/$D6/$6A` and the counter damage line.
-    fn counter_text(hit: PhysicalHit, defender: &str, attacker: &str, fierce: bool) -> String {
+    fn counter_text(
+        hit: PhysicalHit,
+        defender: &str,
+        attacker: &str,
+        attacker_party: bool,
+        fierce: bool,
+    ) -> String {
         if hit.iron {
             return iron_text(defender);
         }
+        // The attacker takes the counter as `$82` (`$83` for a party member).
         match hit.counter {
             None => String::new(),
-            Some(0) => format!(" {defender} CAN'T COUNTERATTACK!"),
-            Some(n) if fierce => format!(
-                " {defender} COUNTERS FIERCELY! {defender} GETS EVEN! {attacker} TAKES {n} DAMAGE."
-            ),
-            Some(n) => format!(" {defender} COUNTERATTACKS! {attacker} TAKES {n} DAMAGE."),
+            Some(0) => rom_line(0xd6, defender),
+            Some(n) if fierce => {
+                rom_line(0x6a, defender) + &damage_line(attacker, n, attacker_party)
+            }
+            Some(n) => rom_line(0xd5, defender) + &damage_line(attacker, n, attacker_party),
         }
     }
     pub fn party_counter_text(&self, actor: usize, hit: PhysicalHit) -> String {
@@ -899,6 +971,7 @@ impl Game {
             hit,
             &upper(species(self.enemy().species_id).name),
             &upper(self.party[actor].display_name()),
+            true,
             false,
         )
     }
@@ -910,6 +983,7 @@ impl Game {
             hit,
             &upper(self.party[target].display_name()),
             &upper(species(self.enemy().species_id).name),
+            false,
             fierce,
         )
     }
@@ -939,20 +1013,25 @@ impl Game {
         let shut = if in_field {
             None
         } else {
-            crate::skill_effects::shut_text(self.party[actor].wards, id)
+            crate::skill_effects::shut_message(self.party[actor].wards, id)
         };
         if self.party[actor].mp < cost
             || spell_blocked(self.party[actor].ailments, s)
             || (in_field && self.party[actor].ailments.has(Ailments::STOP_SPELL))
             || shut.is_some()
         {
-            self.battle_message = if self.party[actor].mp < cost {
-                "NOT ENOUGH MP.".into()
-            } else if let Some(text) = shut {
-                format!("{}{text}", upper(self.party[actor].display_name()))
+            // `$1D` MP shortage, `$20`/`$21` shut, `$1E` a blocked spell.
+            let message = if self.party[actor].mp < cost {
+                0x1d
             } else {
-                "CANNOT CAST SPELLS.".into()
+                shut.unwrap_or(0x1e)
             };
+            self.battle_message = rom_text(
+                message,
+                &upper(self.party[actor].display_name()),
+                &upper(s.name),
+                "",
+            );
             self.in_skill_menu = false;
             self.in_target_menu = false;
             self.scene = Scene::Message;
@@ -968,13 +1047,19 @@ impl Game {
             self.party[actor].mp -= cost;
         }
         let amount = rules::skill_power(s.party_min, s.party_range, self.rng.byte());
-        let physical = s.category >> 4 == 1 && s.party_min == 0;
-        let mut result = format!(
-            "{} {} {}.",
-            upper(self.party[actor].display_name()),
-            if physical { "USES" } else { "CASTS" },
-            upper(s.name)
-        );
+        let target_name = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
+            upper(self.party[target.min(self.party.len() - 1)].display_name())
+        } else {
+            upper(species(self.enemy().species_id).name)
+        };
+        let mut result = announcement(
+            id,
+            &upper(self.party[actor].display_name()),
+            &upper(s.name),
+            &target_name,
+        )
+        .trim_start()
+        .to_string();
         if let Some(ward) = ward_skill(id) {
             self.party_cast_ward(ward, target, &mut result);
         } else if !in_field && crate::skill_effects::is_special(id) {
@@ -1008,11 +1093,8 @@ impl Game {
                     continue;
                 }
                 if let Some(guard) = rules::guard_type(id) {
+                    // The guard announcement (`$50`-`$55`) is the whole message.
                     self.party[i].wards.guard = guard;
-                    result.push_str(&format!(
-                        " {} IS ON GUARD.",
-                        upper(self.party[i].display_name())
-                    ));
                     applied = true;
                 } else if matches!(
                     s.name,
@@ -1025,17 +1107,18 @@ impl Game {
                         | "Meditate"
                 ) {
                     let m = &mut self.party[i];
-                    let before = m.hp;
                     let heal = if s.party_min >= 999 {
                         m.stats.hp
                     } else {
                         amount
                     };
                     m.hp = (m.hp + heal).min(m.stats.hp);
-                    result.push_str(&format!(" HEALED {} HP.", m.hp - before));
+                    // `$84`; the ROM names no amount.
+                    result.push_str(&rom_line(0x84, &upper(m.display_name())));
                     applied = true;
                 } else if matches!(s.name, "Vivify" | "Revive") {
                     let m = &mut self.party[i];
+                    let name = upper(m.display_name());
                     if m.hp == 0 {
                         m.hp = if s.name == "Revive" {
                             m.stats.hp
@@ -1043,6 +1126,9 @@ impl Game {
                             (m.stats.hp / 2).max(1)
                         };
                         m.ailments = Ailments::NONE;
+                        result.push_str(&rom_line(0x9e, &name));
+                    } else {
+                        result.push_str(&rom_line(0xbb, &name));
                     }
                     applied = true;
                 } else if matches!(s.name, "Antidote" | "NumbOff" | "DeChaos" | "CurseOff") {
@@ -1078,7 +1164,7 @@ impl Game {
                 }
             }
             if !applied {
-                result.push_str(" BUT IT HAD NO EFFECT.");
+                result.push_str(&rom_line(0xbb, ""));
             }
         } else {
             let mut targets = if s.target_mode == 0x12 {
@@ -1176,7 +1262,11 @@ impl Game {
                 }
                 damage = rules::guarded_damage(damage, self.enemy_wards.guard, s.flags7, false);
                 self.enemy_hp = (self.enemy_hp - damage).max(0);
-                result.push_str(&format!(" {damage} DAMAGE."));
+                let name = upper(species(self.enemy().species_id).name);
+                result.push_str(&damage_line(&name, damage, false));
+                if self.enemy_hp == 0 {
+                    result.push_str(&knockout_line(&name, false));
+                }
             } else {
                 let passes = match id {
                     0x50 => 2,
@@ -1195,16 +1285,14 @@ impl Game {
                         break;
                     }
                     self.enemy_hp = (self.enemy_hp - hit.damage).max(0);
-                    if passes > 1 {
-                        result.push_str(&format!(" HIT {}:", pass + 1));
-                    }
+                    let name = upper(species(self.enemy().species_id).name);
                     if hit.critical {
-                        result.push_str(" A CRITICAL HIT!");
+                        result.push_str(&critical_line());
                     }
-                    if hit.damage == 0 {
-                        result.push_str(" NO DAMAGE.");
-                    } else {
-                        result.push_str(&format!(" {} DAMAGE.", hit.damage));
+                    result.push_str(&damage_line(&name, hit.damage, false));
+                    if self.enemy_hp == 0 {
+                        result.push_str(&knockout_line(&name, false));
+                    } else if hit.damage > 0 {
                         let slot = self.current_opponent();
                         self.struck(crate::skill_effects::Who::Enemy(slot), id, result);
                     }
@@ -1383,7 +1471,7 @@ impl Game {
             .filter(|&id| {
                 battle_skill_supported(id)
                     && enemy_skill_cost(id, self.enemy_mp).is_some()
-                    && crate::skill_effects::shut_text(self.enemy_wards, id).is_none()
+                    && crate::skill_effects::shut_message(self.enemy_wards, id).is_none()
                     && !spell_blocked(self.enemy_ailments, SKILLS[id])
                     && SKILLS[id].ai_weight > 0
             })
@@ -1594,7 +1682,7 @@ impl Game {
             rom_text(message, &name, &damage.to_string(), "")
         ));
         if self.who_hp(target) == 0 {
-            text.push_str(&format!(" {name} IS DEFEATED."));
+            text.push_str(&knockout_line(&name, party));
         } else {
             self.struck(target, action, text);
         }
@@ -1882,10 +1970,7 @@ impl Game {
         let target = self.choose_enemy_target(&living);
         let foe = *self.enemy();
         let name = upper(species(foe.species_id).name);
-        result.push_str(&format!(
-            " ENEMY TARGETS {}.",
-            upper(self.party[target].display_name())
-        ));
+        let target_name = upper(self.party[target].display_name());
         if let Some(text) = self.turn_start(
             Who::Enemy(self.current_opponent()),
             &name,
@@ -1904,15 +1989,21 @@ impl Game {
                 .filter(|&id| id < SKILLS.len() && enemy_skill_cost(id, self.enemy_mp).is_some())
             {
                 let s = SKILLS[id];
-                if spell_blocked(self.enemy_ailments, s) {
-                    result.push_str(" CANNOT CAST SPELLS.");
-                } else if let Some(text) = crate::skill_effects::shut_text(self.enemy_wards, id) {
-                    result.push_str(&format!(" {name}{text}"));
+                let blocked = if spell_blocked(self.enemy_ailments, s) {
+                    Some(0x1e)
+                } else {
+                    crate::skill_effects::shut_message(self.enemy_wards, id)
+                };
+                if let Some(message) = blocked {
+                    result.push_str(&format!(
+                        " {}",
+                        rom_text(message, &name, &upper(s.name), "")
+                    ));
                 } else {
                     let cost = enemy_skill_cost(id, self.enemy_mp).unwrap_or(0);
                     self.spent_mp = cost;
                     self.enemy_mp -= cost;
-                    result.push_str(&format!("  {name} USES {}.", upper(s.name)));
+                    result.push_str(&announcement(id, &name, &upper(s.name), &target_name));
                     if let Some(ward) = ward_skill(id) {
                         self.enemy_cast_ward(ward, result);
                     } else if crate::skill_effects::is_special(id) {
@@ -1967,7 +2058,11 @@ impl Game {
                                     fear,
                                 );
                                 self.party[victim].hp = (self.party[victim].hp - damage).max(0);
-                                result.push_str(&format!(" {damage} DAMAGE."));
+                                let who = upper(self.party[victim].display_name());
+                                result.push_str(&damage_line(&who, damage, true));
+                                if self.party[victim].hp == 0 {
+                                    result.push_str(&knockout_line(&who, true));
+                                }
                                 self.imitate_back(Who::Party(victim), me, id, result);
                             }
                         } else {
@@ -2013,18 +2108,14 @@ impl Game {
                                     return;
                                 }
                                 self.party[victim].hp = (self.party[victim].hp - hit.damage).max(0);
-                                if passes > 1 {
-                                    result.push_str(&format!(
-                                        " HIT {} ON {}:",
-                                        pass + 1,
-                                        upper(self.party[victim].display_name())
-                                    ));
-                                }
+                                let who = upper(self.party[victim].display_name());
                                 if hit.critical {
-                                    result.push_str(" A CRITICAL HIT!");
+                                    result.push_str(&critical_line());
                                 }
-                                result.push_str(&format!(" {} DAMAGE.", hit.damage));
-                                if hit.damage > 0 {
+                                result.push_str(&damage_line(&who, hit.damage, true));
+                                if self.party[victim].hp == 0 {
+                                    result.push_str(&knockout_line(&who, true));
+                                } else if hit.damage > 0 {
                                     self.struck(Who::Party(victim), id, result);
                                 }
                                 if is_physical_rider(id)
@@ -2090,8 +2181,8 @@ impl Game {
                             self.imitate_back(Who::Party(victim), me, id, result);
                         }
                     } else if let Some(guard) = rules::guard_type(id) {
+                        // The announcement (`$50`-`$55`) is the guard's message.
                         self.enemy_wards.guard = guard;
-                        result.push_str(&format!(" {name} IS ON GUARD."));
                     } else if s.category >> 4 == 3 && s.enemy_min > 0 {
                         let caster = self.current_opponent();
                         let friends = if s.target_mode == 0x22 {
@@ -2101,10 +2192,12 @@ impl Game {
                         };
                         for slot in friends {
                             self.select_opponent(slot);
-                            let before = self.enemy_hp;
                             self.enemy_hp =
                                 (self.enemy_hp + s.enemy_min).min(self.enemy().stats.hp);
-                            result.push_str(&format!(" HEALS {} HP.", self.enemy_hp - before));
+                            result.push_str(&rom_line(
+                                0x84,
+                                &upper(species(self.enemy().species_id).name),
+                            ));
                         }
                         self.select_opponent(caster);
                     } else if s.category >> 4 == 3 && is_stat_skill(id) {
@@ -2118,10 +2211,14 @@ impl Game {
                             target == 2,
                         );
                         self.party[target].hp = (self.party[target].hp - damage).max(0);
-                        result.push_str(&format!(" HITS FOR {damage}."));
+                        result.push_str(&damage_line(&target_name, damage, true));
+                        if self.party[target].hp == 0 {
+                            result.push_str(&knockout_line(&target_name, true));
+                        }
                     }
                 }
             } else {
+                result.push_str(&announcement(0x3a, &name, "", &target_name));
                 'hit: {
                     let target = match self.redirect_strike(me, Who::Party(target), 0x3a, result) {
                         Who::Party(other) => other,
@@ -2140,14 +2237,15 @@ impl Game {
                         return;
                     }
                     self.party[target].hp = (self.party[target].hp - hit.damage).max(0);
+                    let who = upper(self.party[target].display_name());
                     if hit.critical {
-                        result.push_str(" A CRITICAL HIT!");
+                        result.push_str(&critical_line());
                     }
-                    if hit.damage > 0 {
-                        result.push_str(&format!("  {name} HITS FOR {}.", hit.damage));
+                    result.push_str(&damage_line(&who, hit.damage, true));
+                    if self.party[target].hp == 0 {
+                        result.push_str(&knockout_line(&who, true));
+                    } else if hit.damage > 0 {
                         self.struck(Who::Party(target), 0x3a, result);
-                    } else {
-                        result.push_str(" THE ATTACK MISSES.");
                     }
                 }
             }
@@ -2181,14 +2279,17 @@ impl Game {
             self.story.set(0xd92b, 8);
             self.visit_rom_room(0, 14, 5);
             self.scene = Scene::Message;
-            result.push_str(" YOUR PARTY WAS DEFEATED.");
+            result.push(' ');
+            result.push_str(&self.hero_text(loose_result(0x97)).to_ascii_uppercase());
             return;
         }
         for m in &mut self.party {
             m.hp = 1;
         }
         self.return_to_farm();
-        result.push_str(" YOUR PARTY RETREATS TO THE FARM.");
+        // `$41:$50E4` (`$97`); the farm return outside the story is native.
+        result.push(' ');
+        result.push_str(&self.hero_text(loose_result(0x97)).to_ascii_uppercase());
     }
     /// `$52:$76C8` after every action (`$53:$4AC1`) and `$50:$6C9B` at the
     /// round end: a party whose members are all fainted or paralyzed loses
@@ -2200,7 +2301,6 @@ impl Game {
                 .iter()
                 .all(|m| m.hp == 0 || m.ailments.has(Ailments::PARALYZED))
         {
-            result.push_str(" THE PARTY IS PARALYZED.");
             self.retreat(result);
             return true;
         }
@@ -2288,7 +2388,9 @@ impl Game {
             1 => {
                 let skills = available_skills(&self.party[actor]);
                 if skills.is_empty() {
-                    self.battle_message = "NO SKILLS AVAILABLE.".into();
+                    // Page 1 `$14`.
+                    self.battle_message =
+                        page1_text(0x14, &upper(self.party[actor].display_name()));
                     self.scene = Scene::Message;
                     self.return_scene = Scene::Battle;
                 } else {
@@ -2319,33 +2421,41 @@ impl Game {
                         return;
                     }
                 }
-                result.push_str(redirect.trim_start());
+                result.push_str(
+                    announcement(
+                        0x3a,
+                        &upper(self.party[actor].display_name()),
+                        "",
+                        &upper(species(self.enemy().species_id).name),
+                    )
+                    .trim_start(),
+                );
+                result.push_str(&redirect);
                 let hit = self.party_physical_hit(actor, 0x3a);
                 self.enemy_hp = (self.enemy_hp - hit.damage).max(0);
                 let mut woke = String::new();
                 if hit.damage > 0 {
                     self.struck(Who::Enemy(self.current_opponent()), 0x3a, &mut woke);
                 }
-                result.push_str(self.party_counter_text(actor, hit).trim_start());
+                result.push_str(&self.party_counter_text(actor, hit));
                 if self.party[actor].hp == 0 {
+                    result.push_str(&knockout_line(
+                        &upper(self.party[actor].display_name()),
+                        true,
+                    ));
                     self.battle_message = result;
                     self.scene = Scene::Message;
                     self.return_scene = Scene::Battle;
                     return;
                 }
-                if !result.is_empty() {
-                    result.push(' ');
+                let name = upper(species(self.enemy().species_id).name);
+                if hit.critical {
+                    result.push_str(&critical_line());
                 }
-                result += &format!(
-                    "{} {}{}.",
-                    upper(self.party[actor].display_name()),
-                    if hit.critical {
-                        "LANDS A CRITICAL HIT FOR "
-                    } else {
-                        "DEALS "
-                    },
-                    hit.damage
-                );
+                result.push_str(&damage_line(&name, hit.damage, false));
+                if self.enemy_hp == 0 {
+                    result.push_str(&knockout_line(&name, false));
+                }
                 result.push_str(&woke);
                 if self.enemy_hp == 0 {
                     self.complete_win(&mut result);
@@ -2354,18 +2464,30 @@ impl Game {
                 }
             }
             _ => {
-                let chance = if self.boss_encounter {
-                    0
-                } else {
-                    (50 + (self.party[actor].agility() - self.enemy_agility()) / 2).clamp(10, 90)
-                };
+                // `$29` tries to escape; `$B9` the enemy blocks the way
+                // (`$50:$57F7`); `$F5` a battle that cannot be fled.
+                if self.boss_encounter {
+                    self.battle_message = rom_text(0xf5, "", "", "");
+                    self.scene = Scene::Message;
+                    self.return_scene = Scene::Battle;
+                    self.save_game();
+                    return;
+                }
+                let chance =
+                    (50 + (self.party[actor].agility() - self.enemy_agility()) / 2).clamp(10, 90);
+                result.push_str(&rom_text(
+                    0x29,
+                    &upper(self.party[actor].display_name()),
+                    "",
+                    "",
+                ));
                 if self.rng.range(1, 100) <= chance {
-                    self.battle_message = "YOU ESCAPED FROM THE BATTLE.".into();
+                    self.battle_message = result;
                     self.scene = Scene::Message;
                     self.return_scene = Scene::Dungeon;
                     return;
                 }
-                result.push_str("YOU COULD NOT ESCAPE.");
+                result.push_str(&rom_line(0xb9, ""));
             }
         }
         self.battle_message = result;

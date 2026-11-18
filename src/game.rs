@@ -406,8 +406,24 @@ impl PartyMonster {
             }
             self.stats = Stats::from_values(values);
             self.level += 1;
-            message = format!("{} REACHED LEVEL {}!", upper(info.name), self.level);
+            let before = self.learned_skills;
             self.learn_eligible_skills();
+            // Results `$01` (a level) or `$02` (a level and a new skill),
+            // bank `$41` page `$0B`; the monster's name is `{0}`.
+            let name = self.display_name().to_string();
+            let level = self.level.to_string();
+            let line = match self
+                .learned_skills
+                .iter()
+                .find(|&&id| id < SKILLS.len() && !before.contains(&id))
+            {
+                Some(&id) => crate::battle::result_text(2, &name, &level, SKILLS[id].name),
+                None => crate::battle::result_text(1, &name, &level, ""),
+            };
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&line);
         }
         message
     }
@@ -665,14 +681,31 @@ impl Game {
         monster.learn_eligible_skills();
         self.caught_species[monster.species] = true;
         let name = upper(species(monster.species).name);
+        // Results `$10` (the "got up and is looking at us" prompt, answered
+        // yes natively) and `$16` when the monster heads to the farm.
+        let prompt = crate::battle::result_text(0x10, &name, "", "");
+        let wow = prompt.split_inclusive('!').take(2).collect::<String>();
+        result.push(' ');
+        result.push_str(wow.trim());
         if self.party.len() < 3 {
             self.party.push(monster);
             result.push_str(&format!(" {name} JOINS YOUR PARTY!"));
         } else {
             self.reserve.push(monster);
-            result.push_str(&format!(" {name} JOINS YOUR FARM!"));
+            result.push(' ');
+            result.push_str(&crate::battle::result_text(0x16, &name, "", ""));
         }
         true
+    }
+    /// Replaces the ROM's `$F6` hero name (`{HERO}` once upper-cased).
+    pub fn hero_text(&self, text: &str) -> String {
+        // A game without story state still has the default hero name.
+        let hero = upper(if self.story.name.is_empty() {
+            "Terry"
+        } else {
+            &self.story.name
+        });
+        text.replace("{HERO}", &hero).replace("{hero}", &hero)
     }
     pub fn try_post_battle_join(&mut self, eid: usize, result: &mut String) {
         if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
@@ -725,16 +758,40 @@ impl Game {
             let value = &mut monster.tendencies[crate::combat_rules::TENDENCY_EVASION];
             *value = value.saturating_add(1);
         }
-        let mut level_message = String::new();
+        // Victory `$EC`-`$EE` by the number of opponents (`$50:$5CAE`), then
+        // results `$0D` (`$41:$735E`). The ROM credits the hero with the
+        // total; the native port still splits it across the party.
+        let defeated: Vec<_> = (0..self.opponent_count())
+            .map(|i| self.opponent(i))
+            .filter(|o| !o.wards.has(ST_FLED))
+            .collect();
+        let victory = match defeated.len() {
+            0 => None,
+            1 => Some(0xec),
+            2 => Some(0xed),
+            _ => Some(0xee),
+        };
+        if let Some(message) = victory {
+            let first = defeated
+                .first()
+                .map(|o| species(ENEMIES[o.id].species_id).name)
+                .unwrap_or("");
+            result.push(' ');
+            result.push_str(&self.hero_text(&crate::battle::rom_text(message, first, "", "")));
+        }
+        result.push(' ');
+        result.push_str(&self.hero_text(&crate::battle::result_text(
+            0x0d,
+            &share.to_string(),
+            "",
+            "",
+        )));
         for monster in &mut self.party {
             let m = monster.grant_experience(share);
             if !m.is_empty() {
-                level_message = m;
+                result.push(' ');
+                result.push_str(&upper(&m));
             }
-        }
-        result.push_str(&format!("  {share} EXP EACH."));
-        if !level_message.is_empty() {
-            result.push_str(&format!("  {level_message}"));
         }
         if self.story.enabled && self.story.services {
             self.story.set(0xc88b, 1);
@@ -763,7 +820,6 @@ impl Game {
         }
         self.scene = Scene::Message;
         if self.boss_encounter {
-            result.push_str("  THE GATE BOSS IS DEFEATED!");
             self.try_post_battle_join(self.gate_boss().join_eid, result);
             self.dungeon_depth = 1;
             self.return_scene = Scene::Farm;

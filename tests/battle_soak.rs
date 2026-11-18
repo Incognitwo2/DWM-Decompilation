@@ -134,6 +134,8 @@ fn chance_specials_keep_state_in_bounds() {
             check_bounds(&g, &format!("{id:#x} party"));
             g.special_skill(id, fx::Who::Enemy(0), fx::Who::Party(0), &mut text);
             check_bounds(&g, &format!("{id:#x} enemy"));
+            // The turn's announcement (`$58:$5806`) may be the whole message.
+            text.push_str(&dwm_port::battle::announcement(id, "A", "", "B"));
             assert!(!text.is_empty(), "{id:#x} seed {seed}");
         }
     }

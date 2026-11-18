@@ -4,6 +4,7 @@
 //! ROM evidence and the remaining approximations are listed in
 //! `docs/ROM_RESEARCH.md` ("Special skills").
 #![forbid(unsafe_code)]
+use crate::battle::{announcement, critical_line, damage_line, knockout_line, rom_line, rom_text};
 use crate::{combat_rules as rules, data::*, game::*};
 
 /// A battler: a party index or an opposing formation slot.
@@ -54,12 +55,14 @@ pub fn is_breath(id: usize) -> bool {
 }
 /// DanceShut (`$DB03` bit 6) and MouthShut (bit 7) block dances and breaths
 /// (`$53:$48AF-$48DE`, messages `$21`/`$20`).
-pub fn shut_text(w: Wards, id: usize) -> Option<&'static str> {
+/// The message a shut dance (`$21`) or a bound mouth (`$20`) shows instead
+/// of the skill.
+pub fn shut_message(w: Wards, id: usize) -> Option<u8> {
     let s = SKILLS[id];
     if w.has(ST_DANCE_SHUT) && s.flags7 & 0x20 != 0 {
-        Some(" CANNOT DANCE.")
+        Some(0x21)
     } else if w.has(ST_MOUTH_SHUT) && s.flags7 & 0x10 != 0 {
-        Some(" ITS MOUTH IS BOUND SHUT.")
+        Some(0x20)
     } else {
         None
     }
@@ -277,13 +280,11 @@ impl Game {
     fn damage(&mut self, target: Who, amount: i32, result: &mut String) {
         let hp = self.who_hp(target);
         self.set_who_hp(target, hp - amount.max(0));
-        result.push_str(&format!(
-            " {} TAKES {} DAMAGE.",
-            self.who_name(target),
-            amount.max(0)
-        ));
+        let name = self.who_name(target);
+        let party = matches!(target, Party(_));
+        result.push_str(&damage_line(&name, amount.max(0), party));
         if self.who_hp(target) == 0 {
-            result.push_str(&format!(" {} IS DEFEATED.", self.who_name(target)));
+            result.push_str(&knockout_line(&name, party));
         }
     }
     /// `$53:$5F29`: a damaging hit may wake (`$DB`) or unconfuse (`$DC`).
@@ -318,10 +319,7 @@ impl Game {
         if Self::opposed(actor, target)
             && rules::iron_blocks(self.who_wards(target).iron, id, SKILLS[id].flags8, true)
         {
-            result.push_str(&format!(
-                " {} IS AN IRON LUMP. NO EFFECT.",
-                self.who_name(target)
-            ));
+            result.push_str(&rom_line(0xba, &self.who_name(target)));
             return true;
         }
         false
@@ -358,15 +356,13 @@ impl Game {
             return;
         }
         if hit.critical {
-            result.push_str(" A CRITICAL HIT!");
+            result.push_str(&critical_line());
         }
         if hit.iron {
-            result.push_str(&format!(
-                " {} IS AN IRON LUMP. NO EFFECT.",
-                self.who_name(target)
-            ));
+            result.push_str(&rom_line(0xba, &self.who_name(target)));
         } else if hit.damage == 0 {
-            result.push_str(&format!(" MISSED {}!", self.who_name(target)));
+            let party = matches!(target, Party(_));
+            result.push_str(&damage_line(&self.who_name(target), 0, party));
         } else {
             self.damage(target, hit.damage, result);
             self.struck(target, id, result);
@@ -477,7 +473,7 @@ impl Game {
         let name = self.who_name(target);
         match rules::dodge_redirect(global(target), byte, rand, counter, |s| living.contains(&s)) {
             None => {
-                result.push_str(&format!(" {name} CANNOT DODGE IN TIME!"));
+                result.push_str(&format!(" {}", rom_text(0x7f, "", "", &name)));
                 target
             }
             Some(slot) => {
@@ -487,7 +483,7 @@ impl Game {
                     Enemy(usize::from(slot - 4))
                 };
                 if to != target {
-                    result.push_str(&format!(" {name} DODGES THE ATTACK!"));
+                    result.push_str(&format!(" {}", rom_text(0x7e, "", "", &name)));
                 }
                 to
             }
@@ -512,22 +508,19 @@ impl Game {
                 .into_iter()
                 .find(|&w| self.who_wards(w).has(ST_SUCK_ALL))
         {
-            result.push_str(&format!(" {} ABSORBS THE ATTACK!", self.who_name(sucker)));
+            result.push_str(&rom_line(0x81, &self.who_name(sucker)));
             return Reaction::Absorbed;
         }
         let wards = self.who_wards(target);
         if is_breath(id) && wards.has(ST_TAIL_WIND) {
             self.update_wards(target, |w| w.states &= !ST_TAIL_WIND);
-            result.push_str(&format!(
-                " THE WIND AROUND {} REFLECTS THE ATTACK!",
-                self.who_name(target)
-            ));
+            result.push_str(&rom_line(0x7d, &self.who_name(target)));
             self.reflect_onto(caster, id, result);
             return Reaction::Reflected;
         }
         if s.flags8 & 1 != 0 && wards.states & (ST_MAGIC_BACK | ST_BOUNCE) != 0 {
             self.update_wards(target, |w| w.states &= !ST_MAGIC_BACK);
-            result.push_str(" THE SPELL IS REFLECTED BY A WALL OF LIGHT!");
+            result.push_str(&rom_line(0x7c, ""));
             self.reflect_onto(caster, id, result);
             return Reaction::Reflected;
         }
@@ -535,7 +528,10 @@ impl Game {
             let before = self.who_mp(target);
             self.set_who_mp(target, before + s.record_mp_cost);
             let gained = self.who_mp(target) - before;
-            result.push_str(&format!(" {} SUCKS IN {gained} MP!", self.who_name(target)));
+            result.push_str(&format!(
+                " {}",
+                rom_text(0x8d, &self.who_name(target), &gained.to_string(), "")
+            ));
         }
         Reaction::None
     }
@@ -564,7 +560,7 @@ impl Game {
             return;
         }
         self.reacting = true;
-        result.push_str(&format!(" {} GETS EVEN!", self.who_name(imitator)));
+        result.push_str(&rom_line(0xd3, &self.who_name(imitator)));
         self.who_use_on(imitator, attacker, id, result);
         self.reacting = false;
     }
@@ -575,10 +571,7 @@ impl Game {
             return false;
         }
         self.update_wards(actor, |w| w.states &= !ST_SINGING);
-        result.push_str(&format!(
-            "{} FINISHES THE SONG OF LIFE.",
-            self.who_name(actor)
-        ));
+        result.push_str(&rom_text(0x4f, &self.who_name(actor), "", ""));
         let fallen: Vec<_> = self
             .all_of(actor)
             .into_iter()
@@ -588,7 +581,7 @@ impl Game {
             let w = fallen[self.rng.index(fallen.len())];
             self.revive(w, false, result);
         } else {
-            result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+            result.push_str(&rom_line(0xcb, ""));
         }
         true
     }
@@ -600,7 +593,7 @@ impl Game {
             self.set_who_hp(w, if full { max } else { (max / 2).max(1) });
         }
         self.set_who_ailments(w, Ailments::NONE);
-        result.push_str(&format!(" {} IS REVIVED!", self.who_name(w)));
+        result.push_str(&rom_line(0x9e, &self.who_name(w)));
     }
     /// DeMagic (`$53:$60B3`): clear the masked state bits of one battler.
     fn dispel(&mut self, w: Who, result: &mut String, quiet: bool) {
@@ -609,11 +602,11 @@ impl Game {
             let base = self.who_base(w);
             self.set_who_defense_agility(w, base.defense, base.agility);
             if !quiet {
-                result.push_str(&format!(" {} RETURNS TO ITS TRUE FORM!", self.who_name(w)));
+                result.push_str(&rom_line(0xad, &self.who_name(w)));
             }
         }
         if wards.barrier && !quiet {
-            result.push_str(" THE WALL OF LIGHT DISAPPEARS!");
+            result.push_str(&rom_line(0xde, ""));
         }
         self.update_wards(w, |x| {
             x.barrier = false;
@@ -634,12 +627,16 @@ impl Game {
         // `$53:$60EB`: `DB03 & $30` lifts StopSpell.
         self.update_ailments(w, |a| a.clear(Ailments::STOP_SPELL));
         if !quiet {
-            result.push_str(&format!(" THE SPELL ON {} IS BROKEN!", self.who_name(w)));
+            result.push_str(&rom_line(0xac, &self.who_name(w)));
         }
     }
-    fn set_state(&mut self, w: Who, state: u32, text: &str, result: &mut String) {
+    /// Sets a state bit; `message` is the result line, `None` when the
+    /// skill's announcement (`$58:$5806`) already describes it.
+    fn set_state(&mut self, w: Who, state: u32, message: Option<u8>, result: &mut String) {
         self.update_wards(w, |x| x.states |= state);
-        result.push_str(&format!(" {}{text}", self.who_name(w)));
+        if let Some(message) = message {
+            result.push_str(&rom_line(message, &self.who_name(w)));
+        }
     }
     /// The 6749/6710 status ladders used by the debuff specials.
     fn debuff_lands(&mut self, target: Who, id: usize) -> bool {
@@ -681,20 +678,20 @@ impl Game {
             }
         };
         match id {
-            0x41 => self.set_state(actor, ST_CHARGE, " IS NOW LOADED WITH POWER!", result),
-            0x43 => self.set_state(actor, ST_SUCK_AIR, " SUCKS IN A DEEP BREATH.", result),
-            0x54 => self.set_state(actor, ST_FOCUS, " FOCUSES ITS MIND.", result),
-            0x77 => self.set_state(actor, ST_SIDE_STEP, " IS READY TO SIDESTEP.", result),
-            0x7f => self.set_state(actor, ST_IMITATE, " WATCHES CLOSELY TO IMITATE.", result),
-            0x8c => self.set_state(actor, ST_DODGE, " IS READY TO DODGE.", result),
-            0x8f => self.set_state(actor, ST_SUCK_ALL, " IS READY TO SUCK IN BREATHS.", result),
-            0x1b => self.set_state(actor, ST_TAKE_MAGIC, " STARTS TO GLOW FAINTLY!", result),
+            0x41 => self.set_state(actor, ST_CHARGE, None, result),
+            0x43 => self.set_state(actor, ST_SUCK_AIR, None, result),
+            0x54 => self.set_state(actor, ST_FOCUS, None, result),
+            0x77 => self.set_state(actor, ST_SIDE_STEP, None, result),
+            0x7f => self.set_state(actor, ST_IMITATE, None, result),
+            0x8c => self.set_state(actor, ST_DODGE, None, result),
+            0x8f => self.set_state(actor, ST_SUCK_ALL, None, result),
+            0x1b => self.set_state(actor, ST_TAKE_MAGIC, Some(0x8c), result),
             0x27 => {
-                result.push_str(&format!(" A WALL OF LIGHT RISES BEFORE {a}!"));
+                result.push_str(&rom_line(0x9a, &a));
                 self.update_wards(actor, |w| w.states |= ST_MAGIC_BACK);
             }
             0x28 => {
-                result.push_str(&format!(" A WALL OF LIGHT SURROUNDS {a}!"));
+                result.push_str(&rom_line(0x9a, &a));
                 self.update_wards(actor, |w| w.states |= ST_BOUNCE);
             }
             0x8a | 0x8b => {
@@ -704,13 +701,13 @@ impl Game {
                     self.allies_of(actor)
                 };
                 for w in who {
-                    self.set_state(w, ST_TAIL_WIND, " IS WRAPPED IN A SWIRLING WIND.", result);
+                    self.set_state(w, ST_TAIL_WIND, None, result);
                 }
             }
-            0x95 => self.set_state(actor, ST_SINGING, " STARTS THE SONG OF LIFE.", result),
+            0x95 => self.set_state(actor, ST_SINGING, None, result),
             0xa6 => {
                 for w in self.allies_of(actor) {
-                    self.set_state(w, ST_POWER, " IS NOW LOADED WITH POWER!", result);
+                    self.set_state(w, ST_POWER, None, result);
                 }
             }
             0x88 | 0x89 => {
@@ -730,11 +727,15 @@ impl Game {
                         .collect()
                 };
                 if covered.is_empty() {
-                    result.push_str(" BUT NOTHING HAPPENS!");
+                    result.push_str(&rom_line(0xbb, ""));
                 }
+                // Cover's announcement (`$51`) names its ward; Guardian
+                // shows `$80` for each ally.
                 for w in covered {
                     self.update_wards(w, |x| x.cover = slot);
-                    result.push_str(&format!(" {a} PROTECTS {}!", self.who_name(w)));
+                    if id == 0x89 {
+                        result.push_str(&format!(" {}", rom_text(0x80, &a, &self.who_name(w), "")));
+                    }
                 }
             }
             0x3c | 0x3e => {
@@ -751,7 +752,8 @@ impl Game {
                     let recoil = rules::ramming_damage(self.who_hp(actor));
                     let hp = self.who_hp(actor);
                     self.set_who_hp(actor, hp - recoil);
-                    result.push_str(&format!(" {a} TAKES {recoil} RECOIL DAMAGE."));
+                    let party = matches!(actor, Party(_));
+                    result.push_str(&damage_line(&a, recoil, party));
                 } else {
                     let byte = self.rng.byte();
                     if rules::kamikaze_lands(rank, byte, db05) {
@@ -760,16 +762,16 @@ impl Game {
                             self.who_hp(actor),
                             self.special_battle(),
                         );
-                        result.push_str(&format!(" {} RECEIVES A FATAL BLOW!", self.who_name(t)));
+                        result.push_str(&rom_line(0x85, &self.who_name(t)));
                         self.damage(t, amount, result);
                     } else {
-                        result.push_str(&format!(" IT HAS NO EFFECT ON {}!", self.who_name(t)));
+                        result.push_str(&rom_line(0xb8, &self.who_name(t)));
                     }
                     let hp = self.who_hp(actor);
                     self.set_who_hp(actor, if hp <= 1 { 0 } else { 1 });
                 }
                 if self.who_hp(actor) == 0 {
-                    result.push_str(&format!(" {a} IS OUT OF HP AND FAINTS!"));
+                    result.push_str(&knockout_line(&a, matches!(actor, Party(_))));
                 }
             }
             0x57 => {
@@ -784,10 +786,10 @@ impl Game {
             }
             0x52 | 0x53 => {
                 if self.rng.byte() & 1 == 0 {
-                    result.push_str(" BUT THE CALL IS NOT HEARD!");
+                    result.push_str(&rom_line(0xc2, ""));
                     return;
                 }
-                result.push_str(" ALLIES APPEAR FROM NOWHERE!");
+                result.push_str(&rom_line(0xa1, ""));
                 let enemy = matches!(actor, Enemy(_));
                 let mut index: u8 = 0x0f + if enemy { (id - 0x51) as u8 } else { 0 };
                 // `$52:$6F9C`/`$6FA8`: CallHelp stops at `$13` or a 2-bit match,
@@ -811,15 +813,18 @@ impl Game {
                     }
                     index += 1;
                 }
-                result.push_str(" ALLIES HAVE GONE!");
+                result.push_str(&rom_line(0xda, ""));
             }
             0xd5 | 0xaa => {
-                result.push_str(&format!(" {a} CHANGES INTO A BIG DRAGON!"));
+                result.push_str(&rom_line(0x91, &a));
                 if id == 0xaa {
                     return;
                 }
                 let follow = DRAGON_FOLLOW_UPS[self.rng.index(4)];
-                result.push_str(&format!(" {a} USES {}.", upper(SKILLS[follow].name)));
+                let foe = single_foe(self)
+                    .map(|t| self.who_name(t))
+                    .unwrap_or_default();
+                result.push_str(&announcement(follow, &a, &upper(SKILLS[follow].name), &foe));
                 if follow == 0x3a || follow == 0x80 {
                     if let Some(t) = single_foe(self) {
                         self.who_use_on(actor, t, follow, result);
@@ -838,7 +843,7 @@ impl Game {
                 let (defense, agility) = self.who_defense_agility(t);
                 self.set_who_defense_agility(actor, defense, agility);
                 self.update_wards(actor, |w| w.states |= ST_TRANSFORMED);
-                result.push_str(&format!(" {a} TURNS INTO {}!", self.who_name(t)));
+                result.push_str(&format!(" {}", rom_text(0xa0, &self.who_name(t), "", &a)));
             }
             0x70 | 0x7a => {
                 let Some(t) = single_foe(self) else { return };
@@ -880,9 +885,9 @@ impl Game {
                         continue;
                     }
                     if self.debuff_lands(t, id) {
-                        self.set_state(t, ST_EERIE, " IS NOW VULNERABLE TO MAGIC SPELLS!", result);
+                        self.set_state(t, ST_EERIE, Some(0xa4), result);
                     } else {
-                        result.push_str(&format!(" IT HAS NO EFFECT ON {}!", self.who_name(t)));
+                        result.push_str(&rom_line(0xb8, &self.who_name(t)));
                     }
                 }
             }
@@ -893,18 +898,24 @@ impl Game {
                 }
                 let mp = self.who_mp(t);
                 if mp == 0 || !self.debuff_lands(t, id) {
-                    result.push_str(" BUT IT HAD NO EFFECT.");
+                    let party = matches!(t, Party(_));
+                    result.push_str(&rom_line(
+                        rules::failure_message(0xb8, id as u8, party),
+                        &self.who_name(t),
+                    ));
                     return;
                 }
                 let loss = rules::mp_theft(self.who_level(actor), mp);
                 self.set_who_mp(t, mp - loss);
                 let n = self.who_name(t);
+                // `$A5` (OddDance), `$8A`/`$8B` (RobMagic, RobDance).
                 if id == 0x75 {
-                    result.push_str(&format!(" {n} LOST {loss} MP."));
+                    result.push_str(&format!(" {}", rom_text(0xa5, &n, &loss.to_string(), "")));
                 } else {
                     let before = self.who_mp(actor);
                     self.set_who_mp(actor, before + loss);
-                    result.push_str(&format!(" {n}'S MP IS DRAINED BY {a}!"));
+                    let message = if matches!(t, Party(_)) { 0x8b } else { 0x8a };
+                    result.push_str(&format!(" {}", rom_text(message, &n, &a, "")));
                 }
             }
             0x91 | 0x92 => {
@@ -918,15 +929,24 @@ impl Game {
                         continue;
                     }
                     if self.debuff_lands(t, id) {
-                        if id == 0x91 {
-                            self.set_state(t, ST_DANCE_SHUT, "'S DANCING IS STOPPED!", result);
+                        let (state, message) = if id == 0x91 {
+                            (ST_DANCE_SHUT, 0xb0)
                         } else {
-                            self.set_state(t, ST_MOUTH_SHUT, "'S MOUTH IS BOUND SHUT!", result);
-                        }
-                    } else if id == 0x92 {
-                        result.push_str(&format!(" BUT {} DODGES EASILY!", self.who_name(t)));
+                            (ST_MOUTH_SHUT, 0xb2)
+                        };
+                        let message = if matches!(t, Party(_)) {
+                            rules::party_result_message(message)
+                        } else {
+                            message
+                        };
+                        self.set_state(t, state, Some(message), result);
                     } else {
-                        result.push_str(&format!(" IT HAS NO EFFECT ON {}!", self.who_name(t)));
+                        let party = matches!(t, Party(_));
+                        let failure = if id == 0x92 { 0xc9 } else { 0xb8 };
+                        result.push_str(&rom_line(
+                            rules::failure_message(failure, id as u8, party),
+                            &self.who_name(t),
+                        ));
                     }
                 }
             }
@@ -938,13 +958,17 @@ impl Game {
                 let (defense, agility) = self.who_defense_agility(t);
                 if defense <= 1 || self.who_wards(t).has(ST_ULTRA_DOWN) || !self.debuff_lands(t, id)
                 {
-                    result.push_str(" BUT IT HAD NO EFFECT.");
+                    result.push_str(&rom_line(0xb8, &self.who_name(t)));
                     return;
                 }
                 let cut = rules::ultra_down_cut(self.who_base(t).defense, defense);
                 self.set_who_defense_agility(t, defense - cut, agility);
                 self.update_wards(t, |w| w.states |= ST_ULTRA_DOWN);
-                result.push_str(&format!(" {} LOSES {cut} DEFENSE!", self.who_name(t)));
+                let message = if matches!(t, Party(_)) { 0x87 } else { 0x86 };
+                result.push_str(&format!(
+                    " {}",
+                    rom_text(message, &self.who_name(t), &cut.to_string(), "")
+                ));
             }
             0x80 => {
                 if let Some(t) = single_foe(self) {
@@ -952,7 +976,6 @@ impl Game {
                 }
             }
             0x83 | 0xa5 => {
-                result.push_str(&format!(" A THICK FOG OOZES FROM {a}!"));
                 let mut all = self.allies_of(actor);
                 all.extend(foes);
                 for w in all {
@@ -975,7 +998,7 @@ impl Game {
                         self.select_opponent(s);
                         self.enemy_accuracy_marks = 0;
                     }
-                    result.push_str(&format!(" {} IS COMPLETELY CURED!", self.who_name(w)));
+                    result.push_str(&rom_line(0xae, &self.who_name(w)));
                 }
             }
             0x14 => {
@@ -993,9 +1016,8 @@ impl Game {
                         && !targets.contains(&coverer)
                     {
                         result.push_str(&format!(
-                            " {} PROTECTS {}!",
-                            self.who_name(coverer),
-                            self.who_name(t)
+                            " {}",
+                            rom_text(0x80, &self.who_name(coverer), &self.who_name(t), "")
                         ));
                         targets.push(coverer);
                     } else if !targets.contains(&t) {
@@ -1016,22 +1038,21 @@ impl Game {
                     let (byte, rand) = (self.rng.byte(), self.rng.byte());
                     let hp = self.who_hp(t);
                     match rules::sacrifice_outcome(rank, byte, rand, hp) {
-                        None => {
-                            result.push_str(&format!(" HAS NO EFFECT ON {}!", self.who_name(t)))
-                        }
+                        None => result.push_str(&rom_line(0xb8, &self.who_name(t))),
                         Some(n) if n >= hp => {
-                            result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                            result.push_str(&rom_line(0xe9, &self.who_name(t)));
                             self.set_who_hp(t, 0);
                         }
                         Some(n) => self.damage(t, n, result),
                     }
                 }
                 self.set_who_hp(actor, 0);
-                result.push_str(&format!(" {a} IS OUT OF HP AND FAINTS!"));
+                // The caster falls like any knockout (`$E3`/`$E7`).
+                result.push_str(&knockout_line(&a, matches!(actor, Party(_))));
             }
             0x32 | 0x96 => {
                 if id == 0x96 && self.rng.byte() >= 0x7f {
-                    result.push_str(" BUT NOTHING HAPPENS!");
+                    result.push_str(&rom_line(0xbb, ""));
                     return;
                 }
                 for w in self.all_of(actor) {
@@ -1040,7 +1061,7 @@ impl Game {
                     } else if w != actor || id == 0x32 {
                         let max = self.who_max_hp(w);
                         self.set_who_hp(w, max);
-                        result.push_str(&format!(" {}'S WOUNDS HEAL!", self.who_name(w)));
+                        result.push_str(&rom_line(0x84, &self.who_name(w)));
                     }
                 }
             }
@@ -1050,12 +1071,12 @@ impl Game {
                     .into_iter()
                     .any(|w| self.who_wards(w).has(ST_CALLED))
                 {
-                    result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+                    result.push_str(&rom_line(0xcb, ""));
                     return;
                 }
                 self.update_wards(actor, |w| w.states |= ST_CALLED);
                 if self.rng.byte() >= 0xc0 {
-                    result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+                    result.push_str(&rom_line(0xcb, ""));
                     return;
                 }
                 let name = CALLS[id - 0x84];
@@ -1063,10 +1084,10 @@ impl Game {
                     .iter()
                     .position(|r| r.stats.hp > 0 && species(r.species_id).name == name);
                 let Some(row) = row else {
-                    result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+                    result.push_str(&rom_line(0xcb, ""));
                     return;
                 };
-                result.push_str(&format!(" WOW! {} JOINED THE BATTLE!", upper(name)));
+                result.push_str(&rom_line(0xaf, &upper(name)));
                 match actor {
                     Enemy(_) if self.add_opponent(row) => {}
                     _ => {
@@ -1078,7 +1099,7 @@ impl Game {
                             let amount = rules::physical_damage(attack, defense, word, false);
                             self.damage(t, amount, result);
                         }
-                        result.push_str(&format!(" {} DISAPPEARS!", upper(name)));
+                        result.push_str(&rom_line(0xd8, &upper(name)));
                     }
                 }
             }
@@ -1097,7 +1118,6 @@ impl Game {
                 }
             }
             0x39 => {
-                result.push_str(" [CHANCE CHANCE CHANCE CHANCE...]");
                 let special = self.special_battle();
                 let enemy = matches!(actor, Enemy(_));
                 let pick = (0..64)
@@ -1110,19 +1130,26 @@ impl Game {
                 } else {
                     single_foe(self).unwrap_or(actor)
                 };
+                // The picked effect opens with its own announcement.
+                let other = if t == actor {
+                    String::new()
+                } else {
+                    self.who_name(t)
+                };
+                result.push_str(&announcement(pick, &a, &upper(SKILLS[pick].name), &other));
                 self.special_inner(pick, actor, t, result);
             }
-            0xa9 => result.push_str(" THE VOICE ECHOES ALL AROUND!"),
+            // ECHO's announcement (`$73`) is its whole effect.
+            0xa9 => {}
             0xa2 => {
-                result.push_str(" A GIGANTIC DEVIL EMERGES! DEVIL ATTACK!");
                 if let Some(t) = single_foe(self) {
-                    result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                    result.push_str(&rom_line(0xe9, &self.who_name(t)));
                     self.set_who_hp(t, 0);
                 }
             }
             0xa4 => {
                 for t in foes {
-                    result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                    result.push_str(&rom_line(0xe9, &self.who_name(t)));
                     self.set_who_hp(t, 0);
                 }
             }
@@ -1130,17 +1157,17 @@ impl Game {
                 for w in self.allies_of(actor) {
                     let max = self.who_max_hp(w);
                     self.set_who_hp(w, max);
-                    result.push_str(&format!(" {}'S WOUNDS HEAL!", self.who_name(w)));
+                    result.push_str(&rom_line(0x84, &self.who_name(w)));
                 }
             }
             0xa7 => {
                 for t in foes {
                     if self.who_ailments(t).asleep() {
-                        result.push_str(&format!(" {} IS ALREADY SLEEPING!", self.who_name(t)));
+                        result.push_str(&rom_line(0xbd, &self.who_name(t)));
                     } else {
                         // `$52:$4F69`: `DB02 & $73 | $8C`.
                         self.update_ailments(t, Ailments::fall_asleep);
-                        result.push_str(&format!(" {} FALLS ASLEEP!", self.who_name(t)));
+                        result.push_str(&rom_line(0xcd, &self.who_name(t)));
                     }
                 }
             }
@@ -1149,28 +1176,27 @@ impl Game {
                 for t in foes {
                     if self.who_mp(t) > 0 {
                         self.set_who_mp(t, 0);
-                        result.push_str(&format!(" {} IS OUT OF MP!", self.who_name(t)));
+                        result.push_str(&rom_line(0x72, &self.who_name(t)));
                     }
                 }
                 if result.len() == before {
-                    result.push_str(" BUT NOTHING HAPPENS!");
+                    result.push_str(&rom_line(0xbb, ""));
                 }
             }
             0xab => {
-                result.push_str(" A GIGANTIC DEVIL EMERGES! DEVIL ATTACK!");
                 for t in foes {
                     self.who_strike(actor, t, id, result);
                 }
             }
             0xac => {
                 for t in foes {
-                    result.push_str(&format!(" COLD WINDS STRIKE {}!", self.who_name(t)));
                     // `$52:$4FCC`: `$DB05` bit 0, no roll; refused when set.
                     if self.who_ailments(t).has(Ailments::stun(0)) {
                         continue;
                     }
                     self.update_ailments(t, |a| a.set(Ailments::stun(0)));
-                    result.push_str(&format!(" {} IS FROZEN!", self.who_name(t)));
+                    let message = if matches!(t, Party(_)) { 0xd2 } else { 0xb5 };
+                    result.push_str(&rom_line(message, &self.who_name(t)));
                 }
             }
             0xad => {
@@ -1180,7 +1206,7 @@ impl Game {
                     .filter(|&w| self.who_hp(w) == 0)
                     .collect();
                 if fallen.is_empty() {
-                    result.push_str(" BUT NOTHING HAPPENS!");
+                    result.push_str(&rom_line(0xbb, ""));
                 }
                 for w in fallen {
                     self.revive(w, true, result);
@@ -1190,11 +1216,10 @@ impl Game {
                 for w in self.allies_of(actor) {
                     let max = self.who_max_mp(w);
                     self.set_who_mp(w, max);
-                    result.push_str(&format!(" {} RECOVERS MP!", self.who_name(w)));
+                    result.push_str(&rom_line(0x76, &self.who_name(w)));
                 }
             }
             0xaf => {
-                result.push_str(" SHOOTING STARS FALL EVERYWHERE!");
                 for t in foes {
                     let hp = self.who_hp(t);
                     if hp > 1 {
@@ -1212,7 +1237,8 @@ impl Game {
         let Enemy(slot) = actor else {
             return;
         };
-        result.push_str(&format!(" {} RUNS AWAY!", self.who_name(actor)));
+        // `$EF`: the opponent has fled.
+        result.push_str(&rom_line(0xef, &self.who_name(actor)));
         let others = self.living_opponents().into_iter().any(|s| s != slot);
         self.update_wards(actor, |w| w.states |= ST_FLED);
         self.set_who_hp(actor, 0);

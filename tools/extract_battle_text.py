@@ -9,6 +9,12 @@ number or second name) and `{2}` (`$20`, the other monster); `{hero}` is
 
 `$58:$5806` maps each action id to the announcement message the turn opens
 with (`$53:$57E6`, written to `$DB4C`).
+
+Page 1 (`$4C:$4215`, entries 0-`$26`, before the staff credits) holds the
+feeding, veil and MP-shortage lines. Bank `$41`'s text table (`$41:$4007`)
+holds the post-battle results on its page `$0B` (experience, level-ups,
+learned skills, joining) and loose lines such as `$97` (the party is wiped
+out) and `$C3`/`$C4` (win/lose).
 """
 import argparse
 import hashlib
@@ -26,11 +32,17 @@ ANNOUNCE_BANK = 0x58
 ANNOUNCE_TABLE = 0x5806
 ACTION_COUNT = 0xDC
 ARGUMENTS = {0x00: '{0}', 0x10: '{1}', 0x20: '{2}'}
+PAGE1_COUNT = 0x27
+RESULT_BANK = 0x41
+RESULT_TABLE = 0x4007
+RESULT_PAGE = 0x0B
+RESULT_COUNT = 0x25
+LOOSE_RESULTS = (0x95, 0x96, 0x97, 0xC3, 0xC4)
 
 
-def decode(rom: bytes, address: int) -> tuple[str, int]:
+def decode(rom: bytes, address: int, bank: int = TEXT_BANK) -> tuple[str, int]:
     """Decode one template; return it and its encoded length (with `$F0`)."""
-    at = offset(TEXT_BANK, address)
+    at = offset(bank, address)
     start = at
     out: list[str] = []
     for _ in range(512):
@@ -45,14 +57,15 @@ def decode(rom: bytes, address: int) -> tuple[str, int]:
         elif value == 0xF9:
             argument = rom[at]
             at += 1
-            if argument not in ARGUMENTS:
-                raise ValueError(f'Unknown $F9 argument {argument:02X} at {address:04X}')
-            out.append(ARGUMENTS[argument])
+            # Other arguments index the stat-gain layout (`{a41}`...).
+            out.append(ARGUMENTS.get(argument, '{a%02X}' % argument))
         elif value == 0xF6:
             out.append('{hero}')
         elif value == 0xFC:
             at += 1
-        elif value in (0xEC, 0xED, 0xF7):
+        elif value == 0xE8:
+            at += 2
+        elif value in (0xE6, 0xEC, 0xED, 0xF7):
             pass
         else:
             raise ValueError(f'Unknown battle text code {value:02X} at {address:04X}')
@@ -73,6 +86,23 @@ def extract(rom: bytes) -> dict:
         if not (0x4000 <= address and address + length <= 0x8000):
             raise ValueError(f'Message {index:02X} leaves bank $4C')
         messages.append(text)
+    page1 = word(rom, TEXT_BANK, PAGE_TABLE + 2)
+    second = [decode(rom, word(rom, TEXT_BANK, page1 + i * 2))[0] for i in range(PAGE1_COUNT)]
+    if second[0x17] != 'Not enough MP!':
+        raise ValueError('Page 1 does not match $4C:$4215')
+    pages = word(rom, RESULT_BANK, RESULT_TABLE + RESULT_PAGE * 2)
+    results = []
+    for i in range(RESULT_COUNT):
+        try:
+            results.append(decode(rom, word(rom, RESULT_BANK, pages + i * 2), RESULT_BANK)[0])
+        except ValueError:
+            results.append('')  # menu tile strings, not text (entry `$0C`)
+    if sum(1 for r in results if not r) != 1:
+        raise ValueError('Unexpected non-text result entries')
+    loose = {f'{i:02X}': decode(rom, word(rom, RESULT_BANK, RESULT_TABLE + i * 2), RESULT_BANK)[0]
+             for i in LOOSE_RESULTS}
+    if not results[0x0D].endswith('Exp pts!') or loose['97'] != "{hero}'s side is wiped out!":
+        raise ValueError('Result text does not match $41:$4007')
     base = offset(ANNOUNCE_BANK, ANNOUNCE_TABLE)
     announcements = list(rom[base:base + ACTION_COUNT])
     if announcements[0x3A] != 0x22 or announcements[0x9B] != 0x57:
@@ -81,6 +111,9 @@ def extract(rom: bytes) -> dict:
         'source': {'messages': {'bank': TEXT_BANK, 'page_table': hex(PAGE_TABLE), 'page': 0},
                    'announcements': {'bank': ANNOUNCE_BANK, 'address': hex(ANNOUNCE_TABLE)}},
         'messages': messages,
+        'page1': second,
+        'results': results,
+        'loose_results': loose,
         'announcements': announcements,
     }
 

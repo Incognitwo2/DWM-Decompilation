@@ -24,6 +24,11 @@ fn enemy_hits(guard: u8, seed: u32) -> Vec<PhysicalHit> {
     (0..200).map(|_| g.enemy_physical_hit(0, 0x3a)).collect()
 }
 
+/// Guard announcements `$28`, `$54` and `$55` (`$58:$5806`).
+fn guard_line(text: &str) -> bool {
+    text.contains("DEFENDS ITSELF") || text.contains("PREPARES")
+}
+
 #[test]
 fn guard_skills_are_guards_not_defense_debuffs() {
     assert!(!battle::is_stat_skill(0x8d));
@@ -38,7 +43,7 @@ fn guard_skills_are_guards_not_defense_debuffs() {
         g.use_skill(id, 0, false);
         assert_eq!(g.party[0].wards.guard, rules::guard_type(id).unwrap());
         assert_eq!(g.party[0].battle_defense, 40, "{id:#x} must not lower DEF");
-        assert!(g.battle_message.contains("IS ON GUARD"));
+        assert!(guard_line(&g.battle_message));
     }
 }
 
@@ -106,7 +111,7 @@ fn enemy_guards_persist_through_slots_and_saves() {
     let mut result = String::new();
     g.enemy_turn(&mut result, false, Some(Some(0x8d)));
     assert_eq!(g.enemy_wards.guard, 1, "{result}");
-    assert!(result.contains("IS ON GUARD"));
+    assert!(guard_line(&result));
     g.party[0].stats.attack = 200;
     g.rng = Rng::seeded(3);
     let guarded: Vec<_> = (0..50).map(|_| g.party_physical_hit(0, 0x3a)).collect();
@@ -154,11 +159,7 @@ fn guard_command_resolves_in_a_round_and_lasts_the_battle() {
         id: 0x8e,
         target: 0,
     });
-    assert!(
-        g.battle_message.contains("IS ON GUARD"),
-        "{}",
-        g.battle_message
-    );
+    assert!(guard_line(&g.battle_message), "{}", g.battle_message);
     assert_eq!(g.party[0].wards.guard, 2);
     assert_eq!(g.party[0].mp, 7);
     assert_eq!(g.party_round_flags, [0; 3]);

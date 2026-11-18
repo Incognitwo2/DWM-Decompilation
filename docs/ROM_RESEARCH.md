@@ -663,7 +663,11 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   - Approximation: when the planned target has fainted, the port takes the
     first living battler on its side. The ROM's single-target path asks
     `$49DC`/`$4E01` (control-mode bytes `$DD0B`/`$DD03`) and then the bank
-    `$58` retarget (`$5808`), which is not ported.
+    `$58` retarget (`$5808` → `$58:$5498`). That routine reloads the action
+    (`$DCEC`/`$DCED`, or clears the plan once `$D9ED` ≥ `$16`) and re-runs
+    the action's own targeting handler through the jump table at
+    `$58:$401D` indexed by `$DB8A`, so the retarget is per action; it is not
+    ported.
 - **Battle messages** (`tools/extract_battle_text.py`, local
   `data/battle_text.json`): bank `$4C` entry 0 prints message `$C823` of page
   `$C822` from the page table at `$4C:$4009`; `$F9` arguments 0/`$10`/`$20`
@@ -691,8 +695,34 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   - Cures (`$52:$458F`-`$4615`): Antidote `$9C`, NumbOff `$9D` (or `$DB` for a
     sleeper), DeChaos `$DC`, CurseOff `$9F`, else `$BB`. Poison `$E1`/`$E2`,
     wake-on-hit `$DB`/`$DC`.
-  - The port shows the templates in its upper-case style. Messages outside
-    ailments (skill announcements, damage, rewards) are still native text.
+  - Turn flow: every action opens with its `$58:$5806` announcement
+    (`$FF` = none, the handler prints its own line); damage is `$82`/`$83`
+    or the miss `$B6`/`$B7` (`$54EA`); criticals `$79`; counters
+    `$D5`/`$D6`/`$6A`; reflections `$7C`/`$7D`/`$81`; dodges `$7E`/`$7F`;
+    stat changes `$86`/`$87`/`$92`/`$95`/`$96`/`$97`; wards
+    `$90`/`$93`/`$94`/`$99`/`$9A`/`$9B`/`$BA`/`$DD`/`$DE`; heals `$84`;
+    revives `$9E`; tendencies `$67`-`$6D`; MP shortage `$1D`; blocked spells
+    `$1E`; bound mouths/dances `$20`/`$21`; escape `$29` + `$B9`; no escape
+    `$F5`.
+  - Knockouts (`$53:$4A99`, `$6C59` on the fainted slot): a party monster
+    collapses (`$E3`), an opponent is out of HP and faints (`$E7`).
+  - Victory (`$50:$5C7E`): `$EC`/`$ED`/`$EE` by opponent count, `$EF` for an
+    opponent that ran.
+  - Page 1 (`$4C:$4215`, 39 entries) holds feeding, veils, the MP-shortage
+    lines of state skills, and the command errors (`$14` no battle skills,
+    `$17` not enough MP).
+  - Post-battle results come from bank `$41`'s text table (`$41:$4007`),
+    page `$0B` (`$41:$49CD`): `$0D` experience, `$01`/`$02` level-ups (with a
+    learned skill), `$10` the join prompt, `$16` heads to the farm; loose
+    entry `$97` is the wipe-out line. Win/lose `$C3`/`$C4` are arena lines.
+  - The port shows the templates in its upper-case style.
+  - Native approximations: the experience line uses the per-member share
+    the port grants (the ROM credits the hero with the total); joining
+    answers the `$10` prompt "yes" automatically and adds a native "joins
+    your party" line; the per-pass label of multi-hit skills is gone, as in
+    the ROM; MagicBack and Bounce both show `$9A`; Guardian shows `$80` per
+    ally. Encounter openings (`$00`-`$0E`), item lines (`$5D`-`$66`,
+    `$F2`-`$F4`) and feeding (page 1) are decoded but not yet wired in.
 - **Poison** (`$50:$6B5E`), slots 0–7 in order, party first:
   - Ordinary poison (bit 0, `$E1`) deals max HP/16, at least 1. A share of 10
     or more becomes 10 + (`$C899:$C89A` mod 6).

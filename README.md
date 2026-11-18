@@ -353,9 +353,13 @@ Exact carving RNG, placement passes, and wandering NPC behavior remain open.
 
 `tools/extract_battle_text.py` decodes the 256 page-0 battle message templates
 in bank `$4C` (page table `$4C:$4009`) and the per-action announcement table at
-`$58:$5806` into the local `data/battle_text.json`. Ailment, cure, curse,
-poison and confused-turn messages use these templates, including the ROM's
-party/opponent variants; other battle text is still native.
+`$58:$5806` into the local `data/battle_text.json`, together with page 1
+(`$4C:$4215`) and the post-battle results in bank `$41` (page `$0B` of
+`$41:$4007`). Turn announcements, damage, misses, criticals, counters, wards,
+stat changes, ailments, knockouts, victory, escape, experience, level-ups and
+the join prompt use these templates, including the ROM's party/opponent
+variants. Encounter openings, item lines and feeding text are decoded but not
+yet shown; see `docs/ROM_RESEARCH.md` for the remaining approximations.
 
 ## Inventory data and behavior
 

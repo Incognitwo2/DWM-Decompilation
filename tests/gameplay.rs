@@ -656,7 +656,9 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
         g.enemy_ailments = Ailments::from_legacy(1, 0);
         g.party[0].mp = 999;
         g.use_skill(id, 0, false);
-        assert_eq!(g.battle_message.matches("HIT ").count(), passes);
+        // One `$82` (takes) or `$B6` (misses) line per pass.
+        let lines = |t: &str| t.matches(" DAMAGE PTS").count() + t.matches("MISSES!").count();
+        assert_eq!(lines(&g.battle_message), passes, "{}", g.battle_message);
         assert_eq!(g.party[0].mp, 999 - SKILLS[id].mp_cost);
     }
     g.start_battle(Some(11), true);
@@ -664,7 +666,7 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
     g.enemy_battle_defense = 0;
     g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.use_skill(0x51, 0, false);
-    assert_eq!(g.battle_message.matches("HIT ").count(), 1);
+    assert_eq!(g.battle_message.matches(" DAMAGE PTS").count(), 1);
     assert_eq!(g.enemy_hp, 0);
     g.resolving_round = false;
     for id in [0x50, 0x51] {
@@ -680,8 +682,9 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
         }
         let mut result = String::new();
         g.enemy_turn(&mut result, false, Some(Some(id)));
-        assert_eq!(result.matches("HIT ").count(), 2);
-        assert!(result.contains("RETREATS"));
+        // `$83`/`$B7` per pass, then the wipe-out line (`$41:$50E4`).
+        assert_eq!(result.matches("DAMAGE").count(), 2, "{result}");
+        assert!(result.contains("WIPED OUT"), "{result}");
     }
     assert!(battle_skill_supported(skill("SquallHit")));
     assert!(battle_skill_supported(skill("PsycheUp")));

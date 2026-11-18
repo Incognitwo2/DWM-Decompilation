@@ -119,6 +119,10 @@ def main():
         array(name,[r[0] for r in gates[key]['values']],'u8')
     table('ITEMS','Item',[('name',"&'static str"),*[(k,'i32') for k in ('price','group','consume_chance','field_use','target','power','flags')]], [dict(name=r['name'],price=r['price'],group=r['group'],consume_chance=r['consume_chance'],field_use=r['field_use'],target=r['target'],power=r['power'],flags=r['flags']) for r in docs['items']['items']])
     out.append(f"pub static BATTLE_TEXT: [&str;{len(docs['battle_text']['messages'])}] = {literal(docs['battle_text']['messages'])};")
+    bt=docs['battle_text']
+    out.append(f"pub static BATTLE_TEXT_1: [&str;{len(bt['page1'])}] = {literal(bt['page1'])};")
+    out.append(f"pub static RESULT_TEXT: [&str;{len(bt['results'])}] = {literal(bt['results'])};")
+    out.append(f"pub static RESULT_LOOSE: [(u16,&str);{len(bt['loose_results'])}] = [" + ','.join(f"(0x{k},{literal(v)})" for k,v in bt['loose_results'].items()) + "];")
     out.append(f"pub static ANNOUNCEMENTS: [u8;{len(docs['battle_text']['announcements'])}] = {literal(docs['battle_text']['announcements'])};")
     array('EXPERIENCE',docs['progression']['experience_curves'],'[i64;99]')
     array('GROWTH',docs['progression']['stat_growth_curves'],'[i32;99]')
