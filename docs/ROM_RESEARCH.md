@@ -364,8 +364,10 @@ State 0 runs the obedience roll above. `$7129` builds the action AI:
   `$DB05 & $33`, and support +30 when it knows a heal (`$2B`-`$2F`, `$93`,
   `$94`). `$719B` takes 30 off support (floor 0) unless the actor is a
   COMMAND party member.
-- For `$DD0B` class 2 (INT 179 and up), `$7267` also checks each ally's HP
-  against triple a threshold to prefer healing.
+- For `$DD0B` class 2 (INT 179 and up), `$7267` also walks the actor's side
+  and compares each ally's `$2FDA` value with six times its `$2FE8` value
+  (presumably HP against max HP; not yet confirmed) before scanning the
+  actor's skills at `$DC65`.
 - `$7322` ranks the three groups into `$DCFF`-`$DD01` (ties keep physical
   first) and adds 30 to physical when support ranks first or second.
 - `$DD0B` 0 then goes to `$75A2`, otherwise to `$73B9`, which picks a skill
