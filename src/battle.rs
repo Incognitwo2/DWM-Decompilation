@@ -54,6 +54,11 @@ pub fn announcement(id: usize, actor: &str, skill: &str, target: &str) -> String
 }
 /// `$53:$54EA` (mode `$A8`, `hl = $B682`): `$82` when damage lands, else the
 /// miss `$B6`; a party target gets `$83`/`$B7` (`$5BC6`/`$5C07`).
+/// Staffs usable in battle (`$52:$55C1` handlers `$5A03`-`$5A9A`):
+/// Bolt, Wind, Mist, Lava and Snow staffs, and FireStaff.
+pub fn is_battle_staff(item: usize) -> bool {
+    matches!(item, 24..=28 | 37)
+}
 pub fn damage_line(target: &str, damage: i32, party: bool) -> String {
     let message = match (damage > 0, party) {
         (true, false) => 0x82,
@@ -1344,18 +1349,30 @@ impl Game {
         }
     }
     pub fn use_field_item(&mut self, slot: usize, target: usize) {
-        if slot >= self.bag.len() || target >= self.party.len() {
+        if slot >= self.bag.len() {
             return;
         }
         let id = self.bag[slot];
         let item = ITEMS[id];
         let battle = self.return_scene == Scene::Battle;
+        // A staff's target is an opponent slot (the one chosen when the
+        // command was given), not a party member.
+        let staff_target = battle && is_battle_staff(id);
+        let target = if staff_target && target >= self.opponent_count() {
+            self.current_opponent()
+        } else {
+            target
+        };
+        if !staff_target && target >= self.party.len() {
+            return;
+        }
         let feeding = battle && (19..=23).contains(&id);
         // `$52:$5589` only refuses a fainted target; the meat handlers
         // (`$5940`/`$59B8`) feed sleeping, paralyzed or stunned opponents and
         // bosses alike.
         let valid_food = feeding && self.enemy_hp > 0;
-        if battle && !self.resolving_round && (id <= 12 || valid_food) {
+        let staff = staff_target;
+        if battle && !self.resolving_round && (id <= 12 || valid_food || staff) {
             self.submit_battle_action(PlannedAction {
                 kind: ActionKind::Item,
                 id,
@@ -1363,8 +1380,16 @@ impl Game {
             });
             return;
         }
+        if staff && self.opponent(target).hp > 0 {
+            self.select_opponent(target);
+        }
         let mut applied = false;
         let mut warp = false;
+        let mut staff_text = String::new();
+        if staff {
+            staff_text = self.staff_effect(id);
+            applied = true;
+        }
         if valid_food {
             self.recruitment_score = rules::fed_join_score(
                 self.recruitment_score,
@@ -1453,6 +1478,26 @@ impl Game {
                         m.stats = Stats::from_values(values);
                     }
                 }
+                // `$03:$705A`-`$70B9`: each book moves one tendency by its
+                // power (record +9, 128) through ROM0 `$2386`-`$23DA`,
+                // saturating at 0 and `$FF`: QuestBk/HorrorBK the physical
+                // byte (`+$64`), BeNiceBK/CheaterBK support (`+$65`),
+                // SmartBK/ComedyBK status (`+$67`).
+                31..=36 if !battle => {
+                    use crate::combat_rules::{
+                        TENDENCY_PHYSICAL, TENDENCY_STATUS, TENDENCY_SUPPORT,
+                    };
+                    let index =
+                        [TENDENCY_PHYSICAL, TENDENCY_SUPPORT, TENDENCY_STATUS][(id - 31) / 2];
+                    let power = item.power.clamp(0, 255) as u8;
+                    let value = &mut self.party[target].tendencies[index];
+                    *value = if (id - 31).is_multiple_of(2) {
+                        value.saturating_add(power)
+                    } else {
+                        value.saturating_sub(power)
+                    };
+                    applied = true;
+                }
                 29 | 39 if self.return_scene == Scene::Dungeon => {
                     applied = true;
                     warp = true;
@@ -1463,7 +1508,11 @@ impl Game {
                 _ => {}
             }
         }
-        self.battle_message = if battle {
+        self.battle_message = if staff {
+            let hero = self.hero_text("{HERO}");
+            let opening = announcement(0xaf + id, &hero, &upper(item.name), "");
+            format!("{opening}{staff_text}").trim().to_string()
+        } else if battle {
             self.battle_item_text(id, target, applied, feeding)
         } else if applied {
             format!("USED {}.", upper(item.name))
@@ -1484,6 +1533,63 @@ impl Game {
             self.return_scene = Scene::Battle;
         }
         self.save_game();
+    }
+    /// A staff's strike (`$52:$5A03`-`$5AB1`), skipping fainted targets:
+    /// the item record's party power (`$5AB2`, `$679C`) through the spell
+    /// ladder (`$6756`) on the record's resistance slot (Bolt, Infernos,
+    /// Firebal, the ice breaths, Blaze), then `$82`. FireStaff strikes the
+    /// chosen opponent, the others every opponent. MistStaff (`$5A33`)
+    /// instead seals spells through `$5CBC` (`$6710`): `$88`, or `$B8`; an
+    /// already sealed target is skipped silently.
+    fn staff_effect(&mut self, id: usize) -> String {
+        let s = SKILLS[0xaf + id];
+        let chosen = self.current_opponent();
+        let targets = if s.target_mode == 0x12 {
+            self.living_opponents()
+        } else {
+            vec![chosen]
+        };
+        let mut text = String::new();
+        for slot in targets {
+            self.select_opponent(slot);
+            if self.enemy_hp == 0 {
+                continue;
+            }
+            let name = upper(species(self.enemy().species_id).name);
+            let rank = match s.status_id {
+                1..=27 => {
+                    species(self.enemy().species_id).resistances[s.status_id as usize - 1].min(3)
+                }
+                _ => 0,
+            };
+            let db05 = self.who_db05(Who::Enemy(slot));
+            if id == 26 {
+                if self.enemy_ailments.has(Ailments::STOP_SPELL) {
+                    continue;
+                }
+                if rules::ailment_lands(true, rank, self.rng.byte(), db05) {
+                    self.enemy_ailments.set(Ailments::STOP_SPELL);
+                    text.push_str(&rom_line(0x88, &name));
+                } else {
+                    text.push_str(&rom_line(0xb8, &name));
+                }
+                continue;
+            }
+            let power = rules::skill_power(s.party_min, s.party_range, self.rng.byte());
+            let damage = rules::resist_scale(power, rank, db05);
+            self.enemy_hp = (self.enemy_hp - damage).max(0);
+            text.push_str(&damage_line(&name, damage, false));
+            if self.enemy_hp == 0 {
+                text.push_str(&knockout_line(&name, false));
+            }
+        }
+        let back = if self.opponent(chosen).hp > 0 {
+            Some(chosen)
+        } else {
+            self.living_opponents().first().copied()
+        };
+        self.select_opponent(back.unwrap_or(chosen));
+        text
     }
     /// Battle item text: the hero's announcement (`$58:$5806` at `$AF` +
     /// item: `$5D` uses, `$5F` SageStone, `$60` WorldDew, `$5E` thrown meat),

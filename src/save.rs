@@ -741,19 +741,23 @@ impl Game {
             && self
                 .planned_actions
                 .iter()
+                .filter(|a| !(a.kind == ActionKind::Item && crate::battle::is_battle_staff(a.id)))
                 .any(|a| a.target >= count.max(1))
         {
             return Err("Invalid saved action target".into());
         }
         for action in &self.planned_actions {
             let allied = action.kind == ActionKind::Item
+                && !crate::battle::is_battle_staff(action.id)
                 || action.kind == ActionKind::Skill
                     && SKILLS
                         .get(action.id)
                         .is_some_and(|s| matches!(s.target_mode, 0x21 | 0x22 | 0x41));
             if action.kind != ActionKind::None
                 && (allied && action.target >= count
+                    || action.kind == ActionKind::Item && !allied && action.target >= 3
                     || !allied
+                        && action.kind != ActionKind::Item
                         && self.story.get(0xf7f2) != 0
                         && action.target >= self.opponent_count())
             {

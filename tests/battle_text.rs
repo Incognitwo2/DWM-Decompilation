@@ -485,3 +485,124 @@ fn feeding_a_gang_uses_the_gang_lines() {
         g.battle_message
     );
 }
+
+#[test]
+fn staffs_strike_through_the_spell_ladder() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.party[0].hp = 999;
+    g.party[0].stats.hp = 999;
+    g.start_formation(&[2, 2, 2]);
+    for slot in 0..3 {
+        g.select_opponent(slot);
+        g.enemy_hp = 999;
+    }
+    g.select_opponent(0);
+    g.scene = Scene::Battle;
+    g.return_scene = Scene::Battle;
+    g.bag = vec![24, 37, 26];
+    g.use_field_item(0, 0);
+    let text = g.battle_message.clone();
+    assert!(
+        text.contains("USES BOLTSTAFF! THE BOLT BURSTS OUT OF THE STAFF!"),
+        "{text}"
+    );
+    assert_eq!(text.matches("TAKES").count(), 3, "{text}");
+    let hurt: Vec<i32> = (0..3)
+        .map(|slot| {
+            g.select_opponent(slot);
+            999 - g.enemy_hp
+        })
+        .collect();
+    // Dracky's Bolt resistance scales the 35..50 roll through `$6756`.
+    let rank = species(ENEMIES[2].species_id).resistances[4].min(3);
+    let ladder = [(35, 50), (29, 42), (17, 25), (0, 0)][rank as usize];
+    assert!(
+        hurt.iter().all(|&d| (ladder.0..=ladder.1).contains(&d)),
+        "{hurt:?} rank {rank}"
+    );
+
+    let bag = g.bag.clone();
+    let fire = bag.iter().position(|&i| i == 37).unwrap();
+    g.select_opponent(1);
+    let before: Vec<i32> = (0..3).map(|s| g.opponent(s).hp).collect();
+    g.scene = Scene::Battle;
+    g.return_scene = Scene::Battle;
+    g.use_field_item(fire, 1);
+    let after: Vec<i32> = (0..3).map(|s| g.opponent(s).hp).collect();
+    assert_eq!(before[0], after[0]);
+    assert!(
+        after[1] < before[1],
+        "FireStaff strikes the chosen opponent"
+    );
+    assert_eq!(before[2], after[2]);
+
+    let mist = g.bag.iter().position(|&i| i == 26).unwrap();
+    g.scene = Scene::Battle;
+    g.return_scene = Scene::Battle;
+    g.use_field_item(mist, 0);
+    let text = g.battle_message.clone();
+    assert!(
+        text.contains("A MYSTERIOUS MIST COVERS EVERYTHING"),
+        "{text}"
+    );
+    assert!(
+        text.contains("SPELLS ARE ALL SUSPENDED") || text.contains("HAS NO EFFECT ON"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_planned_staff_keeps_its_opponent_across_saves() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.party.push(g.party[0].clone());
+    g.start_formation(&[2, 2, 2]);
+    g.scene = Scene::Battle;
+    g.active_index = 1;
+    g.round_acted = 1;
+    g.planned_actions[0] = PlannedAction {
+        kind: ActionKind::Item,
+        id: 37,
+        target: 2,
+    };
+    g.bag = vec![37];
+    let text = g.encode_save();
+    let mut loaded = Game::default();
+    loaded.decode_save(&text).unwrap();
+    assert_eq!(loaded.planned_actions[0].target, 2);
+}
+
+#[test]
+fn books_move_one_tendency_each() {
+    use dwm_port::combat_rules::*;
+    let (mut g, _dir) = new_game();
+    g.scene = Scene::Inventory;
+    for (book, index, raise) in [
+        (31, TENDENCY_PHYSICAL, true),
+        (32, TENDENCY_PHYSICAL, false),
+        (33, TENDENCY_SUPPORT, true),
+        (34, TENDENCY_SUPPORT, false),
+        (35, TENDENCY_STATUS, true),
+        (36, TENDENCY_STATUS, false),
+    ] {
+        for start in [0u8, 0x40, 0x80, 0xc0, 0xff] {
+            g.party[0].tendencies = [0x55; 4];
+            g.party[0].tendencies[index] = start;
+            g.bag = vec![book];
+            g.return_scene = Scene::Farm;
+            g.use_field_item(0, 0);
+            let expected = if raise {
+                start.saturating_add(128)
+            } else {
+                start.saturating_sub(128)
+            };
+            assert_eq!(
+                g.party[0].tendencies[index], expected,
+                "book {book} from {start}"
+            );
+            let others = (0..4).filter(|&i| i != index);
+            assert!(others.map(|i| g.party[0].tendencies[i]).all(|v| v == 0x55));
+        }
+    }
+}

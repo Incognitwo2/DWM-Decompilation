@@ -366,13 +366,20 @@ impl Game {
                     self.save_game();
                 } else if confirm(key) {
                     let id = self.bag[self.item_choice];
-                    let feeding = self.return_scene == Scene::Battle && (19..=23).contains(&id);
-                    if !feeding && matches!(ITEMS[id].target, 0 | 2 | 4) {
+                    // Meat and staffs aim at the opponents, not a party member.
+                    let at_foe = self.return_scene == Scene::Battle
+                        && ((19..=23).contains(&id) || crate::battle::is_battle_staff(id));
+                    if !at_foe && matches!(ITEMS[id].target, 0 | 2 | 4) {
                         if self.party.is_empty() {
                             return;
                         }
                         self.in_target_menu = true;
                         self.target_choice = self.active_index;
+                    } else if self.return_scene == Scene::Battle
+                        && crate::battle::is_battle_staff(id)
+                    {
+                        let foe = self.current_opponent();
+                        self.use_field_item(self.item_choice, foe);
                     } else {
                         self.use_field_item(self.item_choice, self.active_index);
                     }
