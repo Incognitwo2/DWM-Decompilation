@@ -1,0 +1,1225 @@
+//! Presentation at the original port's 160×144 logical resolution.
+#![forbid(unsafe_code)]
+use crate::{
+    battle::available_skills,
+    data::*,
+    game::*,
+    platform::{Color, Platform},
+};
+const INK: Color = Color(0, 0, 0);
+const PAPER: Color = Color(255, 255, 213);
+struct Canvas<'a>(&'a mut Platform, u8, bool, u8, u8);
+impl Canvas<'_> {
+    fn ui_color(&self, index: u8) -> Color {
+        let c = ROM_UI_COLORS[crate::effects::palette_index(self.3, index)];
+        Color(c[0], c[1], c[2])
+    }
+    fn indexed_bitmap(
+        &mut self,
+        position: (i32, i32),
+        size: (usize, usize),
+        indices: &[u8],
+        colors: &[[u8; 3]],
+        register: u8,
+        flip: bool,
+    ) {
+        let (x, y) = position;
+        let (w, h) = size;
+        for yy in 0..h {
+            for xx in 0..w {
+                let index = indices[yy * w + if flip { w - 1 - xx } else { xx }];
+                if index == 255 {
+                    continue;
+                }
+                let c = colors
+                    [usize::from(index & !3) + crate::effects::palette_index(register, index & 3)];
+                self.fill(x + xx as i32, y + yy as i32, 1, 1, Color(c[0], c[1], c[2]));
+            }
+        }
+    }
+    fn ui_tile(&mut self, x: i32, y: i32, tiles: &[u8], tile: usize) {
+        for yy in 0..8 {
+            for xx in 0..8 {
+                let at = tile * 16 + yy * 2;
+                let color =
+                    ((tiles[at] >> (7 - xx)) & 1) | (((tiles[at + 1] >> (7 - xx)) & 1) << 1);
+                if color >= 2 {
+                    self.fill(x + xx, y + yy as i32, 1, 1, self.ui_color(3));
+                }
+            }
+        }
+    }
+    fn ui_text(&mut self, x: i32, y: i32, text: impl AsRef<str>) {
+        for (i, ch) in text.as_ref().chars().enumerate() {
+            let code = match ch {
+                '0'..='9' => ch as usize - '0' as usize,
+                'A'..='Z' => 0x24 + ch as usize - 'A' as usize,
+                'a'..='z' => 0x3e + ch as usize - 'a' as usize,
+                ' ' => 0x62,
+                '\'' => 0x5c,
+                '>' => 0x5d,
+                ',' => 0x5e,
+                '.' => 0x5f,
+                '!' => 0x63,
+                '?' => 0x64,
+                '-' => 0x9c,
+                '/' => 0x9e,
+                '+' => 0xa2,
+                ':' => 0xa3,
+                ';' => 0x60,
+                '"' => 0x65,
+                '[' => 0x96,
+                ']' => 0x97,
+                '&' => 0xb6,
+                '*' => 0x9f,
+                '~' => 0x9d,
+                '(' => 0xa0,
+                ')' => 0xa1,
+                _ => 0x64,
+            };
+            if x + i as i32 * 8 + 8 <= 160 {
+                self.ui_tile(x + i as i32 * 8, y, ROM_TEXT_FONT, code);
+            }
+        }
+    }
+    fn window(&mut self, x: i32, y: i32, cols: i32, rows: i32) {
+        self.fill(x, y, cols * 8, rows * 8, self.ui_color(1));
+        for row in 0..rows {
+            for col in 0..cols {
+                let tile = match (col, row) {
+                    (0, 0) => 42,
+                    (c, 0) if c == cols - 1 => 43,
+                    (0, r) if r == rows - 1 => 44,
+                    (c, r) if c == cols - 1 && r == rows - 1 => 45,
+                    (_, 0) => 31,
+                    (_, r) if r == rows - 1 => 30,
+                    (0, _) => 46,
+                    (c, _) if c == cols - 1 => 47,
+                    _ => continue,
+                };
+                self.ui_tile(x + col * 8, y + row * 8, ROM_WINDOW_TILES, tile);
+            }
+        }
+    }
+    fn field_hud(&mut self, g: &Game) {
+        self.fill(0, 128, 160, 16, self.ui_color(1));
+        for (i, m) in g.party.iter().take(3).enumerate() {
+            let x = i as i32 * 56;
+            self.ui_text(x, 128, truncate(m.display_name(), 5));
+            self.ui_text(x, 136, format!("H{:>3}", m.hp));
+        }
+    }
+    fn field_menu(&mut self, g: &Game) {
+        let mut backdrop = g.clone();
+        backdrop.scene = g.return_scene;
+        self.map(&backdrop);
+        self.window(0, 0, 14, 5);
+        let labels = if g.field_options {
+            ["SAVE", "MAP", "FARM", "BACK"]
+        } else {
+            ["INFO", "SKIL", "ITEM", "OPTN"]
+        };
+        for (i, label) in labels.iter().enumerate() {
+            let (x, y) = (16 + (i / 2) as i32 * 48, 8 + (i % 2) as i32 * 16);
+            self.ui_text(x, y, label);
+            if i == g.field_menu_choice {
+                self.ui_text(x - 8, y, ">");
+            }
+        }
+    }
+    fn shop(&mut self, g: &Game) {
+        let mut backdrop = g.clone();
+        backdrop.scene = Scene::Farm;
+        self.map(&backdrop);
+        self.window(96, 0, 8, 4);
+        self.ui_text(104, 8, format!("{:>5}G", g.gold()));
+        if g.shop_phase() == 0 {
+            self.window(0, 0, 10, 8);
+            for (i, label) in ["BUY", "SELL", "EXIT"].iter().enumerate() {
+                let y = 8 + i as i32 * 16;
+                self.ui_text(16, y, label);
+                if i == g.shop_cursor() {
+                    self.ui_text(8, y, ">");
+                }
+            }
+        } else {
+            self.window(0, 32, 20, 12);
+            let stock = g.shop_stock();
+            let first = g.shop_cursor().saturating_sub(4);
+            for (row, &id) in stock.iter().skip(first).take(5).enumerate() {
+                let y = 40 + row as i32 * 16;
+                self.ui_text(16, y, truncate(ITEMS[id].name, 11));
+                self.ui_text(112, y, format!("{:>5}", g.shop_unit_price(id)));
+                if first + row == g.shop_cursor() {
+                    self.ui_text(8, y, ">");
+                }
+            }
+            if g.shop_phase() >= 2 {
+                self.window(72, 96, 11, 6);
+                self.ui_text(80, 104, "How many?");
+                self.ui_text(112, 120, format!("{:>2}", g.shop_quantity()));
+            }
+        }
+    }
+    fn story_overlay(&mut self, g: &Game) {
+        if let Some(error) = &g.story.error {
+            self.window(0, 96, 20, 6);
+            self.ui_text(8, 104, "Event needs work:");
+            self.ui_text(8, 120, truncate(error, 18));
+            return;
+        }
+        if g.story.naming {
+            self.window(0, 80, 20, 8);
+            self.ui_text(8, 88, "Your name?");
+            self.ui_text(
+                8,
+                104,
+                if g.story.name_edit.is_empty() {
+                    &g.story.name
+                } else {
+                    &g.story.name_edit
+                },
+            );
+            self.ui_text(8, 128, "Enter to confirm");
+            return;
+        }
+        if let Some(page) = g.story.pages.get(g.story.page) {
+            let y = if g.player_y % 8 >= 5 { 0 } else { 96 };
+            self.window(0, y, 20, 6);
+            let mut remaining = g.story.dialogue_visible();
+            for (row, line) in page.lines().take(2).enumerate() {
+                let visible = truncate(line, remaining);
+                remaining -= visible.chars().count();
+                self.ui_text(8, y + 8 + row as i32 * 16, visible);
+            }
+            if !g.story.dialogue_ready() {
+                return;
+            }
+            if g.story.frame & 16 == 0 {
+                self.ui_text(144, y + 32, ">");
+            }
+            if g.story.choice && g.story.page + 1 == g.story.pages.len() {
+                self.window(104, 56, 7, 5);
+                self.ui_text(120, 64, "YES");
+                self.ui_text(120, 80, "NO");
+                self.ui_text(112, 64 + g.story.answer as i32 * 16, ">");
+            }
+        }
+    }
+    fn bitmap(
+        &mut self,
+        x: i32,
+        y: i32,
+        size: (usize, usize),
+        pixels: &[u8],
+        alpha: bool,
+        flip: bool,
+    ) {
+        let (w, h) = size;
+        let stride = if alpha { 4 } else { 3 };
+        for yy in 0..h {
+            let py = y + yy as i32;
+            if !(0..144).contains(&py) {
+                continue;
+            }
+            for xx in 0..w {
+                let px = x + xx as i32;
+                if !(0..160).contains(&px) {
+                    continue;
+                }
+                let at = (yy * w + if flip { w - 1 - xx } else { xx }) * stride;
+                if !alpha || pixels[at + 3] != 0 {
+                    self.fill(
+                        px,
+                        py,
+                        1,
+                        1,
+                        Color(pixels[at], pixels[at + 1], pixels[at + 2]),
+                    );
+                }
+            }
+        }
+    }
+    fn rom_sprite(&mut self, x: i32, y: i32, id: usize, frame: usize, monster: bool, flip: bool) {
+        let sprites = if monster {
+            ROM_MONSTER_SPRITES
+        } else {
+            ROM_NPC_SPRITES
+        };
+        if let Some(sprite) = sprites.iter().find(|s| s.id == id) {
+            let x = x + if flip { sprite.flip_x } else { sprite.x };
+            let y = y + sprite.y;
+            let size = (sprite.width, sprite.height);
+            let frame = frame % sprite.frames.len();
+            if self.4 == 0xd2 {
+                self.bitmap(x, y, size, sprite.frames[frame], true, flip);
+            } else {
+                self.indexed_bitmap(
+                    (x, y),
+                    size,
+                    sprite.indices[frame],
+                    &ROM_OBJECT_COLORS,
+                    self.4,
+                    flip,
+                );
+            }
+        }
+    }
+    fn story_actor(&mut self, g: &Game, npc: &crate::story::Actor, vx: i32, vy: i32, frame: usize) {
+        let (id, monster) = match npc.sprite {
+            0xe0 => (0x5e, false),
+            0xe1..=0xe3 => {
+                let Some(m) = g.party.get(npc.sprite - 0xe1) else {
+                    return;
+                };
+                (m.species, true)
+            }
+            0xf0 => {
+                let id = usize::from(g.story.get(0xd7ca));
+                if g.story.get(0xd7cb) != 0 {
+                    (id.saturating_sub(16), true)
+                } else {
+                    (id, false)
+                }
+            }
+            0xf1..=0xf3 => {
+                let at = 0xf790 + (npc.sprite - 0xf1) as u16 * 2;
+                let id = usize::from(u16::from_le_bytes([g.story.get(at), g.story.get(at + 1)]));
+                (ENEMIES[id.min(ENEMIES.len() - 1)].species_id, true)
+            }
+            id => (id, false),
+        };
+        self.rom_sprite(npc.x - vx, npc.y - vy, id, frame, monster, npc.facing == 1);
+    }
+    fn room_tile(&mut self, screen: &RomScreen, origin: (i32, i32), index: usize, tile: u8) {
+        let (tx, ty) = (index % 32, index / 32);
+        if tx >= 20 || ty >= 16 {
+            return;
+        }
+        let start = usize::from(tile) * 16;
+        let Some(pattern) = screen.tiles.get(start..start + 16) else {
+            return;
+        };
+        let packed = screen.attrs[ty * 16 + tx / 2];
+        let pal = usize::from(if tx % 2 == 0 {
+            packed >> 4
+        } else {
+            packed & 15
+        });
+        for y in 0..8 {
+            for x in 0..8 {
+                let bit = 7 - x;
+                let c = ((pattern[y * 2] >> bit) & 1) | (((pattern[y * 2 + 1] >> bit) & 1) << 1);
+                if let Some(rgb) = screen
+                    .colors
+                    .get(pal * 4 + crate::effects::palette_index(self.3, c))
+                {
+                    self.fill(
+                        origin.0 + (tx * 8 + x) as i32,
+                        origin.1 + (ty * 8 + y) as i32,
+                        1,
+                        1,
+                        Color(rgb[0], rgb[1], rgb[2]),
+                    );
+                }
+            }
+        }
+    }
+
+    fn greattree_transition(&mut self, g: &Game, screen: &RomScreen) {
+        // $06:$6CA3 maps the wave to pairs of scanlines using this table.
+        const WAVE: [i32; 16] = [
+            0, 96, 182, 236, 255, 236, 182, 96, 0, -96, -182, -236, -255, -236, -182, -96,
+        ];
+        let register = [0xd2, 0x81, 0x40, 0, 0][usize::from(g.story.get(0xc908).min(4))];
+        let amplitude = i32::from(g.story.get(0xc907));
+        let phase = g.story.get(0xc905);
+        let shake = phase == 1 || phase == 6;
+        let dy = if shake && g.story.get(0xc906) & 1 != 0 {
+            2
+        } else {
+            0
+        };
+        let paper = screen.colors[crate::effects::palette_index(register, 1)];
+        self.fill(0, 0, 160, 144, Color(paper[0], paper[1], paper[2]));
+        let indices = if g.story.get(0xfff0) != 0 {
+            screen.open_indices
+        } else {
+            screen.indices
+        };
+        for y in 0..128 {
+            let wave_index = ((g.story.frame / 4) as usize + y / 8 + 1) & 15;
+            let dx = amplitude * WAVE[wave_index] / 256;
+            for x in 0..160 {
+                let px = x as i32 - dx;
+                if !(0..160).contains(&px) {
+                    continue;
+                }
+                let index = indices[y * 160 + x];
+                let rgb = screen.colors
+                    [usize::from(index & !3) + crate::effects::palette_index(register, index & 3)];
+                self.fill(px, y as i32 + dy, 1, 1, Color(rgb[0], rgb[1], rgb[2]));
+            }
+        }
+    }
+
+    fn rom_field(&mut self, g: &Game) {
+        let room = g.rom_location().unwrap();
+        if g.story.get(0xc905) != 0
+            && let Some(screen) = g.selected_rom_screen(g.story.screen)
+        {
+            self.greattree_transition(g, screen);
+            return;
+        }
+        self.fill(0, 0, 160, 144, self.ui_color(3));
+        let (hx, hy) = g.field_position();
+        let (vx, vy) = g.camera_position();
+        for screen in room.screens.iter().filter(|s| {
+            g.selected_rom_screen(s.index)
+                .is_some_and(|active| active.state == s.state)
+        }) {
+            let (sx, sy) = (
+                (screen.index % 4) as i32 * 160,
+                (screen.index / 4) as i32 * 128,
+            );
+            if sx + 160 <= vx || sx >= vx + 160 || sy + 128 <= vy || sy >= vy + 128 {
+                continue;
+            }
+            if self.3 == 0xd2 {
+                self.bitmap(
+                    sx - vx,
+                    sy - vy,
+                    (160, 128),
+                    if g.story.enabled && g.story.get(0xfff0) != 0 {
+                        screen.open_pixels
+                    } else {
+                        screen.pixels
+                    },
+                    false,
+                    false,
+                );
+            } else {
+                self.indexed_bitmap(
+                    (sx - vx, sy - vy),
+                    (160, 128),
+                    if g.story.get(0xfff0) != 0 {
+                        screen.open_indices
+                    } else {
+                        screen.indices
+                    },
+                    screen.colors,
+                    self.3,
+                    false,
+                );
+            }
+            // The fireplace uses the adjacent flame patterns from the bedroom sheet.
+            if room.id == 47 && screen.index == 4 && (g.story.frame.wrapping_add(29) / 32) & 1 != 0
+            {
+                for index in [3 * 32 + 9, 3 * 32 + 10] {
+                    if screen.layout[index] == 0x4e {
+                        self.room_tile(screen, (sx - vx, sy - vy), index, 0x4f);
+                    }
+                }
+            }
+            if g.story.enabled && screen.index == g.story.screen {
+                for (&address, &tile) in g.story.memory.range(0xe000..0xe200) {
+                    self.room_tile(
+                        screen,
+                        (sx - vx, sy - vy),
+                        usize::from(address - 0xe000),
+                        tile,
+                    );
+                }
+            }
+            for npc in screen
+                .npcs
+                .iter()
+                .filter(|n| n.typ & 0x40 == 0 && !g.story.enabled)
+            {
+                let frame = match npc.facing {
+                    0 => 0,
+                    1 | 3 => 2,
+                    _ => 4,
+                };
+                self.rom_sprite(
+                    sx + npc.x * 16 - vx,
+                    sy + npc.y * 16 - vy,
+                    npc.sprite,
+                    frame,
+                    false,
+                    npc.facing == 1,
+                );
+            }
+        }
+        if g.story.enabled {
+            for (id, npc) in g.story.actors.iter().enumerate().filter(|(_, a)| !a.hidden) {
+                if let Some(frame) = g.scripted_actor_frame(id + 1) {
+                    self.story_actor(g, npc, vx, vy, frame);
+                }
+            }
+        }
+        self.rom_followers(g, vx, vy);
+        let facing = if g.story.enabled {
+            match g.story.hero.facing {
+                1 => (-1, 0),
+                2 => (0, -1),
+                3 => (1, 0),
+                _ => (0, 1),
+            }
+        } else {
+            g.player_facing
+        };
+        let frame = match facing {
+            (0, -1) => 4,
+            (-1, 0) | (1, 0) => 2,
+            _ => 0,
+        } + usize::from(g.walk_frame);
+        let frame = if g.story.enabled && (g.story.active || g.story.moving) {
+            g.scripted_actor_frame(0)
+        } else {
+            Some(frame)
+        };
+        if let Some(frame) = frame.filter(|_| !g.story.enabled || !g.story.hero.hidden) {
+            self.rom_sprite(hx - vx, hy - vy, 0x5e, frame, false, facing == (-1, 0));
+        }
+        self.field_hud(g);
+    }
+    fn rom_followers(&mut self, g: &Game, vx: i32, vy: i32) {
+        if let Some(trail) = g.walking_trail() {
+            for i in (0..g.party.len().min(3)).rev() {
+                let Some(&(x, y)) = trail.get((i + 1) * 16 - 1) else {
+                    continue;
+                };
+                let Some(m) = g.party.get(i).filter(|m| m.hp > 0) else {
+                    continue;
+                };
+                let &(nx, ny) = &trail[(i + 1) * 16 - 2];
+                let facing = (nx - x, ny - y);
+                let frame = match facing {
+                    (0, -1) => 4,
+                    (-1, 0) | (1, 0) => 2,
+                    _ => 0,
+                } + usize::from(g.walk_frame);
+                self.rom_sprite(x - vx, y - vy, m.species, frame, true, facing.0 < 0);
+            }
+            return;
+        }
+        for (i, &(x, y)) in g.follower_path.iter().enumerate().rev() {
+            if let Some(monster) = g.party.get(i).filter(|m| m.hp > 0) {
+                let next = if i == 0 {
+                    (g.player_x, g.player_y)
+                } else {
+                    g.follower_path[i - 1]
+                };
+                let facing = (next.0 - x, next.1 - y);
+                let frame = match facing {
+                    (0, -1) => 4,
+                    (-1, 0) | (1, 0) => 2,
+                    _ => 0,
+                } + usize::from(g.walk_frame);
+                self.rom_sprite(
+                    x * 16 - vx,
+                    y * 16 - vy,
+                    monster.species,
+                    frame,
+                    true,
+                    facing == (-1, 0),
+                );
+            }
+        }
+    }
+    fn rom_dungeon(&mut self, g: &Game) {
+        let cells = g.rom_maze_cells.unwrap();
+        let tiles = ROM_MAZE_TILESETS[g.floor_terrain()];
+        let colors = ROM_MAZE_PALETTES[g.floor_terrain()];
+        let (hx, hy) = g.field_position();
+        let (vx, vy) = g.camera_position();
+        self.fill(0, 0, 160, 144, PAPER);
+        for y in 0..128usize {
+            for x in 0..160usize {
+                let (wx, wy) = (vx as usize + x, vy as usize + y);
+                let cell = cells[(wy / 128) * 4 + wx / 160] as usize;
+                let screen = if g.rom_maze_pattern {
+                    &ROM_MAZE_B[cell]
+                } else {
+                    &ROM_MAZE_A[cell]
+                };
+                let (tx, ty) = ((wx % 160) / 8, (wy % 128) / 8);
+                let tile = if wx / 16 == g.stairs_x as usize && wy / 16 == g.stairs_y as usize {
+                    0x3c + (wy / 8 % 2) * 2 + wx / 8 % 2
+                } else {
+                    screen.layout[ty * 32 + tx] as usize
+                };
+                let packed = screen.attrs[ty * 16 + tx / 2];
+                let pal = ((packed >> if tx % 2 == 0 { 4 } else { 0 }) & 3) as usize;
+                let at = tile * 16 + (wy % 8) * 2;
+                let bit = 7 - wx % 8;
+                let index = ((tiles[at] >> bit) & 1) | (((tiles[at + 1] >> bit) & 1) << 1);
+                let c = colors[pal * 4 + crate::effects::palette_index(self.3, index)];
+                self.fill(x as i32, y as i32, 1, 1, Color(c[0], c[1], c[2]));
+            }
+        }
+        for item in &g.floor_items {
+            // ROM prop sheet, plain item bag; pickup behavior remains native.
+            self.rom_sprite(item.x * 16 - vx, item.y * 16 - vy, 0x3a, 0, false, false);
+        }
+        self.rom_followers(g, vx, vy);
+        let frame = match g.player_facing {
+            (0, -1) => 4,
+            (-1, 0) | (1, 0) => 2,
+            _ => 0,
+        } + usize::from(g.walk_frame);
+        self.rom_sprite(
+            hx - vx,
+            hy - vy,
+            0x5e,
+            frame,
+            false,
+            g.player_facing == (-1, 0),
+        );
+        self.field_hud(g);
+    }
+    fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Color) {
+        self.0.fill(
+            x,
+            y,
+            w,
+            h,
+            if self.1 != 0 {
+                crate::effects::fade_color(c, self.1, self.2)
+            } else {
+                c
+            },
+        );
+    }
+    fn outline(&mut self, x: i32, y: i32, w: i32, h: i32, c: Color) {
+        self.0.outline(x, y, w, h, c);
+    }
+    fn text(&mut self, x: i32, y: i32, s: impl AsRef<str>) {
+        self.0.text(x, y, s.as_ref(), INK);
+    }
+    fn center(&mut self, y: i32, s: &str, c: Color) {
+        self.0
+            .text(((160 - s.len() as i32 * 5) / 2).max(2), y, s, c);
+    }
+    fn center_ui_text(&mut self, y: i32, text: &str) {
+        let width = text.chars().count() as i32 * 8;
+        self.ui_text(((160 - width) / 2).max(0), y, text);
+    }
+    fn menu_background(&mut self, title: &str) {
+        self.fill(0, 0, 160, 144, PAPER);
+        self.window(0, 0, 20, 18);
+        self.ui_text(8, 8, truncate(title, 18));
+    }
+    fn mark(&mut self, x: i32, y: i32, body: Color, seed: usize) {
+        self.fill(x + 4, y + 10, 24, 15, body);
+        self.fill(x + 7, y + 4, 18, 12, body);
+        self.fill(x + 9, y + 1, 5, 7, body);
+        self.fill(x + 19, y + 1, 5, 7, body);
+        self.fill(x + 10, y + 10, 3, 3, PAPER);
+        self.fill(x + 20, y + 10, 3, 3, PAPER);
+        self.fill(x + 11, y + 11, 1, 2, INK);
+        self.fill(x + 21, y + 11, 1, 2, INK);
+        if seed & 1 != 0 {
+            self.fill(x + 1, y + 19, 6, 4, body);
+        }
+        if seed & 2 != 0 {
+            self.fill(x + 25, y + 19, 6, 4, body);
+        }
+    }
+    fn monster_portrait(&mut self, x: i32, y: i32, id: usize) {
+        if let Some(index) = PORTRAIT_SPECIES.iter().position(|&species| species == id) {
+            let palette = MONSTER_PORTRAIT_COLORS[index].map(|c| Color(c[0], c[1], c[2]));
+            for (offset, &pixel) in MONSTER_PORTRAITS[index].iter().enumerate() {
+                // These BG portraits use index 1 for the empty paper area;
+                // index 0 is a visible species color (for example Hale's head).
+                if pixel != 1 {
+                    self.fill(
+                        x + (offset % 48) as i32,
+                        y + (offset / 48) as i32,
+                        1,
+                        1,
+                        palette[pixel as usize],
+                    );
+                }
+            }
+        } else if ROM_MONSTER_SPRITES.iter().any(|s| s.id == id) {
+            self.rom_sprite(x + 16, y + 16, id, 0, true, false);
+        } else {
+            self.mark(x + 8, y + 12, family_color(species(id).family), id);
+        }
+    }
+    fn title(&mut self, g: &Game) {
+        self.fill(0, 0, 160, 144, self.ui_color(1));
+        self.window(8, 16, 18, 14);
+        self.center_ui_text(40, "DRAGON WARRIOR");
+        self.center_ui_text(56, "MONSTERS");
+        self.center_ui_text(84, "ENTER  NEW GAME");
+        self.center_ui_text(100, "L      CONTINUE");
+        if !g.status.is_empty() {
+            self.center_ui_text(132, &truncate(&g.status, 18));
+        }
+    }
+    fn map(&mut self, g: &Game) {
+        if g.scene == Scene::Dungeon
+            && g.rom_maze_cells.is_some()
+            && g.dungeon_map.len() == 32
+            && g.dungeon_map[0].len() == 40
+        {
+            self.rom_dungeon(g);
+            return;
+        }
+        if g.scene == Scene::Farm && g.rom_room.is_some() {
+            self.rom_field(g);
+            return;
+        }
+        self.fill(0, 0, 160, 144, PAPER);
+        self.text(
+            4,
+            10,
+            if g.scene == Scene::Dungeon {
+                format!("STARRY GATE  FLOOR {}", g.dungeon_depth)
+            } else {
+                "MONSTER FARM".into()
+            },
+        );
+        // One collision cell is a 16×16-pixel room tile in the ROM. Follow
+        // the player smoothly instead of showing the old undersized minimap.
+        let (vx, vy) = if g.scene == Scene::Dungeon {
+            (
+                (g.player_x - 5).clamp(0, (g.dungeon_map[0].len() as i32 - 10).max(0)),
+                (g.player_y - 3).clamp(0, (g.dungeon_map.len() as i32 - 7).max(0)),
+            )
+        } else {
+            (0, 0)
+        };
+        for y in 0..7 {
+            for x in 0..10 {
+                let (world_x, world_y) = (x + vx, y + vy);
+                let tile = if g.scene == Scene::Dungeon {
+                    g.dungeon_map
+                        .get(world_y as usize)
+                        .and_then(|row| row.get(world_x as usize))
+                        .copied()
+                        .unwrap_or(b'#')
+                } else {
+                    g.map_tile(world_x, world_y)
+                };
+                let (px, py) = (x * 16, 12 + y * 16);
+                let grass = if (world_x + world_y) % 2 == 0 {
+                    Color(152, 184, 96)
+                } else {
+                    Color(144, 176, 88)
+                };
+                let earth = if g.scene == Scene::Dungeon {
+                    Color(144, 120, 80)
+                } else {
+                    grass
+                };
+                self.fill(px, py, 16, 16, earth);
+                match tile {
+                    b'#' => {
+                        self.fill(px, py, 16, 16, Color(80, 88, 96));
+                        self.fill(px + 1, py + 2, 14, 1, Color(104, 112, 120));
+                        self.fill(px + 3, py + 7, 11, 1, Color(64, 72, 80));
+                        self.fill(px + 1, py + 12, 14, 1, Color(104, 112, 120));
+                    }
+                    b'T' => {
+                        self.fill(px + 6, py + 9, 4, 7, Color(112, 80, 48));
+                        self.fill(px + 2, py + 2, 12, 11, Color(48, 104, 48));
+                        self.fill(px + 4, py + 1, 8, 12, Color(64, 136, 56));
+                        self.fill(px + 5, py + 3, 3, 3, Color(88, 160, 64));
+                    }
+                    b'D' => {
+                        self.fill(px + 2, py + 4, 12, 12, Color(112, 80, 48));
+                        self.fill(px + 4, py + 5, 8, 11, Color(200, 152, 80));
+                        self.fill(px + 6, py + 8, 4, 8, Color(72, 56, 48));
+                        self.fill(px + 3, py + 3, 10, 2, Color(224, 192, 112));
+                    }
+                    b'h' => {
+                        self.fill(px + 1, py + 7, 14, 9, Color(160, 88, 56));
+                        self.fill(px + 3, py + 8, 10, 8, Color(216, 160, 104));
+                        self.fill(px + 1, py + 4, 14, 4, Color(136, 64, 56));
+                        self.fill(px + 4, py + 1, 8, 4, Color(136, 64, 56));
+                        self.fill(px + 6, py + 10, 4, 6, Color(88, 56, 40));
+                    }
+                    b'G' => {
+                        self.fill(px + 2, py + 2, 12, 14, Color(56, 64, 112));
+                        self.fill(px + 4, py + 4, 8, 12, Color(88, 112, 176));
+                        self.fill(px + 7, py + 7, 2, 9, Color(224, 208, 144));
+                    }
+                    b'S' => {
+                        self.fill(px + 2, py + 2, 12, 14, Color(112, 80, 48));
+                        self.fill(px + 4, py + 4, 8, 2, Color(232, 208, 144));
+                        self.fill(px + 5, py + 7, 6, 2, Color(232, 208, 144));
+                        self.fill(px + 6, py + 10, 4, 2, Color(232, 208, 144));
+                    }
+                    b'K' => {
+                        self.fill(px + 4, py + 7, 8, 8, Color(176, 48, 48));
+                        self.fill(px + 5, py + 3, 6, 6, Color(240, 192, 144));
+                        self.fill(px + 4, py + 1, 8, 3, Color(224, 192, 48));
+                        self.fill(px + 6, py + 2, 4, 2, Color(240, 224, 120));
+                    }
+                    _ => {}
+                }
+                if g.scene == Scene::Dungeon
+                    && g.floor_items.iter().any(|i| i.x == x + vx && i.y == y + vy)
+                {
+                    self.fill(px + 5, py + 5, 6, 6, Color(240, 208, 64));
+                    self.fill(px + 7, py + 3, 2, 10, Color(255, 240, 144));
+                }
+            }
+        }
+        let (px, py) = ((g.player_x - vx) * 16, 12 + (g.player_y - vy) * 16);
+        let frame = match g.player_facing {
+            (0, -1) => 4,
+            (-1, 0) | (1, 0) => 2,
+            _ => 0,
+        } + usize::from(g.walk_frame);
+        self.rom_sprite(px, py, 0x5e, frame, false, g.player_facing == (-1, 0));
+        self.fill(0, 132, 160, 12, Color(240, 236, 208));
+        self.text(3, 141, truncate(&g.status, 30));
+    }
+    fn battle_background(&mut self, g: &Game) {
+        // `$51:$40BC` assigns BG palette 7 to the whole map (`$17:$4192`), and
+        // `$17:$4102` copies its colours 1/3 into every BG palette. Blank battle
+        // tiles, window interiors and portrait backgrounds all use colour 1.
+        self.fill(0, 0, 160, 144, self.ui_color(1));
+        // `$5F:$4C02` shakes by writing the shadow SCY (`$FFBB`).
+        let dy = -g.battle_anim.scroll_y();
+        self.window(0, dy, 20, 6);
+        for (i, m) in g.party.iter().take(3).enumerate() {
+            let x = 8 + i as i32 * 48;
+            self.ui_text(x, 8 + dy, truncate(m.display_name(), 5));
+            self.ui_text(x, 16 + dy, format!("H{:>3}", m.hp));
+            self.ui_text(x, 24 + dy, format!("M{:>3}", m.mp));
+            self.ui_text(x, 32 + dy, format!("L{:>3}", m.level));
+        }
+        // `$51:$6959` places 6x6-tile portraits at map offsets $C7 (one foe),
+        // $C4/$CA (two), or $C1/$C7/$CD (three): row 6, columns below.
+        let columns: &[i32] = match g.opponent_count() {
+            1 => &[7],
+            2 => &[4, 10],
+            _ => &[1, 7, 13],
+        };
+        for (i, &column) in columns.iter().enumerate().take(g.opponent_count()) {
+            let foe = g.opponent(i);
+            // `$5F:$4B6A` blinks the struck portrait by erasing its tiles.
+            if foe.hp > 0 && g.battle_anim.hidden_slot() != Some(i) {
+                self.monster_portrait(column * 8, 48 + dy, ENEMIES[foe.id].species_id);
+            }
+        }
+    }
+    fn battle(&mut self, g: &Game) {
+        self.battle_background(g);
+        if g.arena_battle() {
+            self.window(0, 104, 20, 5);
+            self.ui_text(16, 112, "FIGHT");
+            self.ui_text(88, 112, "GIVE UP");
+            self.ui_text(if g.menu_choice == 3 { 80 } else { 8 }, 112, ">");
+            self.ui_text(8, 128, "ACT ON THEIR OWN");
+            return;
+        }
+        self.window(0, 104, 14, 5);
+        for (id, label, x, y) in [
+            (0, "FIGHT", 16, 112),
+            (2, "ITEM", 72, 112),
+            (1, "SKIL", 16, 128),
+            (3, "RUN", 72, 128),
+        ] {
+            self.ui_text(x, y, label);
+            if g.menu_choice == id {
+                self.ui_text(x - 8, y, ">");
+            }
+        }
+        self.window(112, 104, 6, 5);
+        self.ui_text(120, 112, "WHO");
+        self.ui_text(128, 128, format!("{}", g.active_index + 1));
+        if g.in_skill_menu {
+            self.window(0, 80, 20, 8);
+            self.ui_text(8, 88, "SKIL          MP");
+            let skills = available_skills(&g.party[g.active_index]);
+            let first = g.skill_choice.saturating_sub(3);
+            for (row, &id) in skills.iter().skip(first).take(4).enumerate() {
+                let y = 104 + row as i32 * 8;
+                self.ui_text(16, y, truncate(SKILLS[id].name, 12));
+                self.ui_text(128, y, format!("{:>3}", SKILLS[id].mp_cost));
+                if first + row == g.skill_choice {
+                    self.ui_text(8, y, ">");
+                }
+            }
+        }
+        if g.in_target_menu {
+            self.window(0, 80, 20, 8);
+            self.ui_text(8, 88, "WHO?");
+            for (i, m) in g.party.iter().enumerate() {
+                let y = 104 + i as i32 * 8;
+                self.ui_text(16, y, truncate(m.display_name(), 10));
+                self.ui_text(104, y, format!("H{:>3}", m.hp));
+                if i == g.target_choice {
+                    self.ui_text(8, y, ">");
+                }
+            }
+        }
+        if g.story.get(0xf7f0) != 0 {
+            self.window(0, 96, 20, 6);
+            self.ui_text(8, 104, "WHICH ENEMY?");
+            for (row, slot) in g.living_opponents().into_iter().enumerate() {
+                self.ui_text(
+                    16,
+                    112 + row as i32 * 8,
+                    truncate(species(ENEMIES[g.opponent(slot).id].species_id).name, 15),
+                );
+                if g.target_choice == slot {
+                    self.ui_text(8, 112 + row as i32 * 8, ">");
+                }
+            }
+        }
+    }
+    fn message(&mut self, g: &Game) {
+        if g.return_scene == Scene::Battle {
+            self.battle_background(g);
+        } else if matches!(g.return_scene, Scene::Farm | Scene::Dungeon) {
+            let mut backdrop = g.clone();
+            backdrop.scene = g.return_scene;
+            self.map(&backdrop);
+        } else {
+            self.fill(0, 0, 160, 144, PAPER);
+        }
+        self.window(0, 96, 20, 6);
+        for (row, line) in g
+            .message_lines()
+            .iter()
+            .skip(g.message_page * 3)
+            .take(3)
+            .enumerate()
+        {
+            self.ui_text(8, 104 + row as i32 * 8, line);
+        }
+        self.ui_text(144, 128, ">");
+    }
+    fn party(&mut self, g: &Game) {
+        self.menu_background("INFO");
+        for (i, m) in g.party.iter().enumerate() {
+            let y = 32 + i as i32 * 32;
+            self.ui_text(
+                16,
+                y,
+                format!("{} L{}", truncate(m.display_name(), 9), m.level),
+            );
+            self.ui_text(
+                16,
+                y + 8,
+                format!("H{:>3}/{:<3} M{:>3}", m.hp, m.stats.hp, m.mp),
+            );
+            self.ui_text(
+                16,
+                y + 16,
+                format!("A{:>3} D{:>3} +{}", m.stats.attack, m.stats.defense, m.plus),
+            );
+            if i == g.party_choice {
+                self.ui_text(8, y, ">");
+            }
+        }
+        self.ui_text(8, 128, "ENTER SET  X BACK");
+    }
+    fn arena_registration(&mut self, g: &Game) {
+        self.menu_background("ARENA");
+        let selected = usize::from(g.story.get(0xf780)).min(7);
+        for (row, id) in g.arena_classes().into_iter().enumerate() {
+            let y = 32 + row as i32 * 16;
+            self.ui_text(
+                16,
+                y,
+                format!(
+                    "{} CLASS {:>5}G",
+                    crate::arena::CLASS_NAMES[id],
+                    ROM_ARENA_FEES[id]
+                ),
+            );
+            if id == selected {
+                self.ui_text(8, y, ">");
+            }
+        }
+        self.ui_text(8, 104, format!("GOLD {:>5}G", g.gold()));
+        if g.story.get(0xf781) != 0 {
+            self.window(0, 96, 20, 6);
+            self.ui_text(
+                8,
+                104,
+                format!("ENTER {} CLASS?", crate::arena::CLASS_NAMES[selected]),
+            );
+            self.ui_text(8, 112, format!("FEE {}G", ROM_ARENA_FEES[selected]));
+        }
+        self.ui_text(
+            8,
+            128,
+            if g.status.is_empty() {
+                "Z CONFIRM X BACK"
+            } else {
+                &g.status
+            },
+        );
+    }
+    fn storage(&mut self, g: &Game) {
+        self.menu_background(&format!("FARM {}/20", g.party.len() + g.reserve.len()));
+        let first = g.storage_choice.saturating_sub(5);
+        for (row, (i, m)) in g
+            .party
+            .iter()
+            .chain(&g.reserve)
+            .enumerate()
+            .skip(first)
+            .take(6)
+            .enumerate()
+        {
+            let y = 32 + row as i32 * 16;
+            self.ui_text(
+                16,
+                y,
+                format!(
+                    "{} {} L{}",
+                    if i < g.party.len() { "P" } else { "F" },
+                    truncate(m.display_name(), 9),
+                    m.level
+                ),
+            );
+            if i == g.storage_choice {
+                self.ui_text(8, y, ">");
+            }
+        }
+        self.ui_text(8, 128, "ENTER MOVE X BACK");
+    }
+    fn targets(&mut self, g: &Game, _mp: bool) {
+        for (i, m) in g.party.iter().enumerate() {
+            let y = 40 + i as i32 * 24;
+            self.ui_text(16, y, truncate(m.display_name(), 12));
+            self.ui_text(
+                16,
+                y + 8,
+                format!("H{:>3}/{:<3} M{:>3}", m.hp, m.stats.hp, m.mp),
+            );
+            if i == g.target_choice {
+                self.ui_text(8, y, ">");
+            }
+        }
+    }
+    fn inventory(&mut self, g: &Game) {
+        self.menu_background(&format!("ITEM {}/20", g.bag.len()));
+        if g.in_target_menu {
+            self.ui_text(8, 24, "WHO?");
+            self.targets(g, true);
+        } else if g.bag.is_empty() {
+            self.ui_text(8, 40, "No items.");
+        } else {
+            let first = g.item_choice.saturating_sub(6);
+            for (row, &id) in g.bag.iter().skip(first).take(7).enumerate() {
+                let y = 32 + row as i32 * 12;
+                self.ui_text(16, y, truncate(ITEMS[id].name, 16));
+                if first + row == g.item_choice {
+                    self.ui_text(8, y, ">");
+                }
+            }
+        }
+        self.ui_text(8, 128, "Z USE D DROP X BACK");
+    }
+    fn overview(&mut self, g: &Game) {
+        self.menu_background(&format!("FLOOR {} OVERVIEW", g.dungeon_depth));
+        let width = g.dungeon_map[0].len() as i32;
+        let left = (160 - width * 3) / 2;
+        for (y, row) in g.dungeon_map.iter().enumerate() {
+            for (x, &tile) in row.iter().enumerate() {
+                self.fill(
+                    left + x as i32 * 3,
+                    25 + y as i32 * 3,
+                    3,
+                    3,
+                    if tile == b'#' {
+                        INK
+                    } else if tile == b'S' {
+                        Color(208, 96, 48)
+                    } else {
+                        Color(184, 192, 144)
+                    },
+                );
+            }
+        }
+        self.outline(
+            left + g.player_x / 10 * 30,
+            25 + g.player_y / 8 * 24,
+            30,
+            24,
+            Color(80, 144, 208),
+        );
+        self.fill(
+            left + g.player_x * 3,
+            25 + g.player_y * 3,
+            3,
+            3,
+            Color(255, 255, 255),
+        );
+        self.text(9, 133, "WHITE YOU  ORANGE STAIRS");
+    }
+    fn field_skills(&mut self, g: &Game) {
+        self.menu_background("SKIL");
+        let Some(monster) = g.party.get(g.active_index) else {
+            self.ui_text(8, 24, "No monsters yet.");
+            return;
+        };
+        self.ui_text(
+            8,
+            24,
+            format!("{} M{}", truncate(monster.display_name(), 10), monster.mp),
+        );
+        if g.in_target_menu {
+            self.targets(g, false);
+        } else {
+            let skills = g.field_skills();
+            let first = g.skill_choice.saturating_sub(5);
+            for (row, &id) in skills.iter().skip(first).take(6).enumerate() {
+                let y = 40 + row as i32 * 12;
+                self.ui_text(16, y, truncate(SKILLS[id].name, 12));
+                self.ui_text(128, y, format!("{:>3}", SKILLS[id].mp_cost));
+                if first + row == g.skill_choice {
+                    self.ui_text(8, y, ">");
+                }
+            }
+            if skills.is_empty() {
+                self.ui_text(8, 48, "No field skills.");
+            }
+        }
+        self.ui_text(8, 128, "ENTER USE X BACK");
+    }
+    fn breeding(&mut self, g: &Game) {
+        self.menu_background(if g.breed_phase == 2 {
+            "OFFSPRING"
+        } else {
+            "BREED"
+        });
+        if g.breed_phase < 2 {
+            self.ui_text(
+                8,
+                24,
+                if g.breed_phase == 0 {
+                    "First parent?"
+                } else {
+                    "Second parent?"
+                },
+            );
+            for (i, m) in g.party.iter().enumerate() {
+                let y = 48 + i as i32 * 24;
+                self.ui_text(
+                    16,
+                    y,
+                    format!("{} +{}", truncate(m.display_name(), 11), m.plus),
+                );
+                self.ui_text(
+                    16,
+                    y + 8,
+                    format!("L{} {}", m.level, if m.female { "FEMALE" } else { "MALE" }),
+                );
+                if i == g.breed_cursor {
+                    self.ui_text(8, y, ">");
+                }
+            }
+        } else if let (Some(a), Some(b), Some(result)) =
+            (g.breed_parent_a, g.breed_parent_b, g.breed_result)
+        {
+            self.ui_text(8, 32, truncate(g.party[a].display_name(), 16));
+            self.ui_text(
+                8,
+                48,
+                format!("+ {}", truncate(g.party[b].display_name(), 14)),
+            );
+            self.ui_text(8, 72, format!("> {}", truncate(species(result).name, 14)));
+            self.ui_text(8, 88, format!("L1 +{}", g.breed_plus));
+            self.ui_text(8, 112, "Parents leave.");
+        }
+        self.ui_text(8, 128, "ENTER OK X BACK");
+    }
+}
+fn truncate(text: &str, n: usize) -> String {
+    text.chars().take(n).collect()
+}
+fn family_color(family: &str) -> Color {
+    match family {
+        "Dragon" => Color(176, 72, 56),
+        "Slime" => Color(56, 120, 208),
+        "Beast" => Color(176, 128, 56),
+        "Flying" => Color(136, 88, 176),
+        "Plant" => Color(64, 152, 80),
+        "Bug" => Color(112, 144, 48),
+        "Devil" => Color(168, 64, 96),
+        "Zombie" => Color(96, 120, 88),
+        "Material" => Color(112, 112, 128),
+        _ => Color(176, 72, 72),
+    }
+}
+pub fn draw(g: &mut Game, platform: &mut Platform) {
+    if g.scene == Scene::Message {
+        g.sync_message_page();
+    }
+    let mut c = Canvas(
+        platform,
+        if g.story.enabled {
+            g.story.get(0xc856)
+        } else {
+            0
+        },
+        g.story.get(0xf300) != 0,
+        g.story.memory.get(&0xc89b).copied().unwrap_or(0xd2),
+        g.story.memory.get(&0xc89c).copied().unwrap_or(0xd2),
+    );
+    match g.scene {
+        Scene::Title => c.title(g),
+        Scene::FieldMenu => c.field_menu(g),
+        Scene::Farm | Scene::Dungeon => c.map(g),
+        Scene::Battle => c.battle(g),
+        Scene::Party => c.party(g),
+        Scene::Storage => c.storage(g),
+        Scene::Shop => c.shop(g),
+        Scene::Arena => c.arena_registration(g),
+        Scene::StoryCinema => {
+            let tick = u16::from_le_bytes([g.story.get(0xf7b1), g.story.get(0xf7b2)]);
+            if g.story.get(0xf7b0) == 3 {
+                c.fill(0, 0, 160, 144, Color(0, 0, 0));
+                c.3 = 0;
+                let page = usize::from(tick / 300).min(26);
+                for (column, text) in ROM_STAFF_CREDITS[page].iter().enumerate() {
+                    for (row, line) in text.lines().enumerate() {
+                        c.ui_text(
+                            (160 - line.trim().chars().count() as i32 * 8) / 2,
+                            8 + column as i32 * 32 + row as i32 * 8,
+                            line.trim(),
+                        );
+                    }
+                }
+                let monster = usize::from(ROM_STAFF_MONSTERS[page]);
+                if monster < 215 {
+                    c.monster_portrait(56, 88, monster);
+                }
+            } else {
+                let y = if g.story.get(0xf7b0) == 2 {
+                    112 - i32::from((tick / 5).min(112))
+                } else {
+                    0
+                };
+                c.bitmap(0, -y, (160, 256), ROM_STARRY_SKY, false, false);
+            }
+        }
+        Scene::Inventory => c.inventory(g),
+        Scene::MapOverview => c.overview(g),
+        Scene::FieldSkills => c.field_skills(g),
+        Scene::Breeding => c.breeding(g),
+        Scene::Message => c.message(g),
+        Scene::GameOver => {
+            c.fill(0, 0, 160, 144, Color(24, 32, 48));
+            c.center(60, "YOUR PARTY NEEDS REST", PAPER);
+            c.center(82, "PRESS ENTER TO RETURN", PAPER);
+        }
+    }
+    if g.story.enabled {
+        c.story_overlay(g);
+    }
+    c.0.present();
+}

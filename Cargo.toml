@@ -1,0 +1,25 @@
+[package]
+name = "dwm-port"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+default-run = "dwm-port"
+build = "build.rs"
+
+[lib]
+name = "dwm_port"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dwm-port"
+path = "src/main.rs"
+
+[[bin]]
+name = "combat-probe"
+path = "src/bin/combat_probe.rs"
+
+[profile.release]
+debug = 1
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

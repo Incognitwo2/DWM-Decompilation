@@ -1,0 +1,1172 @@
+//! Native execution of the original field event words (not SM83 instructions).
+#![forbid(unsafe_code)]
+use crate::{data::*, game::*};
+use std::collections::BTreeMap;
+#[derive(Clone, Debug, Default)]
+pub struct Actor {
+    pub x: i32,
+    pub y: i32,
+    pub sprite: usize,
+    pub facing: usize,
+    pub hidden: bool,
+    pub script: u8,
+    pub typ: u8,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Story {
+    pub enabled: bool,
+    pub memory: BTreeMap<u16, u8>,
+    pub active: bool,
+    pub bank: usize,
+    pub pc: u16,
+    pub map: usize,
+    pub script: usize,
+    pub screen: usize,
+    pub actors: Vec<Actor>,
+    pub hero: Actor,
+    pub moves: Vec<(usize, i32, i32)>,
+    pub moving: bool,
+    pub wait: u32,
+    pub frame: u64,
+    pub pages: Vec<String>,
+    pub page: usize,
+    pub choice: bool,
+    pub answer: usize,
+    pub naming: bool,
+    pub name: String,
+    pub name_edit: String,
+    pub error: Option<String>,
+    pub last_text: usize,
+    pub services: bool,
+}
+impl Story {
+    pub fn bedroom_event_at(&self, pc: u16) -> bool {
+        self.active && self.map == 47 && self.bank == 0x0e && self.pc == pc
+    }
+
+    pub fn dialogue_visible(&self) -> usize {
+        // Zero also represents older saves, whose current page was fully visible.
+        usize::from(self.get(0xf502).checked_sub(1).unwrap_or(u8::MAX))
+    }
+
+    pub fn dialogue_ready(&self) -> bool {
+        self.pages.get(self.page).is_none_or(|page| {
+            self.dialogue_visible() >= page.lines().map(|line| line.chars().count()).sum()
+        })
+    }
+
+    pub(crate) fn start_dialogue(&mut self, text: &str, choice: bool) {
+        self.pages = dialogue_pages(text);
+        self.page = 0;
+        self.choice = choice;
+        self.answer = 0;
+        self.set(0xf502, 1);
+    }
+
+    pub fn get(&self, address: u16) -> u8 {
+        *self.memory.get(&address).unwrap_or(&0)
+    }
+    pub fn set(&mut self, address: u16, value: u8) {
+        self.memory.insert(address, value);
+    }
+    pub fn flag(&self, id: u16) -> bool {
+        self.get(0xd99b + id / 8) & (0x80 >> (id % 8)) != 0
+    }
+    pub fn set_flag(&mut self, id: u16, on: bool) {
+        let a = 0xd99b + id / 8;
+        let b = 0x80 >> (id % 8);
+        self.set(
+            a,
+            if on {
+                self.get(a) | b
+            } else {
+                self.get(a) & !b
+            },
+        );
+    }
+    pub fn actor(&self, id: usize) -> Option<&Actor> {
+        if id == 0 {
+            Some(&self.hero)
+        } else {
+            self.actors.get(id - 1)
+        }
+    }
+    pub fn actor_mut(&mut self, id: usize) -> Option<&mut Actor> {
+        if id == 0 {
+            Some(&mut self.hero)
+        } else {
+            self.actors.get_mut(id - 1)
+        }
+    }
+    fn fetch(&mut self) -> Result<u16, String> {
+        let data = ROM_SCRIPT_BANKS
+            .get(self.bank.wrapping_sub(12))
+            .ok_or("Invalid script bank")?;
+        let at = self
+            .pc
+            .checked_sub(0x4000)
+            .ok_or("Invalid script address")? as usize;
+        let pair = data.get(at..at + 2).ok_or("Script crossed bank boundary")?;
+        self.pc = self.pc.checked_add(2).ok_or("Script address overflow")?;
+        Ok(u16::from_le_bytes([pair[0], pair[1]]))
+    }
+}
+impl Game {
+    pub fn start_opening(&mut self) {
+        self.start_sandbox_game();
+        self.party.clear();
+        self.reserve.clear();
+        self.caught_species.fill(false);
+        self.story = Story {
+            enabled: true,
+            name: "Terry".into(),
+            ..Story::default()
+        };
+        // Start the dance on the carpet just north of Terry's bed.
+        self.visit_rom_room(47, 4, 11);
+        self.story.hero.sprite = 0x5e;
+        self.start_rom_script(0);
+        self.save_game();
+    }
+    pub fn selected_rom_screen(&self, index: usize) -> Option<&'static RomScreen> {
+        let room = self.rom_location()?;
+        let initial = room
+            .screens
+            .iter()
+            .find(|s| s.index == index && s.state == 0)?;
+        let state = if self.story.enabled {
+            self.story.get(initial.counter)
+        } else {
+            0
+        };
+        room.screens
+            .iter()
+            .find(|s| s.index == index && s.state == state)
+            .or(Some(initial))
+    }
+    pub fn refresh_story_actors(&mut self) {
+        let index = (self.player_y.max(0) / 8 * 4 + self.player_x.max(0) / 10) as usize;
+        self.story.screen = index;
+        self.story.set(
+            0xf7e0,
+            self.selected_rom_screen(index)
+                .map(|s| s.state)
+                .unwrap_or(0),
+        );
+        self.story
+            .memory
+            .retain(|&a, _| !(0xe000..0xe200).contains(&a) && !(0xf000..0xf080).contains(&a));
+        self.story
+            .memory
+            .retain(|&a, _| !(0xf520..0xf568).contains(&a));
+        self.story.set(0xfff0, 0);
+        self.story
+            .memory
+            .retain(|&a, _| !(0xf100..0xf140).contains(&a));
+        self.story.actors = self
+            .selected_rom_screen(index)
+            .map(|s| {
+                s.npcs
+                    .iter()
+                    .map(|n| Actor {
+                        x: ((index % 4) as i32 * 10 + n.x) * 16,
+                        y: ((index / 4) as i32 * 8 + n.y) * 16,
+                        sprite: n.sprite,
+                        facing: n.facing,
+                        hidden: n.typ & 0x40 != 0,
+                        script: n.script,
+                        typ: n.typ,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.story.hero.x = self.player_x * 16;
+        self.story.hero.y = self.player_y * 16;
+    }
+    pub fn start_rom_script(&mut self, id: usize) {
+        let Some(map) = self.rom_room else {
+            return;
+        };
+        if let Some(script) = ROM_SCRIPTS.iter().find(|s| s.map == map && s.id == id) {
+            self.walking = None;
+            self.story.set(0xf406, 0);
+            self.story.set(0xf501, 0);
+            self.story.set(0xd8d7, self.story.get(0xd8d7) & !0x60);
+            self.story.active = true;
+            self.story.map = map;
+            self.story.script = id;
+            self.story.bank = script.bank;
+            self.story.pc = script.pc;
+            self.story.error = None;
+            self.story.wait = 0;
+        }
+    }
+    pub fn story_say(&mut self, id: usize) {
+        if let Some(text) = ROM_TEXTS.iter().find(|t| t.id == id) {
+            let subject = self
+                .party
+                .first()
+                .map(|m| species(m.species).name)
+                .unwrap_or("Slime");
+            let choice = text.choice;
+            let text = text
+                .text
+                .replace("{hero}", &self.story.name)
+                .replace("{subject}", subject);
+            self.story.start_dialogue(&text, choice);
+            self.story.last_text = id;
+        } else {
+            self.story.error = Some(format!("Missing original text {id:04X}"));
+            self.story.active = false;
+        }
+    }
+    pub fn story_waiting_for_direction(&self) -> bool {
+        self.story.active && self.story.get(0xf501) == 1
+    }
+
+    pub fn story_input(&mut self, key: i32) -> bool {
+        if !self.story.enabled {
+            return false;
+        }
+        if self.story.get(0xc850) != 0 || self.story.get(0xf310) != 0 || self.story.get(0xc905) != 0
+        {
+            return true;
+        }
+        if self.story.naming {
+            match key {
+                13 | 32 | 122 => {
+                    if !self.story.name_edit.is_empty() {
+                        self.story.name = self.story.name_edit.clone();
+                    }
+                    self.story.naming = false;
+                    self.story.set(0xc83c, 0);
+                }
+                8 => {
+                    self.story.name_edit.pop();
+                }
+                97..=121 if self.story.name_edit.len() < 4 => self
+                    .story
+                    .name_edit
+                    .push((key as u8 as char).to_ascii_uppercase()),
+                _ => {}
+            }
+            return true;
+        }
+        if !self.story.pages.is_empty() {
+            if !self.story.dialogue_ready() {
+                if matches!(key, 13 | 32 | 122) {
+                    self.story.set(0xf502, 0);
+                }
+                return true;
+            }
+            if self.story.choice && self.story.page + 1 == self.story.pages.len() {
+                if matches!(key, 1073741906 | 1073741905 | 119 | 115) {
+                    self.story.answer ^= 1;
+                }
+                if key == 110 {
+                    self.story.answer = 1;
+                }
+                if key == 121 {
+                    self.story.answer = 0;
+                }
+                if matches!(key, 27 | 120) {
+                    self.story.answer = 1;
+                }
+                if matches!(key, 13 | 32 | 122 | 121 | 110 | 27 | 120) {
+                    self.story.set(0xc83c, self.story.answer as u8);
+                    self.story.pages.clear();
+                    self.story.choice = false;
+                    self.save_game();
+                }
+            } else if matches!(key, 13 | 32 | 122) {
+                self.story.page += 1;
+                if self.story.page >= self.story.pages.len() {
+                    self.story.pages.clear();
+                    self.story.page = 0;
+                } else {
+                    self.story.set(0xf502, 1);
+                }
+                self.save_game();
+            }
+            return true;
+        }
+        if self.story_waiting_for_direction() && crate::input::movement_direction(key).is_some() {
+            self.story.set(0xf501, 2);
+        }
+        self.story.active && self.scene == Scene::Farm
+    }
+    pub fn tick_story(&mut self) {
+        self.tick_battle_animation();
+        self.tick_camera();
+        self.tick_actor_animations();
+        if self.story.enabled {
+            self.story.frame = self.story.frame.wrapping_add(1);
+        }
+        if self.story.enabled && self.tick_rom_fade() {
+            return;
+        }
+        // ROM0 $07DB–$07F0 uses a two-VBlank character delay by default.
+        if self.story.enabled && self.story.frame.is_multiple_of(2) && !self.story.dialogue_ready()
+        {
+            self.story.set(0xf502, self.story.get(0xf502) + 1);
+        }
+        if self.story.enabled && self.scene == Scene::StoryCinema {
+            self.tick_story_cinema();
+            return;
+        }
+        if self.story.enabled && self.scene == Scene::Shop {
+            self.tick_shop();
+            return;
+        }
+        if !self.story.enabled
+            || !matches!(self.scene, Scene::Farm)
+            || self.story.naming
+            || !self.story.pages.is_empty()
+        {
+            return;
+        }
+        self.story.set(0xfff1, 0);
+        // $01:$4EAA: 16-bit field frame counter.
+        let counter = u16::from_le_bytes([self.story.get(0xc8a6), self.story.get(0xc8a7)])
+            .wrapping_add(1)
+            .to_le_bytes();
+        self.story.set(0xc8a6, counter[0]);
+        self.story.set(0xc8a7, counter[1]);
+        self.tick_field_palette();
+        let mut animating = false;
+        for id in 0..=self.story.actors.len() {
+            let code = self.story.get(0xf000 + id as u16);
+            if code == 0 {
+                continue;
+            }
+            let tick = self.story.get(0xf020 + id as u16) as usize;
+            if let Some((_, steps)) = ROM_STORY_ANIMATIONS.iter().find(|(c, _)| *c == code) {
+                // $04:$4B6D advances its lift table once every four updates.
+                if code == 14 && self.story.get(0xc8a6) & 3 != 0 {
+                    animating = true;
+                    continue;
+                }
+                // $04:$487F calls the Y table and then advances the NPC's
+                // low X byte twice, including the terminator update.
+                if matches!(code, 5 | 12)
+                    && id != 0
+                    && let Some(actor) = self.story.actor_mut(id)
+                {
+                    let center = actor.x + 8;
+                    let low = if code == 5 {
+                        (center as u8).wrapping_add(2)
+                    } else {
+                        (center as u8).wrapping_sub(2)
+                    };
+                    actor.x = (center & !255) | i32::from(low);
+                    actor.x -= 8;
+                }
+                if code == 9
+                    && id != 0
+                    && let Some(actor) = self.story.actor_mut(id)
+                {
+                    actor.facing = ((tick + 1) >> 2) & 3;
+                }
+                if let Some(&dy) = steps.get(tick) {
+                    if let Some(a) = self.story.actor_mut(id) {
+                        a.y += i32::from(dy);
+                    }
+                    if code == 3 && id == 0 && self.story.get(0xc8a6) & 3 != 0 {
+                        self.story.hero.facing = (self.story.hero.facing + 1) & 3;
+                    }
+                    self.story.set(0xf020 + id as u16, (tick + 1) as u8);
+                    animating = true;
+                } else {
+                    self.story.set(0xf000 + id as u16, 0);
+                }
+            } else if code == 0x14 {
+                let tick = if self.story.get(0xc8a6) & 1 == 0 {
+                    tick + 1
+                } else {
+                    tick
+                };
+                self.story.set(0xf020 + id as u16, tick as u8);
+                if tick == 255 {
+                    if let Some(a) = self.story.actor_mut(id) {
+                        a.hidden = false;
+                    }
+                    self.story.set(0xf000 + id as u16, 0);
+                } else {
+                    let mask = if tick < 0x20 {
+                        15
+                    } else if tick < 0x50 {
+                        7
+                    } else if tick < 0x90 {
+                        3
+                    } else {
+                        1
+                    };
+                    if let Some(a) = self.story.actor_mut(id) {
+                        a.hidden = tick & mask != 0;
+                        a.facing = (tick >> 2) & 3;
+                    }
+                    animating = true;
+                }
+            } else if matches!(code, 0x15 | 0x16) {
+                let arc = usize::from(self.story.get(0xf040 + id as u16)).min(3);
+                let delta = ROM_STORY_ARCS[arc].get(tick).copied();
+                if let Some(a) = self.story.actor_mut(id) {
+                    a.x += if code == 0x15 { -2 } else { 2 };
+                    if let Some(dy) = delta {
+                        a.y += i32::from(dy);
+                    }
+                }
+                if delta.is_some() {
+                    self.story.set(0xf020 + id as u16, (tick + 1) as u8);
+                    animating = true;
+                } else {
+                    self.story.set(0xf000 + id as u16, 0);
+                }
+            } else {
+                self.story.set(0xf000 + id as u16, 0);
+            }
+        }
+        if !self.story.moves.is_empty() {
+            // ROM $04:$42EC/$463F: skip phase 1 of each four VBlanks.
+            if self.story.frame & 3 != 1 {
+                let flags = self.story.get(0xd8d7);
+                let keep_facing = flags & 0x20 != 0;
+                // $04:$41A0–$41AD calls the queued-motion update twice
+                // when $22 sets bit 6 alongside the queue's bit 4.
+                let updates = if flags & 0x40 != 0 && self.story.get(0xf500) == 0 {
+                    2
+                } else {
+                    1
+                };
+                let moves = self.story.moves.clone();
+                for (id, tx, ty) in moves {
+                    if self.story.get(0xf000 + id as u16) != 0 {
+                        continue;
+                    }
+                    if let Some(a) = self.story.actor_mut(id) {
+                        for _ in 0..updates {
+                            let (dx, dy) = ((tx - a.x).signum(), (ty - a.y).signum());
+                            if dx != 0 {
+                                a.x += dx;
+                                if !keep_facing {
+                                    a.facing = if dx < 0 { 1 } else { 3 };
+                                }
+                            } else if dy != 0 {
+                                a.y += dy;
+                                if !keep_facing {
+                                    a.facing = if dy < 0 { 2 } else { 0 };
+                                }
+                            }
+                        }
+                    }
+                }
+                self.story.moves = self
+                    .story
+                    .moves
+                    .iter()
+                    .copied()
+                    .filter(|&(id, x, y)| {
+                        self.story.actor(id).is_some_and(|a| a.x != x || a.y != y)
+                    })
+                    .collect();
+                if self.story.moves.is_empty() {
+                    self.story.set(0xd8d7, flags & !0x40);
+                }
+                self.player_x = self.story.hero.x.div_euclid(16);
+                self.player_y = self.story.hero.y.div_euclid(16);
+                self.walk_frame = !(self.story.frame / 8).is_multiple_of(2);
+            }
+        }
+        if self.story.moving {
+            let actor = self.story.get(0xf500);
+            let pending = if actor != 0 {
+                self.story
+                    .moves
+                    .iter()
+                    .any(|m| m.0 == usize::from(actor - 1))
+            } else {
+                !self.story.moves.is_empty() || animating
+            };
+            if pending {
+                return;
+            }
+            self.story.moving = false;
+            self.story.set(0xf500, 0);
+            return;
+        }
+        if self.story.wait > 0 {
+            // $09 counts eighth-frame ticks; $4D counts every VBlank.
+            if self.story.get(0xfff2) != 0 || self.story.frame & 7 == 0 {
+                self.story.wait -= 1;
+            }
+            return;
+        }
+        if !self.story.active {
+            if self.tick_shrine_birth() {
+                return;
+            }
+            if !self.walking_in_progress()
+                && self
+                    .selected_rom_screen(self.story.screen)
+                    .is_some_and(|s| s.state != self.story.get(0xf7e0))
+            {
+                self.refresh_story_actors();
+                return;
+            }
+            self.tick_field_npcs();
+            return;
+        }
+        for _ in 0..128 {
+            if let Err(error) = self.run_story_word() {
+                self.story.error = Some(error);
+                self.story.active = false;
+                break;
+            }
+            if !self.story.active
+                || self.story.moving
+                || self.story_waiting_for_direction()
+                || self.story.wait > 0
+                || !self.story.pages.is_empty()
+                || self.story.naming
+                || self.scene != Scene::Farm
+                || self.story.get(0xc850) != 0
+                || self.story.get(0xc905) != 0
+            {
+                break;
+            }
+        }
+    }
+    fn script_write(&mut self, actor: usize, field: u16, value: u16) {
+        if actor == 0 {
+            self.story.set(field, value as u8);
+            if field == 0xff90 {
+                self.story.hero.hidden = value & 0x40 != 0;
+            }
+        } else if let Some(a) = self.story.actor_mut(actor) {
+            match field {
+                0 => {
+                    a.typ = value as u8;
+                    a.hidden = value & 0x40 != 0;
+                    a.facing = ((value >> 4) & 3) as usize;
+                }
+                1 => a.sprite = value as usize,
+                2 => a.x = value as i32 * 16,
+                3 => a.y = value as i32 * 16,
+                6 => a.facing = (value & 3) as usize,
+                // $04:$5968 writes one actor byte. Coordinates at $18–$1B
+                // are little-endian pixel centers in the cartridge.
+                0x18..=0x1b => {
+                    let position = if field < 0x1a { &mut a.x } else { &mut a.y };
+                    let mut bytes = ((*position + 8) as u16).to_le_bytes();
+                    bytes[usize::from(field & 1)] = value as u8;
+                    *position = i32::from(u16::from_le_bytes(bytes)) - 8;
+                }
+                _ => {}
+            }
+        }
+    }
+    fn run_story_word(&mut self) -> Result<(), String> {
+        let address = self.story.pc;
+        let word = self.story.fetch()?;
+        if word == 0xffff {
+            self.story.active = false;
+
+            self.save_game();
+            return Ok(());
+        }
+        if word < 0xff00 {
+            self.story_say(word as usize);
+            return Ok(());
+        }
+        let op = (word & 255) as usize;
+        let count = *ROM_SCRIPT_ARGS.get(op).ok_or("Unknown event command")?;
+        let mut a = [0u16; 4];
+        for arg in a.iter_mut().take(count) {
+            *arg = self.story.fetch()?;
+        }
+        let actor = a[0] as usize;
+        if std::env::var_os("DWM_TRACE_STORY").is_some() {
+            eprintln!(
+                "EVENT {}:{} {:04X} op {:02X} args {:?}",
+                self.story.map,
+                self.story.script,
+                address,
+                op,
+                &a[..count]
+            );
+        }
+        match op {
+            0 | 1 => {
+                if self.story.flag(a[0]) == (op == 1) {
+                    self.story.pc = a[1];
+                }
+            }
+            2 | 3 => self.story.set_flag(a[0], op == 3),
+            4 => match a[0] {
+                0 => {
+                    self.open_shop(a[1]);
+                }
+                15 => {
+                    self.story.naming = true;
+                    self.story.name_edit.clear();
+                }
+                4 => self.open_arena(),
+                3 => {
+                    if self.party.is_empty() && self.reserve.is_empty() {
+                        self.give_story_starter();
+                    }
+                    self.story.set(0xfff1, 3);
+                    self.scene = Scene::Storage;
+                    self.return_scene = Scene::Farm;
+                }
+                6 => {
+                    self.scene = Scene::Breeding;
+                    self.return_scene = Scene::Farm;
+                }
+                _ => {
+                    self.story.set(0xc83c, 0);
+                }
+            },
+            5 | 0x5a => {
+                let boss = self.story.map == self.gate_config().boss_map_type
+                    && a[0] as usize == self.gate_boss().fight_eid;
+                self.start_battle(Some(a[0] as usize), boss);
+                self.story.services = true;
+            }
+            6 | 7 | 8 | 0x16 | 0x25 => {}
+            0x24 => {
+                let bytes = ROM_SCRIPT_BANKS[self.story.bank - 12];
+                let mut p = usize::from(a[0].checked_sub(0x4000).ok_or("Invalid tile patch")?);
+                let pair = bytes.get(p..p + 2).ok_or("Invalid tile patch")?;
+                let start = usize::from(u16::from_le_bytes([pair[0], pair[1]]));
+                let mut index = start;
+                p += 2;
+                for _ in 0..512 {
+                    let value = *bytes.get(p).ok_or("Unterminated tile patch")?;
+                    p += 1;
+                    match value {
+                        0xd9 => break,
+                        0xd8 => index = (index / 32 + 1) * 32 + start % 32,
+                        _ => {
+                            if index >= 512 {
+                                return Err("Tile patch outside screen".into());
+                            }
+                            self.story.set(0xe000 + index as u16, value);
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            0x17 => self.story.set(0xfff0, self.story.get(0xfff0) ^ 1),
+            9 => {
+                self.story.wait = u32::from(a[0] & 255);
+                self.story.set(0xfff2, 0);
+            }
+            0x0a | 0x0b | 0x1a | 0x1b => {
+                if let Some(n) = self.story.actor(actor) {
+                    // The bedroom script crosses the mattress at the cartridge's
+                    // spawn point. Bring Terry to the bedside from the aisle.
+                    let (horizontal, delta) = match (self.story.map, self.story.bank, address) {
+                        (47, 0x0e, 0x4514) => (true, 64 - n.x),
+                        (47, 0x0e, 0x451a) => (false, 208 - n.y),
+                        (47, 0x0e, 0x4550) => (true, 64 - n.x),
+                        _ => (matches!(op, 0x0a | 0x1a), a[1] as i16 as i32),
+                    };
+                    let (mut x, mut y) = (n.x, n.y);
+                    if horizontal {
+                        x += delta;
+                    } else {
+                        y += delta;
+                    }
+                    {
+                        if let Some(m) = self.story.moves.iter_mut().find(|m| m.0 == actor) {
+                            if horizontal {
+                                m.1 += delta;
+                            } else {
+                                m.2 += delta;
+                            }
+                        } else {
+                            self.story.moves.push((actor, x, y));
+                        }
+                    }
+                    if matches!(op, 0x0a | 0x0b) {
+                        self.story.moving = true;
+                        self.story.set(0xf500, actor as u8 + 1);
+                    }
+                }
+                self.player_x = self.story.hero.x.div_euclid(16);
+                self.player_y = self.story.hero.y.div_euclid(16);
+            }
+            0x0c => {
+                if let Some(n) = self.story.actor_mut(actor) {
+                    n.facing = (a[1] & 3) as usize;
+                }
+            }
+            0x0d => {
+                if (self.story.map, self.story.bank, address) == (47, 0x0e, 0x4540) {
+                    // Start the exit at the pillow, including after loading
+                    // a save from the older bedroom choreography.
+                    self.story.hero.x = 48;
+                    self.story.hero.y = 192;
+                    self.story.hero.facing = 1;
+                    self.player_x = 3;
+                    self.player_y = 12;
+                }
+                self.script_write(actor, a[1], a[2]);
+            }
+            0x0e => {
+                if self.story.screen == actor {
+                    self.story.pc = a[1];
+                }
+            }
+            0x0f | 0x3b => {
+                let map = (a[0] & 255) as usize;
+                let gate = a[0] >> 8;
+                let (x, y) = (i32::from(a[1] / 16), i32::from(a[2] / 16));
+                if op == 0x3b && self.story.map == 47 && map == 8 {
+                    self.queue_greattree_arrival(map, x, y);
+                } else {
+                    self.queue_rom_warp(map, x, y, gate as u8);
+                }
+            }
+            0x10 | 0x11 => {
+                if let Some(n) = self.story.actor(actor) {
+                    let (x, y) = if op == 0x10 {
+                        (a[1] as i32 - 8, n.y)
+                    } else {
+                        (n.x, a[1] as i32 - 8)
+                    };
+                    if let Some(m) = self.story.moves.iter_mut().find(|m| m.0 == actor) {
+                        if op == 0x10 {
+                            m.1 = x;
+                        } else {
+                            m.2 = y;
+                        }
+                    } else {
+                        self.story.moves.push((actor, x, y));
+                    }
+                    self.story.moving = true;
+                    self.story.set(0xf500, actor as u8 + 1);
+                }
+            }
+            0x12 => {
+                self.story.set(a[0], a[1] as u8);
+            }
+            0x13 => {
+                self.story.set(a[0], a[1] as u8);
+                self.story.set(a[0].wrapping_add(1), (a[1] >> 8) as u8);
+            }
+            0x14 => self.story.pc = a[0],
+            0x15 => {
+                if self.story.get(a[0]) == a[1] as u8 {
+                    self.story.pc = a[2];
+                }
+            }
+            0x18 => {}
+            0x19 => {
+                self.story.set(0xf500, 0);
+                self.story.moving = !self.story.moves.is_empty()
+                    || (0..=self.story.actors.len())
+                        .any(|id| self.story.get(0xf000 + id as u16) != 0);
+            }
+            0x1c => {
+                let id = usize::from(a[0] & 255);
+                let code = (a[0] >> 8) as u8;
+                if ROM_STORY_ANIMATIONS.iter().any(|(c, _)| *c == code) {
+                    self.story.set(0xf000 + id as u16, code);
+                    self.story.set(0xf020 + id as u16, 0);
+                } else if matches!(code, 0x14..=0x16) {
+                    self.story.set(0xf000 + id as u16, code);
+                    let tick = if code != 0x14 {
+                        10u8.wrapping_sub(self.story.get(0xd8e3))
+                            .wrapping_mul(8)
+                            .wrapping_add(1)
+                    } else {
+                        0
+                    };
+                    self.story.set(0xf020 + id as u16, tick);
+                    let height = self.story.get(0xd8e4);
+                    self.story.set(
+                        0xf040 + id as u16,
+                        if (1..=3).contains(&height) {
+                            height - 1
+                        } else {
+                            3
+                        },
+                    );
+                } else {
+                    self.story.wait = 32;
+                    self.story.set(0xfff2, 1);
+                }
+            }
+            // $04:$5D4B/$5D53 toggle automatic facing during script moves.
+            0x1d => self.story.set(0xd8d7, self.story.get(0xd8d7) | 0x20),
+            0x1e => self.story.set(0xd8d7, self.story.get(0xd8d7) & !0x20),
+            0x1f => self.setup_arena_actors(),
+            0x20 => {
+                if self.rom_room == Some(93) {
+                    self.start_arena_match();
+                } else {
+                    let count = usize::from(self.story.get(0xda02)).min(2) + 1;
+                    let team: Vec<_> = (0..count)
+                        .map(|i| {
+                            let at = 0xda03 + i as u16 * 2;
+                            usize::from(u16::from_le_bytes([
+                                self.story.get(at),
+                                self.story.get(at + 1),
+                            ]))
+                        })
+                        .collect();
+                    self.start_formation(&team);
+                    self.story.services = true;
+                }
+            }
+            0x5b => {}
+            0x21 => self.play_sound(a[0] as u8),
+            0x22 => self.story.set(0xd8d7, self.story.get(0xd8d7) | 0x40),
+            0x23 => {}
+            0x26 => {
+                // $04:$5F52: fade out and reinitialize the current field.
+                self.story.set(0xf310, 2);
+                self.start_rom_fade(3);
+            }
+            0x27 | 0x35 => {
+                // $04:$5F5C/$63BB -> $01:$4BC1 restores all 20 roster
+                // slots, including monsters currently at the farm.
+                for m in self.party.iter_mut().chain(self.reserve.iter_mut()) {
+                    m.hp = m.stats.hp;
+                    m.mp = m.stats.mp;
+                    m.battle_status = 0;
+                    m.reset_battle();
+                }
+            }
+            0x28 => {
+                if self.party.len() + self.reserve.len() >= 20 {
+                    self.story.pc = a[0];
+                }
+            }
+            0x29 => {
+                self.give_story_monster(actor);
+            }
+            0x2a => {
+                if self.bag.len() < 20 && (1..ITEMS.len()).contains(&actor) {
+                    self.bag.push(actor);
+                }
+            }
+            0x2b => {}
+            0x2c => {
+                if self.bag.len() >= 20 {
+                    self.story.pc = a[0];
+                }
+            }
+            0x2f => self.story.set(a[0], self.story.get(a[0]).wrapping_add(1)),
+            0x33 => self.set_gold(self.gold().saturating_add(u32::from(a[0]))),
+            0x2d | 0x2e | 0x30 | 0x31 | 0x32 | 0x34 => {}
+            0x36 | 0x37 | 0x38 | 0x39 | 0x3a | 0x3c | 0x3d => {}
+            0x3e => {
+                self.story.set(
+                    0xf310,
+                    if self.story.get(0xc88a) == 3 && self.story.get(0xc88b) < 2
+                        || self.story.get(0xc88a) == 4 && self.story.get(0xc88b) == 0
+                    {
+                        3
+                    } else {
+                        2
+                    },
+                );
+                self.start_rom_fade(4);
+            }
+            0x3f => {}
+            0x41 => {
+                self.story.set(0xc8b6, self.story.get(0xc8b5));
+                self.play_music(a[0] as u8);
+            }
+            0x4e => {
+                let map = self.rom_room.unwrap_or(self.story.map);
+                self.story.set(0xc8fb, map as u8);
+                self.story.set(0xc8fc, 0);
+                for (at, value) in [
+                    (0xc8fd, self.story.hero.x + 8),
+                    (0xc8ff, self.story.hero.y + 8),
+                ] {
+                    let bytes = (value as u16).to_le_bytes();
+                    self.story.set(at, bytes[0]);
+                    self.story.set(at + 1, bytes[1]);
+                }
+                self.story.set(0xc901, self.story.hero.facing as u8);
+            }
+            0x4f | 0x43 => {
+                let x = u16::from_le_bytes([self.story.get(0xc8fd), self.story.get(0xc8fe)]);
+                let y = u16::from_le_bytes([self.story.get(0xc8ff), self.story.get(0xc900)]);
+                self.queue_rom_warp(
+                    usize::from(self.story.get(0xc8fb)),
+                    i32::from(x / 16),
+                    i32::from(y / 16),
+                    self.story.get(0xc8fc),
+                );
+            }
+            0x5e => self.story.set(0xd951, 7),
+            0x40 | 0x42 | 0x44..=0x46 => {}
+            0x47..=0x4a => {
+                if let Some(n) = self.story.actor_mut(actor) {
+                    n.facing = match op {
+                        0x47 => 2,
+                        0x48 => 0,
+                        0x49 => 1,
+                        _ => 3,
+                    };
+                }
+            }
+            0x4b => self.play_music(self.story.get(0xc8b6)),
+            0x4c => {
+                // $04:$68A1 keeps the script on this word until a direction is pressed.
+                if self.story.get(0xf501) == 2 {
+                    self.story.set(0xf501, 0);
+                } else {
+                    self.story.set(0xf501, 1);
+                    self.story.pc = address;
+                }
+            }
+            0x4d => {
+                self.story.wait = u32::from(a[0] & 255);
+                self.story.set(0xfff2, 1);
+            }
+            0x50 | 0x51 | 0x52 | 0x53 | 0x54 | 0x55 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5c | 0x5d
+            | 0x5f | 0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 => {}
+            _ => {
+                return Err(format!(
+                    "Untranslated event {:02X}:{address:04X} command {op:02X}",
+                    self.story.bank
+                ));
+            }
+        }
+        self.player_facing = match self.story.hero.facing {
+            1 => (-1, 0),
+            2 => (0, -1),
+            3 => (1, 0),
+            _ => (0, 1),
+        };
+        Ok(())
+    }
+    fn give_story_starter(&mut self) {
+        self.give_story_monster(1);
+    }
+    /// $04:$5F9A gives an enemy-table monster to the first free farm slot.
+    /// It does not put the gift into the active travelling party.
+    pub fn give_story_monster(&mut self, eid: usize) -> bool {
+        if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
+            return false;
+        }
+        let mut m = PartyMonster::from_enemy(eid);
+        m.learn_eligible_skills();
+        m.female = false;
+        if eid == 1 {
+            m.nickname = "Slib".into();
+        }
+        self.caught_species[m.species] = true;
+        self.reserve.push(m);
+        true
+    }
+}
+
+impl Story {
+    /// Compact, bounded snapshot of native event state, stored as hex in save 14.
+    pub fn encode(&self) -> String {
+        let mut data = Vec::new();
+        fn number(data: &mut Vec<u8>, v: u64) {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        fn string(data: &mut Vec<u8>, s: &str) {
+            number(data, s.len() as u64);
+            data.extend_from_slice(s.as_bytes());
+        }
+        fn actor(data: &mut Vec<u8>, a: &Actor) {
+            for n in [
+                a.x as i64 as u64,
+                a.y as i64 as u64,
+                a.sprite as u64,
+                a.facing as u64,
+                a.hidden as u64,
+                a.script as u64,
+                a.typ as u64,
+            ] {
+                number(data, n);
+            }
+        }
+        for n in [
+            self.active as u64,
+            self.bank as u64,
+            self.pc as u64,
+            self.map as u64,
+            self.script as u64,
+            self.screen as u64,
+            self.wait as u64,
+            self.frame,
+            self.page as u64,
+            self.choice as u64,
+            self.answer as u64,
+            self.naming as u64,
+            self.last_text as u64,
+            self.services as u64,
+            self.moving as u64,
+        ] {
+            number(&mut data, n);
+        }
+        string(&mut data, &self.name);
+        string(&mut data, &self.name_edit);
+        string(&mut data, self.error.as_deref().unwrap_or(""));
+        number(&mut data, self.memory.len() as u64);
+        for (&a, &v) in &self.memory {
+            number(&mut data, a as u64);
+            number(&mut data, v as u64);
+        }
+        actor(&mut data, &self.hero);
+        number(&mut data, self.actors.len() as u64);
+        for a in &self.actors {
+            actor(&mut data, a);
+        }
+        number(&mut data, self.moves.len() as u64);
+        for &(id, x, y) in &self.moves {
+            for n in [id as u64, x as i64 as u64, y as i64 as u64] {
+                number(&mut data, n);
+            }
+        }
+        number(&mut data, self.pages.len() as u64);
+        for p in &self.pages {
+            string(&mut data, p);
+        }
+        data.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    pub fn decode(text: &str) -> Result<Self, String> {
+        if text.len() > 1_000_000 || !text.len().is_multiple_of(2) {
+            return Err("Invalid story snapshot".into());
+        }
+        let data: Vec<u8> = text
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| {
+                std::str::from_utf8(p)
+                    .ok()
+                    .and_then(|s| u8::from_str_radix(s, 16).ok())
+                    .ok_or("Invalid story hex")
+            })
+            .collect::<Result<_, _>>()?;
+        struct Read<'a>(&'a [u8], usize);
+        impl Read<'_> {
+            fn number(&mut self, max: u64) -> Result<u64, String> {
+                let b = self.0.get(self.1..self.1 + 8).ok_or("Truncated story")?;
+                self.1 += 8;
+                let n = u64::from_le_bytes(b.try_into().unwrap());
+                if n > max {
+                    Err("Invalid story value".into())
+                } else {
+                    Ok(n)
+                }
+            }
+            fn string(&mut self, max: u64) -> Result<String, String> {
+                let n = self.number(max)? as usize;
+                let b = self
+                    .0
+                    .get(self.1..self.1 + n)
+                    .ok_or("Truncated story string")?;
+                self.1 += n;
+                String::from_utf8(b.to_vec()).map_err(|_| "Invalid story text".into())
+            }
+            fn actor(&mut self) -> Result<Actor, String> {
+                let x = self.number(u64::MAX)? as i64;
+                let y = self.number(u64::MAX)? as i64;
+                if !(-1024..=2048).contains(&x) || !(-1024..=2048).contains(&y) {
+                    return Err("Invalid actor position".into());
+                }
+                Ok(Actor {
+                    x: x as i32,
+                    y: y as i32,
+                    sprite: self.number(255)? as usize,
+                    facing: self.number(3)? as usize,
+                    hidden: self.number(1)? != 0,
+                    script: self.number(255)? as u8,
+                    typ: self.number(255)? as u8,
+                })
+            }
+        }
+        let mut r = Read(&data, 0);
+        let mut s = Story {
+            enabled: true,
+            ..Story::default()
+        };
+        s.active = r.number(1)? != 0;
+        s.bank = r.number(15)? as usize;
+        s.pc = r.number(65535)? as u16;
+        s.map = r.number(106)? as usize;
+        s.script = r.number(255)? as usize;
+        s.screen = r.number(15)? as usize;
+        s.wait = r.number(65535)? as u32;
+        s.frame = r.number(u64::MAX)?;
+        s.page = r.number(2048)? as usize;
+        s.choice = r.number(1)? != 0;
+        s.answer = r.number(1)? as usize;
+        s.naming = r.number(1)? != 0;
+        s.last_text = r.number(2559)? as usize;
+        s.services = r.number(1)? != 0;
+        s.moving = r.number(1)? != 0;
+        s.name = r.string(32)?;
+        s.name_edit = r.string(32)?;
+        let error = r.string(1024)?;
+        s.error = if error.is_empty() { None } else { Some(error) };
+        for _ in 0..r.number(4096)? {
+            let a = r.number(65535)? as u16;
+            let v = r.number(255)? as u8;
+            s.memory.insert(a, v);
+        }
+        s.hero = r.actor()?;
+        for _ in 0..r.number(8)? {
+            s.actors.push(r.actor()?);
+        }
+        for _ in 0..r.number(9)? {
+            let id = r.number(8)? as usize;
+            let x = r.number(u64::MAX)? as i64;
+            let y = r.number(u64::MAX)? as i64;
+            if !(-1024..=2048).contains(&x) || !(-1024..=2048).contains(&y) {
+                return Err("Invalid movement".into());
+            }
+            s.moves.push((id, x as i32, y as i32));
+        }
+        for _ in 0..r.number(2048)? {
+            s.pages.push(r.string(16384)?);
+        }
+        if r.1 != data.len()
+            || (!s.pages.is_empty() && s.page >= s.pages.len())
+            || (s.active && (!(12..16).contains(&s.bank) || s.pc < 0x4000))
+        {
+            return Err("Invalid story continuation".into());
+        }
+        Ok(s)
+    }
+}
+
+/// Original text uses two 18-character lines per page. Long name substitutions
+/// can exceed that width; wrap them without dropping any dialogue.
+pub fn dialogue_pages(text: &str) -> Vec<String> {
+    let mut pages = Vec::new();
+    for page in text.split('\u{c}') {
+        let mut lines = Vec::new();
+        for line in page.trim().lines() {
+            let mut rest = line.trim().to_string();
+            while rest.chars().count() > 18 {
+                let end = rest.char_indices().nth(18).map(|(i, _)| i).unwrap();
+                let split = rest[..end].rfind(' ').filter(|&i| i > 0).unwrap_or(end);
+                lines.push(rest[..split].to_string());
+                rest = rest[split..].trim_start().to_string();
+            }
+            lines.push(rest);
+        }
+        for pair in lines.chunks(2) {
+            if pair.iter().any(|l| !l.is_empty()) {
+                pages.push(pair.join("\n"));
+            }
+        }
+    }
+    pages
+}

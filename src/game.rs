@@ -1,0 +1,747 @@
+//! Owned game state. No SDL handles or unsafe code enter the gameplay modules.
+#![forbid(unsafe_code)]
+use crate::{data::*, rng::Rng};
+use std::path::PathBuf;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scene {
+    #[default]
+    Title,
+    Farm,
+    Dungeon,
+    Battle,
+    Party,
+    Breeding,
+    FieldSkills,
+    FieldMenu,
+    Inventory,
+    Storage,
+    Shop,
+    Arena,
+    StoryCinema,
+    MapOverview,
+    Message,
+    GameOver,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ActionKind {
+    Fight = 0,
+    Skill = 1,
+    Item = 2,
+    Run = 3,
+    #[default]
+    None = 255,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlannedAction {
+    pub kind: ActionKind,
+    pub id: usize,
+    pub target: usize,
+}
+impl Default for PlannedAction {
+    fn default() -> Self {
+        Self {
+            kind: ActionKind::None,
+            id: 255,
+            target: 0,
+        }
+    }
+}
+/// Battle-long protective states held in each slot's `$DB02` block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wards {
+    /// `$DB09` bits 0-2: Defence 1, StrongD 2, BladeD 4.
+    pub guard: u8,
+    /// `$DB04` bit 2 (Barrier): halves fire and ice breaths.
+    pub barrier: bool,
+    /// `$DB05` bit 6 (MagicWall): selects the resistant status ladder.
+    pub magic_wall: bool,
+    /// `$DB03` bit 2 (TwinHits): doubles eligible physical damage.
+    pub twin: bool,
+    /// `$DB07` bits 6-7 (Ironize): remaining own turns as an iron lump.
+    pub iron: u8,
+}
+impl Wards {
+    pub fn values(self) -> [u8; 5] {
+        [
+            self.guard,
+            u8::from(self.barrier),
+            u8::from(self.magic_wall),
+            u8::from(self.twin),
+            self.iron,
+        ]
+    }
+    pub fn from_values(v: [u8; 5]) -> Self {
+        Self {
+            guard: v[0] & 7,
+            barrier: v[1] != 0,
+            magic_wall: v[2] != 0,
+            twin: v[3] != 0,
+            iron: v[4].min(3),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PhysicalHit {
+    pub damage: i32,
+    pub critical: bool,
+    /// BladeD counter attempt: `Some(0)` failed, `Some(n)` dealt `n` back.
+    pub counter: Option<i32>,
+    /// The target was an iron lump (`$53:$56E8`).
+    pub iron: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroundItem {
+    pub x: i32,
+    pub y: i32,
+    pub item: usize,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartyMonster {
+    pub species: usize,
+    pub nickname: String,
+    pub level: i32,
+    pub experience: i64,
+    pub stats: Stats,
+    pub hp: i32,
+    pub mp: i32,
+    pub learned_skills: [usize; 8],
+    pub battle_status: u8,
+    pub status_turns: u8,
+    pub attack_stage: i32,
+    pub defense_stage: i32,
+    pub agility_stage: i32,
+    pub battle_defense: i32,
+    pub battle_agility: i32,
+    pub accuracy_marks: u8,
+    pub plus: i32,
+    pub max_level: i32,
+    pub female: bool,
+    /// Record `+$25..+$28` tendencies in battle-array order: physical, status,
+    /// support and evasion (`$DC44/$DC4C/$DC54/$DC5C`). `$80` is neutral.
+    pub tendencies: [u8; 4],
+    /// Battle-long protective states.
+    pub wards: Wards,
+}
+impl Default for PartyMonster {
+    fn default() -> Self {
+        Self {
+            species: 8,
+            nickname: String::new(),
+            level: 1,
+            experience: 0,
+            stats: Stats {
+                hp: 30,
+                mp: 0,
+                attack: 10,
+                defense: 6,
+                agility: 5,
+                intelligence: 1,
+            },
+            hp: 30,
+            mp: 0,
+            learned_skills: [255; 8],
+            battle_status: 0,
+            status_turns: 0,
+            attack_stage: 0,
+            defense_stage: 0,
+            agility_stage: 0,
+            battle_defense: -1,
+            battle_agility: -1,
+            accuracy_marks: 0,
+            plus: 0,
+            max_level: 0,
+            female: false,
+            tendencies: [0x80; 4],
+            wards: Wards::default(),
+        }
+    }
+}
+/// Enemy row bytes 17..20 load to `$DA29..$DA2C`; `$51:$48EF` places them in
+/// `$DC44`, `$DC54`, `$DC4C` and `$DC5C`.
+pub fn enemy_tendencies(eid: usize) -> [u8; 4] {
+    let ai = ENEMIES[eid].ai;
+    [ai[0], ai[2], ai[1], ai[3]]
+}
+impl PartyMonster {
+    pub fn display_name(&self) -> &str {
+        if self.nickname.is_empty() {
+            species(self.species).name
+        } else {
+            &self.nickname
+        }
+    }
+    pub fn from_enemy(eid: usize) -> Self {
+        let row = ENEMIES[eid];
+        let mut skills = [255; 8];
+        skills[..4].copy_from_slice(&row.skills);
+        Self {
+            species: row.species_id,
+            level: row.level,
+            experience: EXPERIENCE[SPECIES[row.species_id].exp_curve]
+                [(row.level.max(1) - 1) as usize],
+            stats: row.stats,
+            hp: row.stats.hp,
+            mp: row.stats.mp,
+            learned_skills: skills,
+            max_level: SPECIES[row.species_id].level_cap,
+            tendencies: enemy_tendencies(eid),
+            ..Self::default()
+        }
+    }
+    pub fn defense(&self) -> i32 {
+        if self.battle_defense < 0 {
+            self.stats.defense
+        } else {
+            self.battle_defense
+        }
+    }
+    pub fn agility(&self) -> i32 {
+        if self.battle_agility < 0 {
+            self.stats.agility
+        } else {
+            self.battle_agility
+        }
+    }
+    pub fn reset_battle(&mut self) {
+        if self.battle_status != 3 {
+            self.battle_status = 0;
+        }
+        self.status_turns = 0;
+        self.accuracy_marks = 0;
+        self.attack_stage = 0;
+        self.defense_stage = 0;
+        self.agility_stage = 0;
+        self.battle_defense = self.stats.defense;
+        self.battle_agility = self.stats.agility;
+        self.wards = Wards::default();
+    }
+    pub fn learn_eligible_skills(&mut self) {
+        loop {
+            let mut learned = false;
+            for id in species(self.species).skills {
+                if id >= 218 || self.learned_skills.contains(&id) {
+                    continue;
+                }
+                let skill = SKILLS[id];
+                if skill.learn_level == 255 || self.level < skill.learn_level {
+                    continue;
+                }
+                if !self
+                    .stats
+                    .values()
+                    .iter()
+                    .zip(skill.minimum_stats)
+                    .all(|(&a, b)| a >= b)
+                {
+                    continue;
+                }
+                if !skill
+                    .prerequisites
+                    .iter()
+                    .take_while(|&&p| p != 255)
+                    .all(|p| self.learned_skills.contains(p))
+                {
+                    continue;
+                }
+                if let Some(slot) = self.learned_skills.iter_mut().find(|s| **s == 255) {
+                    *slot = id;
+                    learned = true;
+                }
+            }
+            if !learned {
+                break;
+            }
+        }
+    }
+    pub fn grant_experience(&mut self, amount: i32) -> String {
+        self.experience = (self.experience + i64::from(amount.max(0))).min(0xffffff);
+        let info = species(self.species);
+        let cap = if self.max_level > 0 {
+            self.max_level
+        } else {
+            info.level_cap.max(1)
+        };
+        let mut message = String::new();
+        while self.level < cap
+            && self.level < 99
+            && self.experience >= EXPERIENCE[info.exp_curve][self.level as usize]
+        {
+            let mut values = self.stats.values();
+            for (i, value) in values.iter_mut().enumerate() {
+                *value =
+                    (*value + GROWTH[info.growth[i]][(self.level - 1) as usize]).min(STAT_CAPS[i]);
+            }
+            self.stats = Stats::from_values(values);
+            self.level += 1;
+            message = format!("{} REACHED LEVEL {}!", upper(info.name), self.level);
+            self.learn_eligible_skills();
+        }
+        message
+    }
+}
+pub const STAT_CAPS: [i32; 6] = [999, 999, 999, 999, 511, 255];
+pub const FARM_MAP: [&[u8]; 8] = [
+    b"##########",
+    b"#....h...#",
+    b"#..K.h...#",
+    b"#....h...#",
+    b"#........#",
+    b"#........#",
+    b"#......G.#",
+    b"##########",
+];
+pub fn species(id: usize) -> &'static Species {
+    &SPECIES[id.min(SPECIES.len() - 1)]
+}
+pub fn upper(text: &str) -> String {
+    text.to_ascii_uppercase()
+}
+#[derive(Clone, Debug)]
+pub struct Game {
+    pub audio_events: Vec<crate::audio::AudioEvent>,
+    pub scene: Scene,
+    pub return_scene: Scene,
+    pub rng: Rng,
+    pub save_path: PathBuf,
+    pub party: Vec<PartyMonster>,
+    pub reserve: Vec<PartyMonster>,
+    pub storage_choice: usize,
+    pub bag: Vec<usize>,
+    pub floor_items: Vec<GroundItem>,
+    pub item_choice: usize,
+    pub active_index: usize,
+    pub party_choice: usize,
+    pub player_x: i32,
+    pub player_y: i32,
+    /// None preserves compact legacy farm saves; new journeys use ROM rooms.
+    pub rom_room: Option<usize>,
+    pub story: crate::story::Story,
+    pub rom_maze_cells: Option<[u8; 16]>,
+    pub rom_maze_pattern: bool,
+    pub follower_path: Vec<(i32, i32)>,
+    /// Last attempted walking direction, used only by the field renderer.
+    pub player_facing: (i32, i32),
+    pub walk_frame: bool,
+    pub walking: Option<crate::walking::Walking>,
+    pub steps_since_fight: i32,
+    pub encounter_counter: i32,
+    pub menu_choice: usize,
+    pub field_menu_choice: usize,
+    pub field_options: bool,
+    pub skill_choice: usize,
+    pub target_choice: usize,
+    pub breed_phase: usize,
+    pub breed_cursor: usize,
+    pub breed_parent_a: Option<usize>,
+    pub breed_parent_b: Option<usize>,
+    pub breed_result: Option<usize>,
+    pub breed_plus: i32,
+    pub in_skill_menu: bool,
+    pub in_target_menu: bool,
+    pub dungeon_depth: i32,
+    pub enemy_id: usize,
+    pub boss_encounter: bool,
+    pub round_acted: u8,
+    pub planned_actions: [PlannedAction; 3],
+    /// `$DB42` tendency flags of the party monster whose action is executing.
+    pub acting_flags: u8,
+    /// `$DB42` flags of every party slot during round resolution.
+    pub party_round_flags: [u8; 3],
+    /// Current opponent's battle-long protective states.
+    pub enemy_wards: Wards,
+    /// Multi-hit pass index (`$DD6E`); only pass 0 can be countered.
+    pub strike_pass: usize,
+    pub resolving_round: bool,
+    pub last_round_order: Vec<usize>,
+    pub recruitment_score: u16,
+    pub caught_species: [bool; 221],
+    pub enemy_hp: i32,
+    pub enemy_mp: i32,
+    pub enemy_status: u8,
+    pub enemy_status_turns: u8,
+    pub enemy_attack_stage: i32,
+    pub enemy_defense_stage: i32,
+    pub enemy_agility_stage: i32,
+    pub enemy_battle_defense: i32,
+    pub enemy_battle_agility: i32,
+    pub enemy_accuracy_marks: u8,
+    pub status: String,
+    pub battle_message: String,
+    pub message_page: usize,
+    pub displayed_message: String,
+    pub battle_anim: crate::battle_anim::BattleAnimation,
+    pub dungeon_map: Vec<Vec<u8>>,
+    pub stairs_x: i32,
+    pub stairs_y: i32,
+}
+impl Default for Game {
+    fn default() -> Self {
+        Self {
+            audio_events: vec![],
+            scene: Scene::Title,
+            return_scene: Scene::Farm,
+            rng: Rng::default(),
+            save_path: "dwm-save.dat".into(),
+            party: vec![],
+            reserve: vec![],
+            storage_choice: 0,
+            bag: vec![],
+            floor_items: vec![],
+            item_choice: 0,
+            active_index: 0,
+            party_choice: 0,
+            player_x: 1,
+            player_y: 5,
+            rom_room: None,
+            story: crate::story::Story::default(),
+            rom_maze_cells: None,
+            rom_maze_pattern: false,
+            follower_path: vec![],
+            player_facing: (0, 1),
+            walk_frame: false,
+            walking: None,
+            steps_since_fight: 0,
+            encounter_counter: 0,
+            menu_choice: 0,
+            field_menu_choice: 0,
+            field_options: false,
+            skill_choice: 0,
+            target_choice: 0,
+            breed_phase: 0,
+            breed_cursor: 0,
+            breed_parent_a: None,
+            breed_parent_b: None,
+            breed_result: None,
+            breed_plus: 0,
+            in_skill_menu: false,
+            in_target_menu: false,
+            dungeon_depth: 1,
+            enemy_id: 2,
+            boss_encounter: false,
+            round_acted: 0,
+            planned_actions: [PlannedAction::default(); 3],
+            acting_flags: 0,
+            party_round_flags: [0; 3],
+            enemy_wards: Wards::default(),
+            strike_pass: 0,
+            resolving_round: false,
+            last_round_order: vec![],
+            recruitment_score: 10,
+            caught_species: [false; 221],
+            enemy_hp: 8,
+            enemy_mp: 0,
+            enemy_status: 0,
+            enemy_status_turns: 0,
+            enemy_attack_stage: 0,
+            enemy_defense_stage: 0,
+            enemy_agility_stage: 0,
+            enemy_battle_defense: -1,
+            enemy_battle_agility: -1,
+            enemy_accuracy_marks: 0,
+            status: String::new(),
+            battle_message: String::new(),
+            message_page: 0,
+            displayed_message: String::new(),
+            battle_anim: Default::default(),
+            dungeon_map: vec![vec![b'#'; 10]; 8],
+            stairs_x: 8,
+            stairs_y: 1,
+        }
+    }
+}
+impl Game {
+    pub fn enemy(&self) -> &'static EnemyRow {
+        &ENEMIES[self.enemy_id]
+    }
+    pub fn enemy_defense(&self) -> i32 {
+        if self.enemy_battle_defense < 0 {
+            self.enemy().stats.defense
+        } else {
+            self.enemy_battle_defense
+        }
+    }
+    pub fn enemy_agility(&self) -> i32 {
+        if self.enemy_battle_agility < 0 {
+            self.enemy().stats.agility
+        } else {
+            self.enemy_battle_agility
+        }
+    }
+    pub fn roll_female(&mut self, id: usize) -> bool {
+        self.rng.range(0, 255) < [0, 26, 128, 214][species(id).female_ratio.min(3)]
+    }
+    pub fn start_new_game(&mut self) {
+        self.start_opening();
+    }
+    pub fn start_sandbox_game(&mut self) {
+        self.reset_walking();
+        let path = self.save_path.clone();
+        let rng = self.rng.clone();
+        *self = Self {
+            save_path: path,
+            rng,
+            ..Self::default()
+        };
+        let mut starter = PartyMonster::from_enemy(1);
+        starter.female = self.roll_female(starter.species);
+        starter.learn_eligible_skills();
+        self.caught_species[starter.species] = true;
+        self.party.push(starter);
+        self.scene = Scene::Farm;
+        self.rom_room = Some(4);
+        self.player_x = 17;
+        self.player_y = 13;
+        self.status = "R FARM  B BREED  ENTER TALK".into();
+        self.save_game();
+    }
+    pub fn recruit_monster(&mut self, eid: usize, result: &mut String) -> bool {
+        if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
+            result.push_str(" YOUR MONSTER ROSTER IS FULL.");
+            return false;
+        }
+        let row = ENEMIES[eid];
+        if !(1..=99).contains(&row.level) || row.stats.hp == 0 || row.species_id >= SPECIES.len() {
+            return false;
+        }
+        let mut monster = PartyMonster::from_enemy(eid);
+        let mut stats = row.stats.values();
+        for i in [0, 1, 2, 3, 5] {
+            stats[i] = i32::from(crate::combat_rules::created_stat(
+                stats[i] as u16,
+                self.rng.byte(),
+            ));
+        }
+        stats[0] = stats[0].max(1);
+        monster.stats = Stats::from_values(stats);
+        // `$14:$41FB–$4234` scales each tendency with the same 205..256 roll.
+        for value in &mut monster.tendencies {
+            *value = crate::combat_rules::created_stat(u16::from(*value), self.rng.byte()) as u8;
+        }
+        monster.hp = stats[0];
+        monster.mp = stats[1];
+        monster.max_level =
+            (species(monster.species).level_cap + self.rng.range(0, 255) % 5 - 2).clamp(2, 99);
+        monster.female = self.roll_female(monster.species);
+        monster.learn_eligible_skills();
+        self.caught_species[monster.species] = true;
+        let name = upper(species(monster.species).name);
+        if self.party.len() < 3 {
+            self.party.push(monster);
+            result.push_str(&format!(" {name} JOINS YOUR PARTY!"));
+        } else {
+            self.reserve.push(monster);
+            result.push_str(&format!(" {name} JOINS YOUR FARM!"));
+        }
+        true
+    }
+    pub fn try_post_battle_join(&mut self, eid: usize, result: &mut String) {
+        if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
+            return;
+        }
+        let row = ENEMIES[eid];
+        let tier = row.joinability as u8;
+        if tier >= 7 || row.species_id >= 221 {
+            return;
+        }
+        if tier == 0 {
+            self.recruit_monster(eid, result);
+            return;
+        }
+        let caught = self.caught_species[row.species_id];
+        let first = self.rng.word();
+        if crate::combat_rules::join_threshold(tier, self.recruitment_score, caught)
+            < first % 91 + 10
+        {
+            return;
+        }
+        let second = self.rng.word();
+        if crate::combat_rules::join_succeeded(tier, self.recruitment_score, caught, first, second)
+        {
+            self.recruit_monster(eid, result);
+        }
+    }
+    pub fn complete_win(&mut self, result: &mut String) {
+        if self.opponent_count() > 1
+            && let Some(next) = self.living_opponents().first().copied()
+        {
+            self.select_opponent(next);
+            self.scene = Scene::Message;
+            self.return_scene = Scene::Battle;
+            return;
+        }
+        if self.arena_battle() {
+            self.finish_arena_match(true, result);
+            return;
+        }
+        let total: i32 = (0..self.opponent_count())
+            .map(|i| ENEMIES[self.opponent(i).id].experience)
+            .sum();
+        let share = total / self.party.len().max(1) as i32;
+        // `$51:$4B1E–$4B2E`: the battle write-back raises each surviving
+        // member's evasion tendency by one, saturating at `$FF`.
+        for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
+            let value = &mut monster.tendencies[crate::combat_rules::TENDENCY_EVASION];
+            *value = value.saturating_add(1);
+        }
+        let mut level_message = String::new();
+        for monster in &mut self.party {
+            let m = monster.grant_experience(share);
+            if !m.is_empty() {
+                level_message = m;
+            }
+        }
+        result.push_str(&format!("  {share} EXP EACH."));
+        if !level_message.is_empty() {
+            result.push_str(&format!("  {level_message}"));
+        }
+        if self.story.enabled && self.story.services {
+            self.story.set(0xc88b, 1);
+            self.story.services = false;
+            if self.boss_encounter {
+                let previous_count = self.party.len() + self.reserve.len();
+                let previous_party_count = self.party.len();
+                self.try_post_battle_join(self.gate_boss().join_eid, result);
+                if self.party.len() + self.reserve.len() > previous_count {
+                    let joined = if self.party.len() > previous_party_count {
+                        self.party.last_mut()
+                    } else {
+                        self.reserve.last_mut()
+                    };
+                    if let Some(monster) = joined.filter(|_| self.story.get(0xc935) == 0) {
+                        monster.nickname = "Hale".into();
+                    }
+                }
+                self.dungeon_depth = 1;
+                self.boss_encounter = false;
+            }
+            self.scene = Scene::Message;
+            self.return_scene = Scene::Farm;
+            self.save_game();
+            return;
+        }
+        self.scene = Scene::Message;
+        if self.boss_encounter {
+            result.push_str("  THE GATE BOSS IS DEFEATED!");
+            self.try_post_battle_join(self.gate_boss().join_eid, result);
+            self.dungeon_depth = 1;
+            self.return_scene = Scene::Farm;
+            self.player_x = 7;
+            self.player_y = 5;
+            if self.rom_room.is_some() {
+                self.visit_rom_room(4, 17, 13);
+                self.scene = Scene::Message;
+            }
+            self.boss_encounter = false;
+        } else {
+            self.try_post_battle_join(self.enemy_id, result);
+            self.return_scene = Scene::Dungeon;
+        }
+        self.save_game();
+    }
+    pub fn resolve_breeding(&self, p1: usize, p2: usize) -> (usize, i32) {
+        let a = &self.party[self.breed_parent_a.unwrap()];
+        let b = &self.party[self.breed_parent_b.unwrap()];
+        let sum = a.level + b.level;
+        let plus = (a.plus.max(b.plus)
+            + 1
+            + if sum >= 100 {
+                4
+            } else if sum >= 76 {
+                3
+            } else if sum >= 60 {
+                2
+            } else if sum >= 40 {
+                1
+            } else {
+                0
+            })
+        .min(99);
+        let families = [
+            "Slime", "Dragon", "Beast", "Flying", "Plant", "Bug", "Devil", "Zombie", "Material",
+            "Boss",
+        ];
+        let family = |id| {
+            0xf0 + families
+                .iter()
+                .position(|f| *f == species(id).family)
+                .unwrap_or(9)
+        };
+        let (f1, f2) = (family(p1), family(p2));
+        for r in SPECIAL_RECIPES {
+            if (r.parent1 == p1 || r.parent1 == f1)
+                && (r.parent2 == p2 || r.parent2 == f2)
+                && r.minimum_plus as i32 <= plus
+            {
+                return (r.result, (plus + r.plus_modifier as i32).min(99));
+            }
+        }
+        for matcher in [p2, f2] {
+            let mut last = None;
+            for (i, r) in FAMILY_RECIPES
+                .iter()
+                .enumerate()
+                .take(FAMILY_RECIPES.len() - 1)
+            {
+                if r.parent1 < 0 || r.parent2 != matcher as i32 {
+                    continue;
+                }
+                if r.parent1 == p1 as i32 {
+                    return (i, plus);
+                }
+                if r.parent1 == f1 as i32 {
+                    last = Some(i);
+                }
+            }
+            if let Some(i) = last {
+                return (i, plus);
+            }
+        }
+        (p1, plus)
+    }
+    pub fn complete_breeding(&mut self) {
+        let (Some(a), Some(b), Some(result)) =
+            (self.breed_parent_a, self.breed_parent_b, self.breed_result)
+        else {
+            return;
+        };
+        let (pa, pb) = (self.party[a].clone(), self.party[b].clone());
+        let mut values = [0; 6];
+        for (i, v) in values.iter_mut().enumerate() {
+            *v = ((pa.stats.values()[i] + pb.stats.values()[i]) >> 2).clamp(1, STAT_CAPS[i]);
+        }
+        let mut child = PartyMonster {
+            species: result,
+            stats: Stats::from_values(values),
+            hp: values[0],
+            mp: values[1],
+            plus: self.breed_plus,
+            max_level: (species(result).level_cap + 2 * self.breed_plus).clamp(2, 99),
+            female: self.roll_female(result),
+            ..PartyMonster::default()
+        };
+        for id in pa.learned_skills.into_iter().chain(pb.learned_skills) {
+            if id == 255 || child.learned_skills.contains(&id) {
+                continue;
+            }
+            if let Some(slot) = child.learned_skills.iter_mut().find(|s| **s == 255) {
+                *slot = id;
+            }
+        }
+        child.learn_eligible_skills();
+        self.caught_species[result] = true;
+        self.party = self
+            .party
+            .drain(..)
+            .enumerate()
+            .filter_map(|(i, p)| if i != a && i != b { Some(p) } else { None })
+            .collect();
+        self.party.push(child);
+        self.active_index = self.party.len() - 1;
+        self.party_choice = self.active_index;
+        self.battle_message = format!("THE EGG HATCHED INTO {}.", upper(species(result).name));
+        self.scene = Scene::Message;
+        self.return_scene = Scene::Farm;
+        self.save_game();
+    }
+}

@@ -1,0 +1,269 @@
+//! Line protocol shared with the original-byte Python regression suite.
+use dwm_port::combat_rules as r;
+use std::io::{self, BufRead};
+fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_default();
+    for line in io::stdin().lock().lines() {
+        let line = line.expect("stdin");
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Vec<i32> = line
+            .split_whitespace()
+            .map(|x| x.parse().expect("integer probe input"))
+            .collect();
+        match mode.as_str() {
+            "--arena-team" => {
+                let mut game = dwm_port::game::Game::default();
+                game.story.set(0xd9ce, v[0] as u8);
+                game.story.set(0xd9cd, v[1] as u8 + 1);
+                game.start_arena_match();
+                println!(
+                    "{} {} {}",
+                    game.opponent(0).id,
+                    game.opponent(1).id,
+                    game.opponent(2).id
+                );
+            }
+            "--ground-gold" => println!(
+                "{}",
+                dwm_port::gates::ground_gold(
+                    v[0] as usize,
+                    v[1] as usize,
+                    v[2] as usize,
+                    v[3] as u8
+                )
+            ),
+            "--gate-pool" => {
+                let mut game = dwm_port::game::Game {
+                    dungeon_depth: v[1],
+                    ..Default::default()
+                };
+                game.story.set(0xc935, v[0] as u8);
+                println!("{}", game.gate_pool_index());
+            }
+            "--gate-terrain" => println!(
+                "{}",
+                dwm_port::gates::cumulative_index(
+                    &dwm_port::data::FLOOR_TYPE_SELECTION1[v[0] as usize],
+                    v[1] as u16
+                )
+            ),
+            "--npc-jump" => {
+                use dwm_port::{
+                    game::{Game, Scene},
+                    story::Actor,
+                };
+                let mut game = Game {
+                    scene: Scene::Farm,
+                    ..Game::default()
+                };
+                game.story.enabled = true;
+                game.story.actors.push(Actor {
+                    x: v[1],
+                    y: v[2],
+                    ..Actor::default()
+                });
+                game.story.set(0xf001, v[0] as u8);
+                if v.len() > 5 {
+                    game.story.set(0xd8e3, v[4] as u8);
+                    game.story.set(0xd8e4, v[5] as u8);
+                    game.story.set(
+                        0xf021,
+                        (10u8.wrapping_sub(v[4] as u8))
+                            .wrapping_mul(8)
+                            .wrapping_add(1),
+                    );
+                    game.story.set(
+                        0xf041,
+                        if (1..=3).contains(&v[5]) {
+                            (v[5] - 1) as u8
+                        } else {
+                            3
+                        },
+                    );
+                }
+                game.story.moving = true;
+                let mut trace = vec![];
+                for _ in 0..v[3] {
+                    game.tick_story();
+                    let a = &game.story.actors[0];
+                    trace.push(format!("{} {}", a.x, a.y));
+                }
+                println!("{}", trace.join(";"));
+            }
+            "--npc-animation" => {
+                use dwm_port::{
+                    game::{Game, Scene},
+                    story::Actor,
+                };
+                let mut game = Game {
+                    scene: Scene::Farm,
+                    ..Game::default()
+                };
+                game.story.enabled = true;
+                let style = v[1] as usize;
+                game.story.actors.push(Actor {
+                    sprite: v[0] as usize,
+                    facing: style % 3,
+                    ..Actor::default()
+                });
+                if style / 3 == 1 {
+                    game.story.moves.push((1, 1000, 1000));
+                }
+                if style / 3 == 2 {
+                    game.story.set(0xf001, 1);
+                }
+                let mut frames = vec![];
+                for _ in 0..v[2] {
+                    game.tick_actor_animations();
+                    frames.push(game.story.get(0xf52c).to_string());
+                }
+                println!("{}", frames.join(" "));
+            }
+            "--walking" => {
+                use dwm_port::game::{Game, Scene};
+                let mut game = Game {
+                    scene: Scene::Dungeon,
+                    return_scene: Scene::Dungeon,
+                    player_x: 4,
+                    player_y: 4,
+                    dungeon_map: vec![vec![b'.'; 40]; 32],
+                    encounter_counter: 1000000,
+                    ..Game::default()
+                };
+                let mut trace = Vec::new();
+                for &code in &v {
+                    let input = match code {
+                        1 => Some((0, 1)),
+                        2 => Some((-1, 0)),
+                        3 => Some((0, -1)),
+                        4 => Some((1, 0)),
+                        _ => None,
+                    };
+                    game.tick_walking(input);
+                    let (x, y) = game.field_position();
+                    trace.push(format!(
+                        "{x} {y} {} {} {} {}",
+                        game.story.get(0xf400),
+                        game.story.get(0xf401),
+                        game.player_x,
+                        game.player_y
+                    ));
+                }
+                println!("{}", trace.join(";"));
+            }
+            "--rider" => println!(
+                "{}",
+                u8::from(r::physical_rider_lands(v[0] as u8, v[1] as u8, v[2] != 0))
+            ),
+            "--evil-slash" => println!("{}", u8::from(r::evil_slash_lands(v[0] != 0, v[1] as u8))),
+            "--physical-skill" => println!(
+                "{} {}",
+                r::physical_skill_attack(v[0], v[2] as usize),
+                r::physical_skill_damage(v[1], v[2] as usize, v[3] as u8, v[4] != 0, v[5] != 0)
+            ),
+            "--critical" => println!(
+                "{} {}",
+                u8::from(r::critical_hit(v[0] as u8, v[1] as u8)),
+                r::critical_damage(v[2], v[3] as u16, v[4] != 0)
+            ),
+            "--accuracy" => println!(
+                "{}",
+                u8::from(r::attack_lands(
+                    v[0] as u8,
+                    v[1] as u8,
+                    v[2] as u8,
+                    v[3],
+                    v[4] != 0,
+                    v[5] != 0,
+                    v[6] != 0,
+                    v[7] as u16
+                ))
+            ),
+            "--order" => println!(
+                "{}",
+                r::turn_order_key(v[0] as u16, v[1] as usize, v[2] as u16)
+            ),
+            "--tendency" => println!(
+                "{}",
+                r::round_tendency_flags(
+                    v[0] as usize,
+                    [v[1] as u8, v[2] as u8, v[3] as u8, v[4] as u8],
+                    v[5] != 0,
+                    v[6] != 0,
+                    v[7] as u8,
+                    v[8] as u8,
+                )
+            ),
+            "--guard" => println!(
+                "{}",
+                r::guarded_damage(v[0], v[1] as u8, v[2] as u8, v[3] != 0)
+            ),
+            "--blade-counter" => println!(
+                "{}",
+                u8::from(r::blade_counter_succeeds(v[0], v[1] as u8, v[2] != 0))
+            ),
+            "--iron" => println!(
+                "{}",
+                u8::from(r::iron_blocks(
+                    v[0] as u8,
+                    v[1] as usize,
+                    v[2] as u8,
+                    v[3] != 0
+                ))
+            ),
+            "--iron-round" => {
+                let (left, worn) = r::iron_round(v[0] as u8);
+                println!("{left} {}", u8::from(worn))
+            }
+            "--ailment" => println!(
+                "{}",
+                u8::from(r::ailment_lands(
+                    v[0] != 0,
+                    v[1] as u8,
+                    v[2] as u8,
+                    v[3] as u8
+                ))
+            ),
+            "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
+            "--twin" => println!(
+                "{}",
+                if r::twin_hits_applies(v[1] != 0, v[2] as u8) {
+                    r::twin_hits_damage(v[0])
+                } else {
+                    v[0]
+                }
+            ),
+            "--battle-cry" => println!("{}", r::battle_cry_damage(v[0])),
+            "--stat-hit" => println!(
+                "{}",
+                u8::from(r::stat_debuff_lands(
+                    v[0] as u8, v[1] as u8, v[2] as u8, false
+                ))
+            ),
+            "--stat" => println!(
+                "{}",
+                match v[0] {
+                    0 => r::defense_down(v[1], v[2]),
+                    1 => r::defense_up(v[1], v[2], v[3] != 0),
+                    2 => r::agility_down(v[1], v[2]),
+                    _ => r::agility_up(v[1], v[2], v[3] != 0),
+                }
+            ),
+            "--create" => println!("{}", r::created_stat(v[0] as u16, v[1] as u8)),
+            "--feed" => println!("{}", r::fed_join_score(v[0] as u16, v[1] as u16, v[2] != 0)),
+            "" => println!("{}", r::physical_damage(v[0], v[1], v[2] as u16, v[3] != 0)),
+            _ => println!(
+                "{}",
+                u8::from(r::join_succeeded(
+                    v[0] as u8,
+                    v[1] as u16,
+                    v[2] != 0,
+                    v[3] as u16,
+                    v[4] as u16
+                ))
+            ),
+        }
+    }
+}

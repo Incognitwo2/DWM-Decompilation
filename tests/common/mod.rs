@@ -1,0 +1,68 @@
+#![allow(dead_code)]
+use dwm_port::{
+    data::SKILLS,
+    game::{Game, Scene},
+    rng::Rng,
+};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+static NEXT: AtomicU64 = AtomicU64::new(0);
+pub struct TestDir(pub PathBuf);
+impl TestDir {
+    pub fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "dwm-rust-{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+pub fn new_game() -> (Game, TestDir) {
+    let dir = TestDir::new();
+    let mut game = Game {
+        save_path: dir.0.join("dwm-save.dat"),
+        rng: Rng::seeded(1),
+        ..Game::default()
+    };
+    game.start_sandbox_game();
+    game.rom_room = None;
+    game.player_x = 1;
+    game.player_y = 5;
+    game.save_game();
+    (game, dir)
+}
+pub fn resume(game: &Game) -> Game {
+    let mut loaded = Game {
+        save_path: game.save_path.clone(),
+        ..Game::default()
+    };
+    assert!(loaded.load_game());
+    loaded
+}
+pub fn skill(name: &str) -> usize {
+    SKILLS.iter().position(|s| s.name == name).unwrap()
+}
+pub fn dismiss(g: &mut Game) {
+    for _ in 0..200 {
+        if g.scene != Scene::Message {
+            return;
+        }
+        g.handle_key(13);
+    }
+    panic!("Message did not finish");
+}
+
+pub mod opening_route;

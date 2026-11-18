@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Extract the canonical ROM's gate and procedural-maze configuration tables."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+from rom_lz import decode_stream
+
+ROM_MD5 = "1ca6579359f21d8e27b446f865bf6b83"
+BANK_SIZE = 0x4000
+BANK = 0x16
+ENEMY_BANK = 0x14
+
+
+def bank_offset(address: int, bank: int = BANK) -> int:
+    if not 0x4000 <= address < 0x8000:
+        raise ValueError(f"address 0x{address:04X} is outside switchable ROM window")
+    return bank * BANK_SIZE + (address - 0x4000)
+
+
+def read_table(rom: bytes, address: int, rows: int, width: int, bank: int = BANK) -> list[list[int]]:
+    start = bank_offset(address, bank)
+    end = start + rows * width
+    if end > len(rom):
+        raise ValueError(f"table at 0x{address:04X} extends beyond ROM")
+    return [list(rom[start + row * width:start + (row + 1) * width])
+            for row in range(rows)]
+
+
+def table(address: int, rows: int, width: int, values: list[list[int]]) -> dict:
+    return {"bank": BANK, "address": f"0x{address:04X}", "rows": rows,
+            "row_width": width, "values": values}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("rom", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    rom = args.rom.read_bytes()
+    md5 = hashlib.md5(rom).hexdigest()
+    if md5 != ROM_MD5:
+        parser.error(f"expected canonical USA ROM MD5 {ROM_MD5}, got {md5}")
+
+    layouts = {
+        "gate_floor_data": (0x70A6, 32, 8),
+        "maze_piece_data": (0x7055, 16, 4),
+        "maze_cell_order": (0x7096, 16, 1),
+        "maze_shape_modes": (0x6056, 5, 1),
+        "floor_type_selection_1": (0x71A6, 16, 16),
+        "floor_type_selection_2": (0x72A6, 16, 8),
+        "floor_type_selection_3": (0x7326, 16, 16),
+        "floor_layout_data": (0x7436, 16, 48),
+        "maze_patterns": (0x7736, 21, 16),
+        "maze_npc_chance": (0x7886, 16, 1),
+        "maze_screen_table": (0x7896, 256, 2),
+        "maze_screen_table_b": (0x7A96, 256, 2),
+        "encounter_rate_data": (0x6FAB, 16, 8),
+        "encounter_rate_modifiers": (0x702B, 8, 1),
+    }
+    decoded = {name: table(address, rows, width, read_table(rom, address, rows, width))
+               for name, (address, rows, width) in layouts.items()}
+    boss_rows = read_table(rom, 0x4897, 32, 4, ENEMY_BANK)
+    decoded["boss_gate_encounters"] = {
+        "bank": ENEMY_BANK, "address": "0x4897", "rows": 32,
+        "row_width": 4,
+        "values": [[int.from_bytes(bytes(row[:2]), "little"),
+                    int.from_bytes(bytes(row[2:]), "little")] for row in boss_rows],
+    }
+    pool_rows = read_table(rom, 0x6AAE, 128, 26, 0x01)
+    decoded["encounter_pools"] = {
+        "bank": 0x01, "address": "0x6AAE", "rows": 128, "row_width": 26,
+        "values": [{
+            "rate_code": row[0], "unused": row[1],
+            "group_chance_codes": row[2:5], "slot_chance_codes": row[5:10],
+            "enemy_ids": [int.from_bytes(bytes(row[10 + i * 2:12 + i * 2]), "little")
+                          for i in range(5)],
+            "max_counts": row[20:25], "maze_size": row[25],
+        } for row in pool_rows],
+    }
+    decoded["encounter_pools"]["chance_percentages"] = [0, 10, 20, 30, 40, 50, 70, 100]
+    if decoded["encounter_pools"]["values"][0]["enemy_ids"][:3] != [2, 4, 3]:
+        raise ValueError("unexpected first-gate encounter pool")
+    counter_rows = read_table(rom, 0x6E3D, 50, 4)
+    decoded["encounter_counter_table"] = {
+        "bank": BANK, "address": "0x6E3D", "rows": 50, "row_width": 4,
+        "values": [{"threshold": row[0],
+                    "counter": int.from_bytes(bytes(row[2:4]), "little")}
+                   for row in counter_rows],
+    }
+    if [row["counter"] for row in decoded["encounter_counter_table"]["values"]] != list(range(1100, 6001, 100)):
+        raise ValueError("unexpected random encounter counter distribution")
+
+    screen_cache: dict[tuple[int, int], list[int]] = {}
+    for table_name in ("maze_screen_table", "maze_screen_table_b"):
+        cells = []
+        for entry, bank in decoded[table_name]["values"]:
+            key = (entry, bank)
+            if key not in screen_cache:
+                layout = decode_stream(rom, bank, entry)
+                if len(layout) != 512:
+                    raise ValueError("Maze screen must decode to 512 bytes")
+                screen_cache[key] = list(layout)
+            layout = screen_cache[key]
+            cells.append([layout[(2 * y + 1) * 32 + 2 * x + 1]
+                          for y in range(8) for x in range(10)])
+        decoded[table_name]["collision_tiles"] = cells
+
+    gate_rows = decoded["gate_floor_data"]["values"]
+    if any(row[3] == 0 or row[7] not in (1, 2, 3) for row in gate_rows):
+        raise ValueError("gate configuration contains an invalid floor count or depth tier")
+    if decoded["maze_shape_modes"]["values"] != [[0], [0], [0], [1], [2]]:
+        raise ValueError("unexpected maze shape-mode selection table")
+    if decoded["maze_cell_order"]["values"] != [[x] for x in (5, 6, 10, 9, 8, 4, 0, 1,
+                                                                 2, 3, 7, 11, 15, 14, 13, 12)]:
+        raise ValueError("unexpected maze cell visit order")
+    if rom[bank_offset(0x7055) + 16 * 4] != 0xFF:
+        raise ValueError("maze-piece terminator is missing")
+
+    document = {
+        "source_rom_md5": md5,
+        "decoded_maze_screen_count": len(screen_cache),
+        "notes": {
+            "gate_floor_data": "32 rows [floor_type_1, floor_type_2, floor_type_3, last_floor, boss_map_type, boss_x, boss_y, boss_depth_tier]",
+            "floor_type_selection": "cumulative percent rows; zero skips an index, 100 guarantees selection",
+            "floor_type_selection_3": "16 rows; the following address begins MazeItemSubKind",
+            "maze_piece_data": "16 rows [openings, piece, weight_class, unused], followed by FF",
+            "maze_patterns": "21 prebuilt 4x4 screen grids, packed as 16 bytes each",
+            "maze_screen_tables": "256 [layout_id, bank] pairs each",
+        },
+        "tables": decoded,
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    print(f"Decoded {len(gate_rows)} gate configurations and {len(decoded) - 1} "
+          f"gate-generation tables to {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

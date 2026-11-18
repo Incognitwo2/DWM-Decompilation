@@ -1,0 +1,35 @@
+pub mod combat_rules;
+#[allow(dead_code)]
+pub mod data {
+    include!(concat!(env!("OUT_DIR"), "/game_data.rs"));
+}
+pub mod battle;
+pub mod battle_anim;
+pub mod field;
+pub mod game;
+pub mod input;
+pub mod platform;
+pub mod render;
+pub mod rng;
+pub mod save;
+pub mod story;
+pub mod world;
+
+pub mod npc;
+
+pub mod shop;
+
+pub mod audio;
+
+pub mod effects;
+
+pub mod walking;
+
+pub mod camera;
+
+pub mod gates;
+
+pub mod arena;
+pub mod formation;
+
+pub mod cinema;

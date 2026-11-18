@@ -1,0 +1,103 @@
+"""Emit local binary assets and typed Rust descriptors for early field locations."""
+from extract_graphics import room, sprite, sprite_metadata, maze_screens, palette, word
+from rom_lz import decode_stream
+from extract_cinematics import starry_sky
+from emit_story import emit as emit_story
+from emit_audio import emit as emit_audio
+
+NAMES={0:'CASTLE',1:'GREAT TREE',2:'BAZAAR',3:'GATE HALL',4:'MONSTER FARM',5:'STABLE',6:'ARENA',7:'ARENA',8:'SPIRIT CHAMBER',9:'STARRY SHRINE',93:'ARENA FLOOR',94:'SPIRIT PASSAGE',95:'LINK ROOM',35:'ROOM OF BEGINNING',47:'BEDROOM',48:'BEGINNING BOSS'}
+MAPS=[(i,NAMES.get(i,'GREAT TREE' if i<35 else "TRAVELERS' GATE")) for i in range(96)]
+MONSTERS = range(215) # Remaining species rows are human/debug records without field art.
+
+def emit(rom, destination):
+    out = ['// Generated from the local canonical ROM.',
+        '#[derive(Clone, Copy, Debug)] pub struct RomNpc { pub x:i32,pub y:i32,pub sprite:usize,pub facing:usize,pub typ:u8,pub script:u8 }',
+        '#[derive(Clone, Copy, Debug)] pub struct RomExit { pub x:i32,pub y:i32,pub destination:usize,pub gate:u8,pub screen:u8,pub spawn_x:u8,pub spawn_y:u8 }',
+        '#[derive(Clone, Copy, Debug)] pub struct RomScreen { pub index:usize,pub state:u8,pub counter:u16,pub spots:&\'static [RomSpot],pub pixels:&\'static [u8],pub open_pixels:&\'static [u8],pub indices:&\'static [u8],pub open_indices:&\'static [u8],pub layout:&\'static [u8],pub tiles:&\'static [u8],pub attrs:&\'static [u8],pub colors:&\'static [[u8;3]],pub collision:[bool;80],pub npcs:&\'static [RomNpc],pub exits:&\'static [RomExit] }',
+        '#[derive(Clone, Copy, Debug)] pub struct RomRoom { pub id:usize,pub name:&\'static str,pub width:i32,pub height:i32,pub threshold:u8,pub screens:&\'static [RomScreen] }',
+        '#[derive(Clone, Copy, Debug)] pub struct RomSprite { pub id:usize,pub width:usize,pub height:usize,pub x:i32,pub y:i32,pub flip_x:i32,pub frames:&\'static [&\'static [u8]],pub indices:&\'static [&\'static [u8]] }']
+    def asset(name, data):
+        (destination/name).write_bytes(data)
+        return 'include_bytes!(concat!(env!("OUT_DIR"),"/'+name+'"))'
+    out.append("#[derive(Clone,Copy,Debug)] pub struct RomSpot {pub typ:u8,pub x:i32,pub y:i32,pub script:u8}")
+    rooms=[]
+    for m,name in MAPS:
+        data=room(rom,m)
+        initial=list(data['screens'])
+        for screen in initial:
+            for state in range(1,12):
+                try:
+                    extra=room(rom,m,state,screen['index'])['screens']
+                    if not extra:break
+                    data['screens'].extend(extra)
+                except (ValueError,IndexError):break
+        rooms.append((data,name))
+    ids=set(range(96))
+    out.append('pub static ROM_ROOMS: &[RomRoom] = &[')
+    for r,name in rooms:
+        out.append(f'RomRoom{{id:{r["id"]},name:"{name}",width:{r["width"]},height:{r["height"]},threshold:{r["threshold"]},screens:&[')
+        for s in r['screens']:
+            pixels=asset(f'room-{r["id"]}-{s["index"]}-{s["state"]}.rgb',s['pixels'])
+            indices=asset(f'room-{r["id"]}-{s["index"]}-{s["state"]}.indices',s['indices'])
+            open_indices=indices
+            open_pixels=pixels
+            if r['id']==47:
+                opened=room(rom,47,s['state'],s['index'],wardrobe_open=True)['screens'][0]
+                open_indices=asset(f'room-47-{s["index"]}-{s["state"]}-open.indices',opened['indices'])
+                open_pixels=asset(f'room-47-{s["index"]}-{s["state"]}-open.rgb',opened['pixels'])
+            layout=asset(f'room-{r["id"]}-{s["index"]}-{s["state"]}.layout',s['layout'])
+            tiles=asset(f'room-{r["id"]}.tiles',s['tiles'])
+            attrs=asset(f'room-{r["id"]}-{s["index"]}-{s["state"]}.attrs',s['attrs'])
+            colors='&['+','.join('['+','.join(map(str,c))+']' for c in s['colors'])+']'
+            npcs=[]
+            for typ,sid,x,y,script in s['npcs']:
+                if sid<0x60: ids.add(sid)
+                npcs.append(f'RomNpc{{x:{x},y:{y},sprite:{sid},facing:{(typ>>4)&3},typ:{typ},script:{script}}}')
+            exits=[f'RomExit{{x:{x},y:{y},destination:{m},gate:{g},screen:{s},spawn_x:{sx},spawn_y:{sy}}}' for x,y,m,g,s,sx,sy in s['exits']]
+            spots=[f'RomSpot{{typ:{typ},x:{x},y:{y},script:{script}}}' for typ,_,x,y,script in s['spots']]
+            collision=','.join(str(c).lower() for c in s['collision'])
+            out.append(f'RomScreen{{index:{s["index"]},state:{s["state"]},counter:{s["counter"]},spots:&[{",".join(spots)}],pixels:{pixels},open_pixels:{open_pixels},indices:{indices},open_indices:{open_indices},layout:{layout},tiles:{tiles},attrs:{attrs},colors:{colors},collision:[{collision}],npcs:&[{",".join(npcs)}],exits:&[{",".join(exits)}]}},')
+        out.append(']},')
+    out.append('];')
+    for label,values,monster in [('ROM_NPC_SPRITES',sorted(ids),False),('ROM_MONSTER_SPRITES',MONSTERS,True)]:
+        out.append(f'pub static {label}: &[RomSprite] = &[')
+        for sid in values:
+            draw=sid+16 if monster else sid
+            meta=sprite_metadata(rom,draw,monster)
+            # Terry's extended poses reference tiles loaded separately by
+            # animation handlers; the ordinary field sheet supplies frames 0-5.
+            count=6 if not monster and sid==0x5e else len(meta['frames'])
+            frames=[asset(f'{label}-{sid}-{f}.rgba',sprite(rom,draw,f,monster)) for f in range(count)]
+            indices=[asset(f'{label}-{sid}-{f}.indices',sprite(rom,draw,f,monster,indexed=True)) for f in range(count)]
+            out.append(f'RomSprite{{id:{sid},width:{meta["width"]},height:{meta["height"]},x:{meta["x"]},y:{meta["y"]},flip_x:{meta["flip_x"]},frames:&[{",".join(frames)}],indices:&[{",".join(indices)}]}},')
+        out.append('];')
+    out.append("#[derive(Clone, Copy, Debug)] pub struct RomMazeScreen { pub layout:&'static [u8],pub attrs:&'static [u8] }")
+    for label,pattern in [('ROM_MAZE_A',False),('ROM_MAZE_B',True)]:
+        out.append(f'pub static {label}: &[RomMazeScreen] = &[')
+        for cell,(layout,attrs) in enumerate(maze_screens(rom,pattern)):
+            l=asset(f'{label}-{cell}.map',layout);a=asset(f'{label}-{cell}.attr',attrs)
+            out.append(f'RomMazeScreen{{layout:{l},attrs:{a}}},')
+        out.append('];')
+    out.append('pub static ROM_MAZE_TILESETS: &[&[u8]] = &[')
+    for terrain in range(16):
+        out.append(asset(f'maze-tiles-{terrain}.2bpp',decode_stream(rom,0x28,terrain))+',')
+    out.append('];')
+    out.append('pub static ROM_MAZE_PALETTES: &[[[u8;3];16]] = &[')
+    for terrain in range(16):
+        colors=palette(rom,word(rom,0x17,0x51f5+terrain*2),16)
+        out.append('['+','.join('['+','.join(map(str,c))+']' for c in colors)+'],')
+    out.append('];')
+    out.append('pub static ROM_MAZE_TILES: &[u8] = '+asset('maze-tiles.2bpp',decode_stream(rom,0x28,13))+';')
+    colors=palette(rom,word(rom,0x17,0x51F5+13*2),16)
+    out.append('pub static ROM_MAZE_COLORS: [[u8;3];16] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')
+    out.append('pub static ROM_TEXT_FONT: &[u8] = '+asset('text-font.2bpp',rom[0x4f*0x4000+16:0x4f*0x4000+16+4096])+';')
+    out.append('pub static ROM_WINDOW_TILES: &[u8] = '+asset('window-tiles.2bpp',decode_stream(rom,0x2e,0))+';')
+    for name,address,count in [('ROM_OBJECT_COLORS',0x5615,32),('ROM_UI_COLORS',0x5655,4)]:
+        colors=palette(rom,address,count)
+        out.append(f'pub static {name}: [[u8;3];{count}] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')
+    out.append('pub static ROM_STARRY_SKY: &[u8] = '+asset('starry-sky.rgb',starry_sky(rom))+';')
+    emit_story(rom,destination,MAPS)
+    emit_audio(rom,destination)
+    out.append('include!(concat!(env!("OUT_DIR"),"/audio.rs"));')
+    out.append('include!(concat!(env!("OUT_DIR"),"/story.rs"));')
+    (destination/'graphics.rs').write_text('\n'.join(out))

@@ -1,0 +1,132 @@
+"""Embed original event data and resolved dialogue, without a CPU interpreter."""
+import json
+from extract_story import ARG_COUNTS,CHARMAP,script_bank,script_pointer,text
+from extract_graphics import word
+
+def emit(rom,destination,maps):
+    out=['// Original event words and dialogue extracted from the local ROM.',
+        '#[derive(Clone,Copy,Debug)] pub struct RomScript {pub map:usize,pub id:usize,pub bank:usize,pub pc:u16}',
+        '#[derive(Clone,Copy,Debug)] pub struct RomText {pub id:usize,pub text:&\'static str,pub choice:bool}',
+        'pub static ROM_SCRIPTS: &[RomScript] = &[']
+    for m,_ in maps:
+        bank=script_bank(m);root=word(rom,bank,0x41ba+m*2)
+        count=(word(rom,bank,root)-root)//2
+        for i in range(count):
+            bank,pc=script_pointer(rom,m,i)
+            out.append(f'RomScript{{map:{m},id:{i},bank:{bank},pc:{pc}}},')
+    out.append('];')
+    for label,pc in [('IDLE',0x41bf),('WALK',0x41d1)]:
+        at=2*16384+pc-16384
+        if rom[at+4:at+6]!=b'\xff\xff':raise ValueError('Unexpected hero animation terminator')
+        rows=[list(rom[at+i*2:at+i*2+2]) for i in range(2)]
+        out.append(f'pub static ROM_HERO_{label}: [[u8;2];2] = {rows};')
+    out.append("pub type RomSpriteAnimation = &'static [(u8,u8)];")
+    out.append('pub static ROM_NPC_ANIMATIONS: &[[RomSpriteAnimation;9]] = &[')
+    for sid in range(96):
+        root=word(rom,2,0x40e3+sid*2)
+        programs=[]
+        for mode in range(9):
+            pc=word(rom,2,root+mode*2)
+            program=[]
+            for index in range(80):
+                at=2*16384+pc-16384+index*2
+                frame,delay=rom[at:at+2]
+                program.append(f'({frame},{delay})')
+                if frame==255 and delay==255:break
+            else:raise ValueError('Unterminated NPC animation')
+            programs.append('&['+','.join(program)+']')
+        out.append('['+','.join(programs)+'],')
+    out.append('];')
+    out.append('pub static ROM_GATE_ENCOUNTER_BASES: [u8;32] = '+str(list(rom[0x6a22:0x6a42]))+';')
+    out.append('pub static ROM_GATE_ENCOUNTER_DEPTHS: &[&[u8]] = &[')
+    for gate in range(32):
+        pc=word(rom,1,0x6a42+gate*2)
+        thresholds=[]
+        for index in range(16):
+            value=rom[pc+index]
+            thresholds.append(value)
+            if value==255:break
+        else:raise ValueError('Unterminated encounter depth bands')
+        out.append('&'+str(thresholds)+',')
+    out.append('];')
+    credits=[]
+    for page in range(27):
+        columns=[]
+        for mode in [5,6]:
+            table=word(rom,0x4c,0x4009+mode*2)
+            pc=word(rom,0x4c,table+page*2)
+            at=0x4c*16384+pc-16384
+            chars=[]
+            for value in rom[at:at+1024]:
+                if value==0xf0:break
+                if value in CHARMAP:chars.append(CHARMAP[value])
+                elif value in (0xee,0xf1):chars.append('\n')
+            else:raise ValueError('Unterminated staff credit')
+            columns.append(''.join(chars))
+        credits.append(columns)
+    out.append('pub static ROM_STAFF_CREDITS: &[[&str;2]] = &['+','.join('['+','.join(json.dumps(t) for t in c)+']' for c in credits)+'];')
+    out.append('pub static ROM_STAFF_MONSTERS: [u8;27] = '+str(list(rom[0x5f*16384+0x3f4:0x5f*16384+0x40f]))+';')
+    out.append('pub static ROM_ARENA_MASTERS: [u16;30] = '+str([word(rom,4,0x5e22+i*2) for i in range(30)])+';')
+    out.append('pub static ROM_ARENA_FEES: [u16;8] = '+str([word(rom,9,0x5d23+i*2) for i in range(8)])+';')
+    out.append('pub static ROM_SHOP_STOCK: &[&[usize]] = &[')
+    for pc in [0x476b,0x4774,0x477d,0x4784,0x478c]:
+        stock=[]
+        for n in range(32):
+            item=rom[9*16384+pc-16384+n]
+            if item==255:break
+            stock.append(item)
+        else:raise ValueError('Unterminated shop stock')
+        out.append(f'&{stock},')
+    out.append('];')
+    out.append('pub type RomNpcPath = (u8, &\'static [(bool,i32,i32)]);')
+    out.append('pub static ROM_NPC_PATHS: &[RomNpcPath] = &[')
+    for code,root,count in [(2,0x410c,2),(3,0x4179,4),(4,0x4206,8),(5,0x42c1,2),(8,0x439a,2),(9,0x4409,2),(10,0x4479,2)]:
+        steps=[]
+        for i in range(count):
+            pc=word(rom,6,root+i*2)
+            if rom[6*16384+pc-16384]!=1:raise ValueError('Unexpected NPC path instruction')
+            delta=word(rom,6,pc+1);target=word(rom,6,pc+4);handler=word(rom,6,pc+7)
+            if handler not in (0x49ba,0x4a01,0x448f):raise ValueError('Unknown NPC path axis')
+            steps.append(f'({str(handler==0x4a01).lower()},{delta if delta<32768 else delta-65536},{target if target<32768 else target-65536})')
+        out.append(f'({code},&[{",".join(steps)}]),')
+    out.append('];')
+    out.append('pub static ROM_STORY_ANIMATIONS: &[(u8,&[i16])] = &[')
+    for code,pc in [(1,0x4770),(2,0x4790),(3,0x47d9),(4,0x485d),(5,0x4892),
+                    (9,0x4a0a),(10,0x4a32),(11,0x4a58),(12,0x4ab5),
+                    (14,0x4b79),(15,0x4ba1),(16,0x4bed),(17,0x4c39),
+                    (18,0x4c6b),(19,0x4ca5)]:
+        values=[]
+        for i in range(256):
+            v=word(rom,4,pc+i*2)
+            if v==0x8080:break
+            values.append(v if v<32768 else v-65536)
+        else:raise ValueError('Unterminated animation')
+        out.append(f'({code},&{values}),')
+    out.append('];')
+    out.append('pub static ROM_STORY_ARCS: &[&[i16]] = &[')
+    for pc in [0x4df3,0x4e95,0x4f37,0x4fd9]:
+        values=[]
+        for n in range(81):
+            value=word(rom,4,pc+n*2)
+            if value==0x8080:break
+            values.append(value if value<32768 else value-65536)
+        else:raise ValueError('Missing entry arc terminator')
+        out.append(f'&{values},')
+    out+= ['];','pub static ROM_SCRIPT_BANKS: [&[u8];4] = [']
+    for b in range(12,16):
+        name=f'story-bank-{b}.bin';(destination/name).write_bytes(rom[b*16384:(b+1)*16384])
+        out.append(f'include_bytes!(concat!(env!("OUT_DIR"),"/{name}")),')
+    out+= ['];',f'pub static ROM_SCRIPT_ARGS: [usize;102] = {ARG_COUNTS};','pub static ROM_TEXTS: &[RomText] = &[']
+    failures=[]
+    for i in range(2560):
+        try:
+            value,choice=text(rom,i)
+            literal=json.dumps(value,ensure_ascii=False).replace('\\f','\\u{c}')
+            out.append(f'RomText{{id:{i},text:{literal},choice:{str(choice).lower()}}},')
+        except (ValueError,StopIteration,IndexError) as e:failures.append((i,str(e)))
+    out.append('];')
+    (destination/'story.rs').write_text('\n'.join(out))
+    print(f'Extracted {2560-len(failures)} dialogue entries; unresolved: {len(failures)}')
+    (destination/'unresolved-text.json').write_text(json.dumps(failures))
+    if failures:
+        raise ValueError('Original dialogue extraction is incomplete; see unresolved-text.json')

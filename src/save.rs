@@ -1,0 +1,713 @@
+//! Atomic saves with transactional readers for legacy/story formats 1-15.
+#![forbid(unsafe_code)]
+use crate::{data::*, game::*};
+use std::{
+    fmt::Write as _,
+    io::Write as _,
+    str::{FromStr, SplitWhitespace},
+};
+struct Reader<'a>(SplitWhitespace<'a>);
+impl<'a> Reader<'a> {
+    fn get<T: FromStr>(&mut self) -> Result<T, String> {
+        self.0
+            .next()
+            .ok_or_else(|| "Truncated save".into())
+            .and_then(|s| s.parse().map_err(|_| format!("Invalid save value: {s}")))
+    }
+    fn bounded(&mut self, min: i32, max: i32) -> Result<i32, String> {
+        let n = self.get()?;
+        if (min..=max).contains(&n) {
+            Ok(n)
+        } else {
+            Err(format!("Save value {n} outside {min}..{max}"))
+        }
+    }
+    fn state(&mut self) -> Result<[i32; 5], String> {
+        Ok([
+            self.bounded(0, 10)?,
+            self.bounded(0, 255)?,
+            self.bounded(-3, 3)?,
+            self.bounded(-3, 3)?,
+            self.bounded(-3, 3)?,
+        ])
+    }
+    fn battle_stats(&mut self) -> Result<(i32, i32), String> {
+        Ok((self.bounded(-1, 999)?, self.bounded(-1, 511)?))
+    }
+}
+fn staged(value: i32, stage: i32) -> i32 {
+    (value * [25, 33, 50, 100, 150, 200, 250][(stage.clamp(-3, 3) + 3) as usize] / 100).max(1)
+}
+impl Game {
+    pub fn in_battle(&self) -> bool {
+        self.scene == Scene::Battle
+            || matches!(self.scene, Scene::Message | Scene::Party | Scene::Inventory)
+                && self.return_scene == Scene::Battle
+    }
+    pub fn in_dungeon(&self) -> bool {
+        matches!(self.scene, Scene::Dungeon | Scene::Battle)
+            || matches!(
+                self.scene,
+                Scene::Party
+                    | Scene::FieldSkills
+                    | Scene::FieldMenu
+                    | Scene::Inventory
+                    | Scene::MapOverview
+            ) && matches!(self.return_scene, Scene::Dungeon | Scene::Battle)
+            || self.scene == Scene::Message && self.return_scene == Scene::Dungeon
+    }
+    pub fn encode_save(&self) -> String {
+        let battle = self.in_battle();
+        let roster: Vec<_> = self.party.iter().chain(&self.reserve).collect();
+        let extended_legacy =
+            !self.story.enabled && self.rom_room.is_some() && self.active_gate() != 0;
+        let mut s = String::new();
+        writeln!(
+            s,
+            "DWM_NATIVE_SAVE_{}\n{} {} {} {}\n{} {}",
+            if self.story.enabled {
+                14
+            } else if extended_legacy {
+                15
+            } else if self.rom_room.is_some() {
+                13
+            } else {
+                12
+            },
+            if battle {
+                2
+            } else if self.in_dungeon() {
+                1
+            } else {
+                0
+            },
+            self.player_x,
+            self.player_y,
+            self.dungeon_depth,
+            self.party.len(),
+            roster.len()
+        )
+        .unwrap();
+        for m in &roster {
+            write!(
+                s,
+                "{} {} {} {} {} {} {} {}",
+                m.species,
+                m.level,
+                m.experience,
+                m.hp,
+                m.mp,
+                m.plus,
+                u8::from(m.female),
+                m.max_level
+            )
+            .unwrap();
+            for value in m.stats.values() {
+                write!(s, " {value}").unwrap();
+            }
+            for id in m.learned_skills {
+                write!(s, " {id}").unwrap();
+            }
+            s.push('\n');
+        }
+        writeln!(
+            s,
+            "{} {} {} {} {}\n{} {}",
+            self.active_index,
+            self.round_acted,
+            self.encounter_counter,
+            self.stairs_x,
+            self.stairs_y,
+            self.dungeon_map[0].len(),
+            self.dungeon_map.len()
+        )
+        .unwrap();
+        for row in &self.dungeon_map {
+            writeln!(s, "{}", String::from_utf8_lossy(row)).unwrap();
+        }
+        writeln!(
+            s,
+            "{} {} {} {} {} {} {} {} {}",
+            self.enemy_id,
+            u8::from(self.boss_encounter),
+            if battle { self.enemy_hp } else { 0 },
+            if battle { self.enemy_mp } else { 0 },
+            self.enemy_status,
+            self.enemy_status_turns,
+            self.enemy_attack_stage,
+            self.enemy_defense_stage,
+            self.enemy_agility_stage
+        )
+        .unwrap();
+        for m in &roster {
+            writeln!(
+                s,
+                "{} {} {} {} {}",
+                m.battle_status, m.status_turns, m.attack_stage, m.defense_stage, m.agility_stage
+            )
+            .unwrap();
+        }
+        write!(s, "{}", self.bag.len()).unwrap();
+        for id in &self.bag {
+            write!(s, " {id}").unwrap();
+        }
+        writeln!(s, "\n{}", self.floor_items.len()).unwrap();
+        for item in &self.floor_items {
+            writeln!(s, "{} {} {}", item.x, item.y, item.item).unwrap();
+        }
+        write!(s, "{}", self.recruitment_score).unwrap();
+        for &caught in &self.caught_species {
+            write!(s, " {}", u8::from(caught)).unwrap();
+        }
+        writeln!(
+            s,
+            "\n{} {}",
+            self.enemy_battle_defense, self.enemy_battle_agility
+        )
+        .unwrap();
+        for m in &roster {
+            writeln!(s, "{} {}", m.battle_defense, m.battle_agility).unwrap();
+        }
+        for a in self.planned_actions {
+            writeln!(s, "{} {} {}", a.kind as u8, a.id, a.target).unwrap();
+        }
+        write!(s, "{}", self.enemy_accuracy_marks).unwrap();
+        for m in roster {
+            write!(s, " {}", m.accuracy_marks).unwrap();
+        }
+        s.push('\n');
+        if let Some(room) = self.rom_room {
+            writeln!(
+                s,
+                "{room} {} {}",
+                u8::from(self.rom_maze_cells.is_some()),
+                u8::from(self.rom_maze_pattern)
+            )
+            .unwrap();
+            if let Some(cells) = self.rom_maze_cells {
+                for cell in cells {
+                    write!(s, "{cell} ").unwrap();
+                }
+                s.push('\n');
+            }
+        }
+        if self.story.enabled || extended_legacy {
+            writeln!(s, "{}", self.formation_snapshot().encode()).unwrap();
+            for monster in self.party.iter().chain(&self.reserve) {
+                writeln!(
+                    s,
+                    "{}",
+                    if monster.nickname.is_empty() {
+                        "-"
+                    } else {
+                        &monster.nickname
+                    }
+                )
+                .unwrap();
+            }
+            if extended_legacy {
+                writeln!(s, "0").unwrap();
+            }
+        }
+        // Optional trailer: earlier readers stop before it, and saves without
+        // it load neutral tendencies. Neutral rosters keep their old bytes.
+        let roster: Vec<_> = self.party.iter().chain(&self.reserve).collect();
+        if roster.iter().any(|m| m.tendencies != [0x80; 4]) {
+            s.push_str("TENDENCIES");
+            for m in &roster {
+                for value in m.tendencies {
+                    write!(s, " {value}").unwrap();
+                }
+            }
+            s.push('\n');
+        }
+        let neutral = Wards::default();
+        if battle && (self.enemy_wards != neutral || roster.iter().any(|m| m.wards != neutral)) {
+            s.push_str("WARDS");
+            for wards in std::iter::once(self.enemy_wards).chain(roster.iter().map(|m| m.wards)) {
+                for value in wards.values() {
+                    write!(s, " {value}").unwrap();
+                }
+            }
+            s.push('\n');
+        }
+        s
+    }
+    pub fn save_game(&self) {
+        if self.party.is_empty() && !self.story.enabled || self.resolving_round {
+            return;
+        }
+        let mut temp = self.save_path.as_os_str().to_os_string();
+        temp.push(".tmp");
+        let temp = std::path::PathBuf::from(temp);
+        let result = (|| -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&temp)?;
+            f.write_all(self.encode_save().as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&temp, &self.save_path)
+        })();
+        if let Err(e) = result {
+            eprintln!("Save failed: {e}");
+        }
+    }
+    pub fn load_game(&mut self) -> bool {
+        match std::fs::read_to_string(&self.save_path) {
+            Ok(s) => self.decode_save(&s).is_ok(),
+            Err(_) => false,
+        }
+    }
+    pub fn decode_save(&mut self, text: &str) -> Result<(), String> {
+        let mut next = self.clone();
+        next.read_save(text)?;
+        *self = next;
+        Ok(())
+    }
+    fn read_save(&mut self, text: &str) -> Result<(), String> {
+        let mut r = Reader(text.split_whitespace());
+        let magic: String = r.get()?;
+        let version: u8 = magic
+            .strip_prefix("DWM_NATIVE_SAVE_")
+            .ok_or("Invalid save header")?
+            .parse()
+            .map_err(|_| "Invalid save version")?;
+        if !(1..=15).contains(&version) {
+            return Err("Unsupported save version".into());
+        }
+        let saved_scene = r.bounded(0, if version >= 5 { 2 } else { 1 })?;
+        let mut x = r.bounded(0, if version >= 6 { 39 } else { 9 })?;
+        let mut y = r.bounded(0, if version >= 6 { 31 } else { 7 })?;
+        self.dungeon_depth = r.bounded(1, 999)?;
+        let count = r.bounded(if version >= 14 { 0 } else { 1 }, 3)? as usize;
+        let total = if version >= 8 {
+            r.bounded(count as i32, 20)? as usize
+        } else {
+            count
+        };
+        let skill_slots = if version >= 3 {
+            8
+        } else if version == 2 {
+            4
+        } else {
+            0
+        };
+        let mut roster = vec![];
+        for _ in 0..total {
+            let id = r.bounded(0, SPECIES.len() as i32 - 1)? as usize;
+            let level = r.bounded(1, 99)?;
+            let xp = r.get::<i64>()?;
+            if !(0..=u32::MAX as i64).contains(&xp) {
+                return Err("Invalid experience".into());
+            }
+            let hp = r.bounded(0, 999)?;
+            let mp = if skill_slots > 0 {
+                r.bounded(0, 999)?
+            } else {
+                0
+            };
+            let (plus, female, max_level) = if version >= 4 {
+                (r.bounded(0, 99)?, r.bounded(0, 1)? != 0, r.bounded(0, 99)?)
+            } else {
+                (0, self.roll_female(id), 0)
+            };
+            let mut values = [0; 6];
+            for i in 0..6 {
+                values[i] = r.bounded(if i == 0 { 1 } else { 0 }, STAT_CAPS[i])?;
+            }
+            if hp > values[0] || mp > values[1] {
+                return Err("Current HP/MP exceeds maximum".into());
+            }
+            let mut m = PartyMonster {
+                species: id,
+                level,
+                experience: xp,
+                hp,
+                mp: if skill_slots > 0 { mp } else { values[1] },
+                stats: Stats::from_values(values),
+                plus,
+                female,
+                max_level: if max_level == 0 {
+                    species(id).level_cap
+                } else {
+                    max_level
+                },
+                ..PartyMonster::default()
+            };
+            for i in 0..skill_slots {
+                m.learned_skills[i] = r.bounded(0, 255)? as usize;
+            }
+            roster.push(m);
+        }
+        self.active_index = 0;
+        self.round_acted = 0;
+        self.enemy_id = 2;
+        self.boss_encounter = false;
+        self.enemy_hp = 0;
+        self.enemy_mp = 0;
+        self.enemy_status = 0;
+        self.enemy_status_turns = 0;
+        self.enemy_attack_stage = 0;
+        self.enemy_defense_stage = 0;
+        self.enemy_agility_stage = 0;
+        self.enemy_battle_defense = -1;
+        self.enemy_battle_agility = -1;
+        self.enemy_accuracy_marks = 0;
+        self.encounter_counter = 0;
+        self.stairs_x = 1;
+        self.stairs_y = 1;
+        self.dungeon_map = vec![vec![b'#'; 10]; 8];
+        if version >= 5 {
+            self.active_index = r.bounded(0, (count as i32 - 1).max(0))? as usize;
+            self.round_acted = r.bounded(0, 7)? as u8;
+            self.encounter_counter = r.bounded(0, 6000)?;
+            self.stairs_x = r.bounded(0, if version >= 6 { 39 } else { 9 })?;
+            self.stairs_y = r.bounded(0, if version >= 6 { 31 } else { 7 })?;
+            let (w, h) = if version >= 6 {
+                (r.get::<usize>()?, r.get::<usize>()?)
+            } else {
+                (10, 8)
+            };
+            if !matches!((w, h), (10, 8) | (40, 32))
+                || self.stairs_x as usize >= w
+                || self.stairs_y as usize >= h
+                || (saved_scene != 0 && (x as usize >= w || y as usize >= h))
+            {
+                return Err("Invalid map geometry".into());
+            }
+            self.dungeon_map.clear();
+            for _ in 0..h {
+                let row: String = r.get()?;
+                if row.len() != w || !row.bytes().all(|b| b"#.SGTD".contains(&b)) {
+                    return Err("Invalid map row".into());
+                }
+                self.dungeon_map.push(row.into_bytes());
+            }
+            self.enemy_id = r.bounded(0, ENEMIES.len() as i32 - 1)? as usize;
+            let boss = r.bounded(0, 1)? != 0;
+            self.boss_encounter = saved_scene == 2 && boss;
+            self.enemy_hp = r.bounded(0, self.enemy().stats.hp)?;
+            self.enemy_mp = r.bounded(0, self.enemy().stats.mp)?;
+            let e = r.state()?;
+            self.enemy_status = e[0] as u8;
+            self.enemy_status_turns = e[1] as u8;
+            self.enemy_attack_stage = e[2];
+            self.enemy_defense_stage = e[3];
+            self.enemy_agility_stage = e[4];
+            if saved_scene == 2 && self.enemy_hp == 0 {
+                return Err("Saved battle has no opponent".into());
+            }
+            for m in &mut roster {
+                let a = r.state()?;
+                m.battle_status = a[0] as u8;
+                m.status_turns = a[1] as u8;
+                m.attack_stage = a[2];
+                m.defense_stage = a[3];
+                m.agility_stage = a[4];
+            }
+        }
+        self.bag.clear();
+        self.floor_items.clear();
+        if version >= 7 {
+            let n = r.bounded(0, 20)?;
+            for _ in 0..n {
+                self.bag
+                    .push(r.bounded(1, ITEMS.len() as i32 - 1)? as usize);
+            }
+            let n = r.bounded(0, 32)?;
+            for _ in 0..n {
+                let x = r.bounded(0, self.dungeon_map[0].len() as i32 - 1)?;
+                let y = r.bounded(0, self.dungeon_map.len() as i32 - 1)?;
+                let item =
+                    r.bounded(if version >= 14 { 0 } else { 1 }, ITEMS.len() as i32 - 1)? as usize;
+                if self.dungeon_map[y as usize][x as usize] == b'#' {
+                    return Err("Loot in wall".into());
+                }
+                self.floor_items.push(GroundItem { x, y, item });
+            }
+        }
+        self.recruitment_score = 10;
+        self.caught_species = [false; 221];
+        if version >= 9 {
+            self.recruitment_score = r.bounded(0, 65535)? as u16;
+            for caught in &mut self.caught_species {
+                *caught = r.bounded(0, 1)? != 0;
+            }
+        }
+        if version >= 10 {
+            (self.enemy_battle_defense, self.enemy_battle_agility) = r.battle_stats()?;
+            for m in &mut roster {
+                (m.battle_defense, m.battle_agility) = r.battle_stats()?;
+            }
+        } else if saved_scene == 2 {
+            self.enemy_battle_defense =
+                staged(self.enemy().stats.defense, self.enemy_defense_stage).min(999);
+            self.enemy_battle_agility =
+                staged(self.enemy().stats.agility, self.enemy_agility_stage).min(511);
+            for m in &mut roster {
+                m.battle_defense = staged(m.stats.defense, m.defense_stage).min(999);
+                m.battle_agility = staged(m.stats.agility, m.agility_stage).min(511);
+                if matches!(m.battle_status, 6 | 7) {
+                    m.battle_status = 0;
+                    m.status_turns = 0;
+                }
+            }
+            if matches!(self.enemy_status, 6 | 7) {
+                self.enemy_status = 0;
+                self.enemy_status_turns = 0;
+            }
+        }
+        self.planned_actions = [PlannedAction::default(); 3];
+        if version >= 11 {
+            for i in 0..3 {
+                let kind = r.bounded(0, 255)?;
+                let id = r.bounded(0, 255)? as usize;
+                let target = r.bounded(0, 2)? as usize;
+                let kind = match kind {
+                    0 => ActionKind::Fight,
+                    1 => ActionKind::Skill,
+                    2 => ActionKind::Item,
+                    3 => ActionKind::Run,
+                    255 => ActionKind::None,
+                    _ => return Err("Invalid action".into()),
+                };
+                if kind != ActionKind::None && (i >= count || self.round_acted & (1 << i) == 0) {
+                    return Err("Action without selected actor".into());
+                }
+                if kind == ActionKind::Skill && id >= SKILLS.len()
+                    || kind == ActionKind::Item && !(1..ITEMS.len()).contains(&id)
+                {
+                    return Err("Invalid queued resource".into());
+                }
+                self.planned_actions[i] = PlannedAction { kind, id, target };
+            }
+        }
+        if version >= 12 {
+            self.enemy_accuracy_marks = r.bounded(0, 3)? as u8;
+            for m in &mut roster {
+                m.accuracy_marks = r.bounded(0, 3)? as u8;
+            }
+        } else {
+            for m in &mut roster {
+                if m.battle_status == 8 {
+                    m.accuracy_marks = 1;
+                    m.battle_status = 0;
+                    m.status_turns = 0;
+                }
+            }
+            if self.enemy_status == 8 {
+                self.enemy_accuracy_marks = 1;
+                self.enemy_status = 0;
+                self.enemy_status_turns = 0;
+            }
+        }
+        self.rom_room = if version >= 13 {
+            let id = r.bounded(0, 106)? as usize;
+            if !ROM_ROOMS.iter().any(|room| room.id == id) {
+                return Err("Unsupported field room".into());
+            }
+            Some(id)
+        } else {
+            None
+        };
+        self.rom_maze_cells = None;
+        self.rom_maze_pattern = false;
+        self.walking = None;
+        self.follower_path.clear();
+        if version >= 13 {
+            let has_cells = r.bounded(0, 1)? != 0;
+            self.rom_maze_pattern = r.bounded(0, 1)? != 0;
+            if has_cells {
+                let mut cells = [0; 16];
+                for cell in &mut cells {
+                    *cell = r.bounded(0, 255)? as u8;
+                }
+                self.rom_maze_cells = Some(cells);
+            }
+        }
+        self.story = if version >= 14 {
+            crate::story::Story::decode(&r.get::<String>()?)?
+        } else {
+            crate::story::Story::default()
+        };
+        if version >= 14 {
+            for monster in &mut roster {
+                let name = r.get::<String>()?;
+                if name != "-" {
+                    if name.len() > 12 || !name.bytes().all(|c| c.is_ascii_alphanumeric()) {
+                        return Err("Invalid monster name".into());
+                    }
+                    monster.nickname = name;
+                }
+            }
+        }
+        if version >= 15 {
+            self.story.enabled = r.bounded(0, 1)? != 0;
+        }
+        if r.0.clone().next() == Some("TENDENCIES") {
+            r.get::<String>()?;
+            for monster in &mut roster {
+                for value in &mut monster.tendencies {
+                    *value = r.bounded(0, 255)? as u8;
+                }
+            }
+        }
+        if r.0.clone().next() == Some("WARDS") {
+            r.get::<String>()?;
+            let read = |r: &mut Reader| -> Result<Wards, String> {
+                let mut v = [0u8; 5];
+                for (i, value) in v.iter_mut().enumerate() {
+                    *value = r.bounded(0, [7, 1, 1, 1, 3][i])? as u8;
+                }
+                Ok(Wards::from_values(v))
+            };
+            self.enemy_wards = read(&mut r)?;
+            for monster in &mut roster {
+                monster.wards = read(&mut r)?;
+            }
+        }
+        if self.story.get(0xf7f2) == 0
+            && self
+                .planned_actions
+                .iter()
+                .any(|a| a.target >= count.max(1))
+        {
+            return Err("Invalid saved action target".into());
+        }
+        for action in &self.planned_actions {
+            let allied = action.kind == ActionKind::Item
+                || action.kind == ActionKind::Skill
+                    && SKILLS
+                        .get(action.id)
+                        .is_some_and(|s| matches!(s.target_mode, 0x21 | 0x22 | 0x41));
+            if action.kind != ActionKind::None
+                && (allied && action.target >= count
+                    || !allied
+                        && self.story.get(0xf7f2) != 0
+                        && action.target >= self.opponent_count())
+            {
+                return Err("Invalid saved action target".into());
+            }
+        }
+        let scripted_battle = saved_scene == 2 && self.story.enabled && self.story.services;
+        if version >= 6
+            && saved_scene != 0
+            && !scripted_battle
+            && self.dungeon_map[self.stairs_y as usize][self.stairs_x as usize] != b'S'
+        {
+            return Err("Missing saved stairs".into());
+        }
+        if self.story.get(0xf700) > 3 || self.story.get(0xf701) >= self.story.get(0xf700).max(1) {
+            return Err("Invalid opposing team".into());
+        }
+        for slot in 0..self.opponent_count() {
+            let m = self.opponent(slot);
+            let Some(row) = ENEMIES.get(m.id) else {
+                return Err("Invalid opponent".into());
+            };
+            if m.hp < 0
+                || m.hp > row.stats.hp.max(1)
+                || m.mp < 0
+                || m.mp > row.stats.mp
+                || m.status > 10
+                || !(-3..=3).contains(&m.attack)
+                || !(-3..=3).contains(&m.defense)
+                || !(-3..=3).contains(&m.agility)
+                || !(-1..=999).contains(&m.battle_defense)
+                || !(-1..=511).contains(&m.battle_agility)
+                || m.accuracy > 3
+            {
+                return Err("Invalid opposing team state".into());
+            }
+        }
+        for m in &roster {
+            self.caught_species[m.species] = true;
+        }
+        self.reserve = roster.split_off(count);
+        self.party = roster;
+        self.party_choice = self.active_index;
+        self.item_choice = 0;
+        self.resolving_round = false;
+        self.in_skill_menu = false;
+        self.in_target_menu = false;
+        self.scene = if saved_scene == 0 || scripted_battle {
+            Scene::Farm
+        } else {
+            Scene::Dungeon
+        };
+        self.return_scene = if saved_scene == 2 {
+            Scene::Battle
+        } else {
+            self.scene
+        };
+        if version < 5 && self.scene == Scene::Dungeon {
+            self.build_dungeon_floor();
+            self.seed_encounter_counter();
+        }
+        let authored_pose = self.story.enabled
+            && self.scene == Scene::Farm
+            && self.rom_location().is_some_and(|r| {
+                let (hx, hy) = (self.story.hero.x, self.story.hero.y);
+                hx >= 0
+                    && hy >= 0
+                    && hx < r.width * 16
+                    && hy < r.height * 16
+                    && ((hx / 16, hy / 16) == (x, y) || ((hx + 8) / 16, (hy + 8) / 16) == (x, y))
+            });
+        if !(self.walkable(x, y)
+            || authored_pose
+            || self.story.enabled && self.story.active && self.scene == Scene::Farm)
+        {
+            if self.scene == Scene::Farm {
+                if let Some(room) = self.rom_location() {
+                    if let Some((nx, ny)) = (0..room.height)
+                        .flat_map(|yy| (0..room.width).map(move |xx| (xx, yy)))
+                        .find(|&(xx, yy)| self.rom_walkable(xx, yy))
+                    {
+                        x = nx;
+                        y = ny;
+                    }
+                } else {
+                    x = 1;
+                    y = 5;
+                }
+            } else {
+                for yy in 0..self.dungeon_map.len() {
+                    for xx in 0..self.dungeon_map[yy].len() {
+                        if self.dungeon_map[yy][xx] != b'#' {
+                            x = xx as i32;
+                            y = yy as i32;
+                        }
+                    }
+                }
+            }
+        }
+        self.player_x = x;
+        self.player_y = y;
+        if saved_scene == 2 {
+            self.scene = Scene::Battle;
+        } else if self.story.enabled && self.story.get(0xfff1) == 1 {
+            self.scene = Scene::Shop;
+            self.return_scene = Scene::Farm;
+        } else if self.story.enabled && self.story.get(0xfff1) == 5 {
+            self.scene = Scene::StoryCinema;
+            self.return_scene = Scene::Farm;
+        } else if self.story.enabled && self.story.get(0xfff1) == 4 {
+            self.scene = Scene::Arena;
+            self.return_scene = Scene::Farm;
+        } else if self.story.enabled && self.story.get(0xfff1) == 3 {
+            self.scene = Scene::Storage;
+            self.return_scene = Scene::Farm;
+            self.storage_choice = 0;
+        }
+        self.audio_events.clear();
+        self.audio_events
+            .push(crate::audio::AudioEvent::Music(if saved_scene == 2 {
+                0x27
+            } else if self.story.enabled {
+                self.story.get(0xc8b5)
+            } else {
+                self.field_music()
+            }));
+        self.status = "YOUR JOURNEY CONTINUES.".into();
+        Ok(())
+    }
+}

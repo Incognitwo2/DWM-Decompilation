@@ -1,0 +1,461 @@
+//! Integer translations checked against bounded execution of the original SM83 bytes.
+//! Addresses and known limits are recorded in docs/ROM_RESEARCH.md.
+#![forbid(unsafe_code)]
+pub fn physical_damage(attack: i32, defense: i32, word: u16, rear: bool) -> i32 {
+    let (attack, defense) = (attack.clamp(0, 65535), defense.clamp(0, 65535));
+    let (low, high) = (i32::from(word & 255), i32::from(word >> 8));
+    let base = if attack > defense / 2 {
+        (attack - defense / 2) / 2
+    } else {
+        0
+    };
+    let mut damage;
+    if attack <= defense / 2 {
+        damage = low & 1;
+    } else if base <= attack / 16 {
+        damage = if attack / 16 == 0 {
+            low & 1
+        } else {
+            i32::from(word) % (attack / 16)
+        };
+    } else {
+        damage = base;
+        let spread = base / 8;
+        if spread > 0 {
+            let delta = (i32::from(word) % (spread + 1)) / 2;
+            if high & 15 != 0 {
+                damage += if high & 8 != 0 { delta } else { -delta };
+            }
+        }
+        let jitter = low & 3;
+        if jitter != 0 {
+            damage += if jitter & 1 != 0 { 1 } else { -1 };
+        }
+    }
+    if rear {
+        damage = damage * 8 / 10;
+    }
+    if damage == 0 { high & 1 } else { damage }
+}
+pub fn critical_hit(rate: u8, byte: u8) -> bool {
+    byte < if rate < 3 { rate } else { 4 }
+}
+pub fn evil_slash_lands(helpless: bool, byte: u8) -> bool {
+    helpless || byte >= 160
+}
+pub fn critical_damage(attack: i32, word: u16, quad: bool) -> i32 {
+    let mut base = attack.clamp(0, 65535);
+    if quad {
+        base /= 2;
+    }
+    let span = base / 10;
+    if span == 0 {
+        return base;
+    }
+    let mut r = i32::from(word & 1023);
+    if r > span {
+        r = (r - 1) % span + 1;
+    }
+    i32::from(
+        (if r & 1 != 0 {
+            base - r / 2
+        } else {
+            base + r / 2
+        }) as u16,
+    )
+}
+pub fn physical_skill_attack(attack: i32, id: usize) -> i32 {
+    match id {
+        0x50 => attack / 2 + attack / 4,
+        0x51 => attack / 2 + attack / 8,
+        _ => attack,
+    }
+}
+pub fn elemental_slash_damage(d: i32, rank: u8, weakened: bool) -> i32 {
+    if weakened {
+        return match rank {
+            0 => d,
+            1 => d * 85 / 100,
+            2 => d / 2,
+            _ => 0,
+        };
+    }
+    match rank {
+        0 => i32::from((d + d / 4 + d / 16) as u16),
+        1 => i32::from((d + d / 8 + d / 32) as u16),
+        2 => d / 2 + d / 4,
+        _ => (d * 6 / 10) / 2,
+    }
+}
+pub fn physical_skill_damage(d: i32, id: usize, rank: u8, family_match: bool, metal: bool) -> i32 {
+    if id == 0x3b || id == 0x56 || ((0x49..=0x4e).contains(&id) && family_match) {
+        return i32::from((d + d / 2) as u16);
+    }
+    match id {
+        0x55 => d * 8 / 10,
+        0x44..=0x47 => elemental_slash_damage(d, rank, false),
+        0x48 if metal => i32::from((d + d / 2 + 1) as u16),
+        _ => d,
+    }
+}
+pub fn join_threshold(tier: u8, score: u16, caught: bool) -> u16 {
+    if caught {
+        match tier {
+            1 | 2 => score / 4,
+            3..=5 => score / 8,
+            6 => score / 20,
+            _ => score,
+        }
+    } else {
+        match tier {
+            1 => score.wrapping_mul(5),
+            2 => score.wrapping_mul(2),
+            4 => score / 2,
+            5 => score / 5,
+            6 => score / 16,
+            _ => score,
+        }
+    }
+}
+pub fn join_succeeded(tier: u8, score: u16, caught: bool, first: u16, second: u16) -> bool {
+    if tier == 0 {
+        return true;
+    }
+    if tier >= 7 {
+        return false;
+    }
+    join_threshold(tier, score, caught) >= first % 91 + 10 && second % 100 < 90
+}
+pub fn fed_join_score(score: u16, power: u16, bad: bool) -> u16 {
+    score
+        .wrapping_add(if bad { 5 } else { power })
+        .min(if bad { 1024 } else { 1600 })
+}
+pub fn created_stat(base: u16, byte: u8) -> u16 {
+    ((u32::from(base) * (205 + u32::from(byte) % 52)) >> 8) as u16
+}
+pub fn defense_down(base: i32, current: i32) -> i32 {
+    if current <= 1 {
+        current
+    } else {
+        (current - base / 2).max(0)
+    }
+}
+pub fn defense_up(base: i32, current: i32, enemy: bool) -> i32 {
+    let cap = base * if enemy { 2 } else { 4 };
+    if current >= 999 || current >= cap {
+        return current;
+    }
+    let sum = current + base / 2;
+    if sum > 999 { 999 } else { sum.min(cap) }
+}
+pub fn agility_down(base: i32, current: i32) -> i32 {
+    if current < 2 {
+        return current;
+    }
+    let amount = base / 2 - i32::from(current == base / 2);
+    (current - amount).max(1)
+}
+pub fn agility_up(base: i32, current: i32, enemy: bool) -> i32 {
+    let cap = base * if enemy { 2 } else { 4 };
+    if current >= 511 || current >= cap {
+        return current;
+    }
+    let sum = current + base / 2;
+    if sum >= 511 { 511 } else { sum.min(cap) }
+}
+pub fn physical_rider_lands(rank: u8, byte: u8, amplified: bool) -> bool {
+    if rank >= 3 {
+        return false;
+    }
+    if amplified {
+        return rank == 0 || byte < if rank == 1 { 216 } else { 127 };
+    }
+    byte < match rank {
+        0 => 191,
+        1 => 127,
+        _ => 63,
+    }
+}
+pub fn stat_debuff_lands(rank: u8, byte: u8, flags: u8, sure_hit: bool) -> bool {
+    if rank >= 3 {
+        return false;
+    }
+    if sure_hit || rank == 0 {
+        return true;
+    }
+    let threshold = if flags & 0x40 != 0 {
+        if rank == 1 { 191 } else { 102 }
+    } else if flags & 0x80 != 0 {
+        if rank == 1 { 256 } else { 191 }
+    } else if rank == 1 {
+        216
+    } else {
+        127
+    };
+    i32::from(byte) < threshold
+}
+#[allow(clippy::too_many_arguments)]
+pub fn attack_lands(
+    flags7: u8,
+    flags8: u8,
+    marks: u8,
+    agility: i32,
+    can_dodge: bool,
+    side_step: bool,
+    airborne: bool,
+    word: u16,
+) -> bool {
+    if flags7 & 0x80 != 0 && airborne {
+        return false;
+    }
+    let (low, high) = (word & 255, word >> 8);
+    if flags7 & 2 != 0 && ((marks & 1 != 0 && low < 160) || (marks & 2 != 0 && high < 96)) {
+        return false;
+    }
+    if flags8 & 0x80 == 0 || !can_dodge {
+        return true;
+    }
+    if side_step && low & 1 == 0 {
+        return false;
+    }
+    low >= if agility < 32 {
+        2
+    } else if agility < 448 {
+        8
+    } else {
+        43
+    }
+}
+pub fn turn_order_key(agility: u16, action: usize, word: u16) -> u16 {
+    let agl = i32::from(agility).max(1);
+    let span = 1 + agl / 4 + agl / 16;
+    let mut r = i32::from(word & 1023);
+    if r > span {
+        r = (r - 1) % span + 1;
+    }
+    let mut key = agl - span + r;
+    if action == 0x55 {
+        key += 0x200;
+    }
+    if action == 0x56 {
+        key = 0;
+    }
+    key = key.max(2);
+    if matches!(action, 0x2a | 0x7f | 0x88 | 0x89 | 0x8c..=0x90 | 0xdc) {
+        key += 0x600;
+    } else if action == 0x55 {
+        key += 0x200;
+    } else if action == 0x56 {
+        key = 1;
+    }
+    key as u16
+}
+/// Tendency group order used by the per-slot battle arrays: physical
+/// (`$DC44`), status (`$DC4C`), support (`$DC54`) and dodge/cry (`$DC5C`).
+pub const TENDENCY_PHYSICAL: usize = 0;
+pub const TENDENCY_STATUS: usize = 1;
+pub const TENDENCY_SUPPORT: usize = 2;
+pub const TENDENCY_EVASION: usize = 3;
+/// `$DB42` round flags set by `$58:$5A40/$5BA1`.
+pub const ROUND_FULL_FORCE: u8 = 0x01;
+pub const ROUND_FEAR_GUARD: u8 = 0x02;
+pub const ROUND_FOCUS: u8 = 0x04;
+pub const ROUND_BLADE_GUARD: u8 = 0x08;
+pub const ROUND_CELESTIAL: u8 = 0x10;
+pub const ROUND_DODGE_COUNTER: u8 = 0x20;
+pub const ROUND_BATTLE_CRY: u8 = 0x40;
+pub const ROUND_EASY_DODGE: u8 = 0x80;
+/// `$58:$5B25`: chance out of 256 for a tendency above neutral.
+pub fn tendency_high_chance(value: u8) -> u8 {
+    match value {
+        0..=0x80 => 0,
+        0x81..=0xa1 => 1,
+        0xa2..=0xc2 => 2,
+        0xc3..=0xe3 => 4,
+        _ => 8,
+    }
+}
+/// `$58:$5B63`: chance out of 256 for a tendency below neutral.
+pub fn tendency_low_chance(value: u8) -> u8 {
+    match value {
+        0x80..=0xff => 0,
+        0x60..=0x7f => 2,
+        0x3f..=0x5f => 4,
+        0x1e..=0x3e => 8,
+        _ => 16,
+    }
+}
+/// First pass `$58:$5A63–$5B62`: `(group, high_path, flag)` for an action.
+pub fn tendency_first_pass(action: usize) -> Option<(usize, bool, u8)> {
+    let (group, high, flag) = match action {
+        0x12
+        | 0x13
+        | 0x15..=0x1a
+        | 0x1c..=0x1d
+        | 0x20
+        | 0x21
+        | 0x6a..=0x76
+        | 0x78..=0x7d
+        | 0x82
+        | 0x91
+        | 0x92 => (TENDENCY_STATUS, true, ROUND_FOCUS),
+        0x2b..=0x31 | 0x33..=0x36 | 0x81 | 0x93..=0x95 => (TENDENCY_SUPPORT, true, ROUND_CELESTIAL),
+        0x3a | 0x44..=0x4e | 0x50 | 0x51 | 0x55 | 0x67..=0x69 | 0xd6..=0xd8 => {
+            (TENDENCY_PHYSICAL, true, ROUND_FULL_FORCE)
+        }
+        0x77 => (TENDENCY_EVASION, false, ROUND_EASY_DODGE),
+        0x8c => (TENDENCY_SUPPORT, false, ROUND_DODGE_COUNTER),
+        0x8d | 0x8e | 0x90 => (TENDENCY_PHYSICAL, false, ROUND_FEAR_GUARD),
+        _ => return None,
+    };
+    Some((group, high, flag))
+}
+/// Second pass `$58:$5BC4–$5C0A`: battle cry or BladeD's status-row guard.
+pub fn tendency_second_pass(action: usize) -> Option<(usize, bool, u8)> {
+    match action {
+        0x90 => Some((TENDENCY_STATUS, false, ROUND_BLADE_GUARD)),
+        0..=0x11 | 0x3a | 0x44..=0x51 | 0x55..=0x69 | 0xd6..=0xd9 => {
+            Some((TENDENCY_EVASION, true, ROUND_BATTLE_CRY))
+        }
+        _ => None,
+    }
+}
+fn tendency_roll(rule: Option<(usize, bool, u8)>, tendencies: [u8; 4], byte: u8) -> u8 {
+    let Some((group, high, flag)) = rule else {
+        return 0;
+    };
+    let value = tendencies[group];
+    let chance = if high {
+        tendency_high_chance(value)
+    } else {
+        tendency_low_chance(value)
+    };
+    if byte < chance { flag } else { 0 }
+}
+/// Both command-time passes for one party slot. `held` is the actor's
+/// `$DB06 & $0C` state and `forced_dodge` its `$DB07 & $0C` state; each pass
+/// consumes its own RNG byte.
+pub fn round_tendency_flags(
+    action: usize,
+    tendencies: [u8; 4],
+    held: bool,
+    forced_dodge: bool,
+    first: u8,
+    second: u8,
+) -> u8 {
+    if held {
+        return 0;
+    }
+    if forced_dodge {
+        return tendency_roll(
+            Some((TENDENCY_EVASION, false, ROUND_EASY_DODGE)),
+            tendencies,
+            first,
+        );
+    }
+    tendency_roll(tendency_first_pass(action), tendencies, first)
+        | tendency_roll(tendency_second_pass(action), tendencies, second)
+}
+/// `$53:$59CF`: battle cry raises the computed damage by half.
+pub fn battle_cry_damage(damage: i32) -> i32 {
+    let d = damage.clamp(0, 0xffff) as u32;
+    ((d + d / 2) & 0xffff) as i32
+}
+/// Guard type written to `$DB09` bits 0-2 by `$52:$4C81`: `action - $8C`
+/// for Dodge/Defence/StrongD, and 4 for BladeD.
+pub fn guard_type(action: usize) -> Option<u8> {
+    match action {
+        0x8d => Some(1),
+        0x8e => Some(2),
+        0x90 => Some(4),
+        _ => None,
+    }
+}
+/// `$53:$59EC–$5A42` for guard types 1..7: Defence/type 3 halve and StrongD
+/// divides by ten when flags7 bit 0 is set; BladeD (type 4) halves bit-7
+/// damage. A guard that applied is halved again by the target's fear flag.
+pub fn guarded_damage(damage: i32, guard: u8, flags7: u8, fear: bool) -> i32 {
+    let mut d = damage.clamp(0, 0xffff);
+    let guard = guard & 7;
+    if guard == 0 {
+        return d;
+    }
+    if guard & 3 == 0 {
+        if flags7 & 0x80 == 0 {
+            return d;
+        }
+        d /= 2;
+    } else {
+        if flags7 & 1 == 0 {
+            return d;
+        }
+        d = if guard & 1 != 0 { d / 2 } else { d / 10 };
+    }
+    if fear { d / 2 } else { d }
+}
+/// `$52:$6ECF`: a BladeD target answers a physical first hit with a counter.
+pub fn blade_counter_applies(guard: u8, flags7: u8, first_hit: bool) -> bool {
+    first_hit && guard & 4 != 0 && flags7 & 0x80 != 0
+}
+/// `$52:$7C19–$7C47`: the counter succeeds on an even RNG byte, or always
+/// with the BladeD round flag, unless half the incoming damage is zero.
+pub fn blade_counter_succeeds(damage: i32, byte: u8, fierce: bool) -> bool {
+    damage.clamp(0, 0xffff) / 2 != 0 && (fierce || byte & 1 == 0)
+}
+/// `$53:$56E8–$5713`: an iron target ignores flags8-bit-2 actions. `$5844`
+/// exempts HighJump (`$42`) only while its actor is not airborne
+/// (`$DB06 & $0C`); the port resolves HighJump as its airborne landing strike.
+pub fn iron_blocks(iron: u8, action: usize, flags8: u8, airborne: bool) -> bool {
+    iron != 0 && flags8 & 4 != 0 && (action != 0x42 || airborne)
+}
+/// `$50:$6B2C–$6B5D`: an iron slot loses one count per round and skips its
+/// turn, including the round in which Ironize wears off. Returns the new count
+/// and whether it wore off.
+pub fn iron_round(iron: u8) -> (u8, bool) {
+    match iron {
+        0 => (0, false),
+        1 => (0, true),
+        n => (n - 1, false),
+    }
+}
+/// `$52:$5539` from the fire/ice breath handlers `$4932/$493C`.
+pub fn barrier_damage(damage: i32, barrier: bool, action: usize) -> i32 {
+    if barrier && (0x5c..=0x63).contains(&action) {
+        damage / 2
+    } else {
+        damage
+    }
+}
+/// `$53:$5919–$593E`: TwinHits doubles the handler damage of flags8-bit-5
+/// actions and skips the critical path.
+pub fn twin_hits_applies(twin: bool, flags8: u8) -> bool {
+    twin && flags8 & 0x20 != 0
+}
+pub fn twin_hits_damage(damage: i32) -> i32 {
+    ((damage.clamp(0, 0xffff) as u32 * 2) & 0xffff) as i32
+}
+/// Status checks `$52:$5C8F–$5EB4` select their resistance ladder per action:
+/// `Some(true)` is `$6710` (MagicWall-aware), `Some(false)` is `$6749`, and
+/// `None` is an action whose check has not been traced.
+pub fn ailment_ladder(action: usize) -> Option<bool> {
+    match action {
+        0x15 | 0x17 | 0x18 | 0x1a | 0x1c | 0x1d | 0x20 | 0x21 | 0x73 | 0x75 | 0x76 | 0x79 => {
+            Some(true)
+        }
+        0x16 | 0x19 | 0x6a | 0x6e | 0x72 | 0x7a => Some(false),
+        _ => None,
+    }
+}
+/// `$6710` (`resistant`) and `$6749` with the target's `$DB05` byte: bit 6
+/// (MagicWall) picks `$680F`, bit 7 picks `$6802`/`$67EC`, otherwise `$67EC`
+/// or `$6825`.
+pub fn ailment_lands(resistant: bool, rank: u8, byte: u8, db05: u8) -> bool {
+    if resistant {
+        stat_debuff_lands(rank, byte, db05 & 0xc0, false)
+    } else if db05 & 0x80 != 0 {
+        stat_debuff_lands(rank, byte, 0, false)
+    } else {
+        rank < 3 && byte < [0xbf, 0x7f, 0x3f][rank as usize]
+    }
+}

@@ -1,0 +1,18 @@
+/build/
+/Dragon_Warrior_Monsters.gbc
+/data/*.json
+/dwm-save.dat
+
+/dwm-save.dat.tmp
+__pycache__/
+
+/target/
+
+# Personal saves, emulator states and local tool directories
+/Dragon_Warrior_Monsters.sav
+/Dragon_Warrior_Monsters.ss1
+*.sav
+*.ss[0-9]
+/.aws/
+/.codex/
+/.agents/

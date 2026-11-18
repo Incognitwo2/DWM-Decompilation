@@ -1,0 +1,710 @@
+# Native port research notes
+
+## Implemented data paths
+
+- Battle portraits now use the verified species lookup at ROM0 `$2B9F`,
+  read by `$07:$43AB/$466D`. Each two-byte entry selects an indexed LZ stream
+  of 576 bytes, arranged as 36 row-major 2bpp tiles. All 221 species are embedded.
+  Slime is `$2F:25`, Healer `$2F:26`, Anteater `$36:14` (decimal stream IDs).
+  `$07:$4181` supplies the species to `$17:$41D0`, which selects four RGB555
+  colors at `$17:$62FD + species*8`. The previous visually guessed Snaily and
+  BoxSlime mappings were incorrect and have been replaced. The empty portrait area uses pixel index 1; index 0 remains a visible
+  species color (notably Healer’s blue head).
+
+- Battle screen colour and layout: battle entry `$51:$4073` requests music
+  `$27` (`$2B` in room `$5D`) and calls `$17` entry `$0A` (`$4192`), which
+  writes attribute palette 7 over the whole `$9800` map. `$17` entry 9
+  (`$4102`) loads palette 7 from `$17:$5655` (`$0139 $6BFF $033F $0000`) and
+  copies its colours 1 and 3 into all eight BG palettes; `C7D1/C7D5` are palette
+  7's own slots in the `$C797` buffer. Blank tiles, window interiors and the
+  portrait empty area (index 1) therefore share cream `$6BFF`; the native screen
+  previously used black. `$51:$6959` places enemy portraits at map offsets `$C7`
+  (one), `$C4/$CA` (two) or `$C1/$C7/$CD` (three), with palettes 4+slot loaded
+  through `$17` entry 6. `$52:$5213`/`$53:$6552` load slot tiles at
+  `$9000+slot×$240` and record species in `DB00` (WRAM bank 2). The far-call
+  convention is `ld hl,$BBNN; rst $10` (bank, jump-table entry); bank tables
+  start at `$4001` after a bank-number byte. Verified statically only; not
+  compared with an emulator frame.
+
+- Battle hit animations live in bank `$5F`. `$52:$5AD4` calls entry 4
+  (`$4A60`) only when the damage word `DB56/57` is nonzero. Entry 4 accepts the
+  skill ID in `DB8A` for `$00-$11`, `$37-$40`, `$42`, `$44-$53`, `$55-$69`,
+  `$73-$74`, `$7D-$7E`, `$81-$83`, `$99-$9B`, `$A5`, `$AB`, `$AF`, `$C7-$C8`,
+  `$CA-$CB`, `$D4`, `$D6-$D9`, `$DD` and `$DF` (Attack is `$3A`), clears
+  `DA82-DA87`, and stores type 2 for enemy targets (`DB89` >= 4) or type 3 for
+  party targets; `C863` bit 1 swaps the sides. `$84-$87` (the summon skills)
+  select type 4. Entry 5 (`$4B1B`) runs one step on every fifth call (`DA34`)
+  and dispatches `DA83` through `$4B44`. Type 2 (`$4B6A`) erases and redraws the
+  target portrait twice (`$4E3C/$4E1F`, positions `$50FF`, tile bases `$5109`);
+  type 3 (`$4C02`) writes SCY 2, 0, 2, 0 and skips Surge (`$81`). `DA82=1`
+  marks completion, and `$50:$5EF9` keeps the battle text waiting until then.
+  The native port queues one animation per target whose HP fell during an
+  action and plays it when that action's message page is shown. It assumes
+  entry 5 runs once per frame and that the message box does not scroll with
+  SCY. Multi-hit skills animate once per target. Types 4-13 (`$4C4A` palette
+  flash and the later routines in the `$4B44` table) are not translated.
+
+- `tools/rom_lz.py` translates the stream format read by ROM0 `$1627` and the
+  overlapping copy loop around `$15A5`. Streams use a bank-local pointer table,
+  three-byte header, marker, and absolute 12-bit source offsets. Extended copy
+  lengths wrap in eight bits; zero counts as 256. Sources below the destination
+  window produce zero. Gate extraction decodes 254 unique screen streams.
+- Gate screen tables `$16:$7896` / `$16:$7A96` select layouts. Native collision
+  samples the bottom-right tile of each 16-pixel cell in the 32×16 tile buffer.
+  A sampled ID below `$30` blocks movement; `$34–$37` and `$38–$3B` select
+  distinct encounter drains. Screen-edge crossings and pickups skip the drain.
+- The native carve consumes `MazePieceTable`, `MazeCellOrder`, `MazeShapeModes`,
+  encounter-pool maze size, and mode-2 patterns. Visit/constraint/refit structure
+  follows the reference. RNG calls, arrival choice, stairs, and loot placement
+  have not been matched against an emulator trace. Reachability alone does not
+  establish byte accuracy.
+- Item records `$03:$71DA` and names `$41:$48E7` supply field powers, consumption
+  chances, prices, and flags. Battle item effects read skill `item_id + $AF`.
+  Supported effects cover healing, MP, cures, revival, stat seeds, and escape.
+- Ordinary enemy targeting uses bank `$58:$441B`'s front-slot bias: three living
+  party members roughly 50/33/17 percent; two roughly 66/34. Individual skill
+  targeting modes and enemy finishing tactics still need matching.
+- First-gate boss recruitment uses the `$14:$4897` fight/join EID pair. Creation
+  applies the stat scaler and cap offset described below.
+
+## Early field graphics and travel
+
+`tools/extract_graphics.py` and `tools/emit_graphics.py` read the canonical
+ROM directly; binary assets are generated in Cargo's ignored `OUT_DIR`.
+Normal-room descriptors are ROM0 `$26DD` (8 bytes each); room/screen/state
+pointers are `$0B:$4B43`. Initial-state layout streams decode to 32×16 tiles;
+the visible area is 20×16. Common tiles `$80–$AF` come from `$29:$1D`.
+Collision samples each cell's bottom-right subtile against the descriptor's
+threshold. NPC and door lists retain their authored positions.
+
+The CGB attribute chain starts at `$17:$476F`. Each screen's initial-state
+record supplies an attribute stream and palette pointer. Attributes pack the
+left palette in the high nibble and right in the low nibble. RGB555 colors
+are expanded to RGB888 without an LCD color-correction filter. Object palettes
+come from `$17:$5615`.
+
+NPC sheets resolve through ROM0 `$2ADF`; their six-frame metasprites resolve
+through `$05:$407F`, with the palette OR at `$05:$4152`. Each piece supplies
+signed Y/X, tile, and attributes; flips, transparency, and per-piece palettes
+are applied during extraction. Terry uses NPC draw ID `$5E` over `$2F:0`.
+Shared heads and alternate legs are read from metasprite records, rather than
+assuming that every frame occupies four consecutive tiles. Props with fewer
+than six frames cycle within their actual pointer table.
+
+NPC aliases `$E0/$E1–$E3` resolve to Terry / the current party, matching
+`$0B:$4839`. Starting monsters use draw IDs `species+$10`, sheets from `$0B:$4974`, layout
+records from `$10:$407F`, and palette ORs from `$10:$417F`. Supported field
+species are Slime, Dracky, Anteater, Healer, Snaily, and BoxSlime. These use
+actual field art in the party and follower trail. Battles use the separate
+species portrait and palette tables described above.
+
+Beginning's maze sheet is `$28:$0D`; its BG palette is selected by
+`$17:$51F5[13]`. Each saved cell selects layout `$16:$7896/$7A96` and packed
+attributes `$17:$5215/$5415`; stairs overlay tiles `$3C–$3F`. Save 13 appends
+room ID, presence/shape flags and 16 cell bytes after save 12's fields.
+Legacy mode still writes save 12 and its C++ fixture remains byte-identical.
+Loading through the title screen adopts the new ROM field mode while retaining
+an older dungeon's existing collision layout.
+
+Opening assets include normal maps 0–31, Bedroom `$2F`, Room of Beginning
+`$23`, and boss room `$30`, with extracted room states rather than only state 0.
+Legacy journeys retain their convenience travel; story journeys use the authored
+exits, guards, interaction spots and event scripts. SDL checks render every
+included state. The opening route test walks Bedroom → Well → GreatTree →
+Castle → Farm → Castle (two Herb chests) → Gate Hall → Beginning → every maze
+floor → Hale, then exercises the combat victory callback and return to the King.
+Random battles are suppressed in this route test; combat has separate tests.
+
+## Opening event translation
+
+`tools/extract_story.py` resolves all 2,560 original text IDs through ROM0
+`$0AD9`'s handler cascade. The small lookup routines are evaluated offline to
+extract text pointers; the application executes native event handlers, not CPU
+instructions. Runtime commands use `$04:$5620`'s dispatch table and the original
+words in banks `$0C–$0F`. Per-map script tables start at `$41BA + map*2` in the
+selected bank. Flag bits are **MSB first**, matching ROM0 `$26D5`.
+
+Bedroom entry is `$0E:$4336`, with screen 4/5 branches. Closet command `$17`
+swaps tile pairs at `$9380/$9360` and `$9600/$9620`. Command `$24` consumes an
+additional patch pointer and applies `$D8` newlines / `$D9` termination. Jump
+and closet motion tables come from `$04:$4770/$485D/$4892/$4C6B/$4CA5`.
+Wake-up command `$4C` waits for a newly pressed direction (`$04:$68A1`).
+Command `$0D` writes Milayou's X-coordinate low byte before she enters the
+kidnapping scene. The coordinate at NPC record offset `$18` is a pixel center
+(`$04:$5968/$467B`). Commands `$1D/$1E` lock and release automatic facing
+during scripted moves (`$04:$5D4B/$5D53`).
+Unconditional jump `$14` must skip later scenes, not fall through. Warp `$0F`
+and `$3B` coordinates are pixels, not screen indices. First PICK UP sets flag 7,
+as verified at `$12:$4EDE`; the King sets flag 8 and unlocks both Herb chests.
+
+Boss script `$0E:$4E5C` invokes encounter 11 through command `$5A`. The native
+victory callback recruits the configured join EID, then resumes the event so
+Watabou returns Terry to the King. Script state, actors, pending motion, current
+text and flags are encoded in bounded format-14 snapshots. Early scenes allow
+an empty party; legacy save formats continue using their prior layouts.
+
+The opening command path includes original eighth-frame waits (`$09`),
+single-frame waits (`$4D`), three-of-four-frame scripted movement, the additional
+jump/spin tables, and the blinking/curved entrances described below. Later
+services and commands remain incomplete; reaching the opening boss does not
+establish full-ROM accuracy.
+
+The upstream [room-format reference](https://github.com/banner88/dwm1_disassembly/blob/master/documentation/ROOM_DATA_FORMAT.md)
+and [gate-rendering notes](https://github.com/banner88/dwm1_disassembly/blob/master/documentation/GATE_GENERATION.md)
+provided table leads; the extractor reads and validates the supplied ROM.
+
+## UI assets and native windows
+
+The display text font is read from `$4F:$4010 + code×16` (256 2bpp tiles).
+English ASCII is mapped to its ROM glyph codes; unsupported Unicode displays
+as `?`. UI messages wrap at 18 characters and advance three lines per native
+page. No font scaling or synthetic glyph shapes are used for these windows.
+
+Indexed stream `$2E:0` supplies 48 UI tiles: window `$FA–$FF` correspond to
+sheet offsets 42–47; horizontal edges `$EE/$EF` correspond to offsets 30/31.
+The native window painter places those pieces on an 8-pixel grid. ROM layout
+streams `$07:$704D` and `$50:$6ED2` provided the field and battle command-box
+structure: INFO/ITEM above SKIL/OPTN, FIGHT/ITEM above PLAN/RUN. The native
+SKIL action remains at PLAN's position and is labeled accordingly. Full
+original PLAN/ATK/SKIL/DEF semantics are not claimed.
+
+Native field menus preserve the underlying exploration scene and route into
+existing party/item/skill screens. SAVE from the menu retains dungeon location;
+Escape returns through windows instead of immediately leaving the dungeon or
+quitting from the farm. Battle arrows follow the visible two-column geometry.
+Story dialogue reveals characters at the ROM's default two-VBlank cadence
+(`$00:$07DB`). Confirm during the reveal fills the current native page.
+The original screen-specific menu font and complete window tile maps remain
+partially translated. Table leads came from the upstream
+[text-system reference](https://github.com/banner88/dwm1_disassembly/blob/master/documentation/TEXT_SYSTEM.md);
+font and border pixels are extracted from the user's canonical ROM.
+
+## Physical damage and recruitment translations
+
+`src/combat_rules.rs` translates the ordinary physical arithmetic at
+`$52:$60D7–$61A8`: defense-halving, low-damage branch, spread/jitter from one
+RNG word, zero-damage retry bit, and the third-slot 80-percent modifier.
+Critical hits, supported physical-skill modifiers, evasion, and stat changes
+are translated below.
+The arithmetic matches bounded original-byte execution in 3,600 cases.
+
+Bank `$54:$55BB` is the post-battle join decision. `$5683` accepts tier 0,
+refuses tier 7, otherwise compares a scaled score with a random value 10–100,
+then applies a separate 90-percent gate. `$560E` is the uncaught-species scale;
+`$5655` is the previously-caught scale. Both paths and the decision match the
+native translation in 2,512 original-byte cases. `$CA94` is indexed by species;
+creation sets its bit at `$14:$4152`, so this tracks caught history. Capacity
+comments in `bank_054.asm` are misleading.
+
+The join score starts at 10 (`$51:$432A–$4334`, direct writes to `$DB83/84`).
+A direct-write scan alone misses feeding: `$52:$5940` writes through HL and adds
+record **enemy power** (+15), capped at 1600. BadMeat `$52:$59B8` adds 5 capped
+at 1024. These paths match in 90 cases, including wrap/cap boundaries. Earlier
+claims that bank `$58:$5C0B` computes the bonus are wrong: that routine selects a
+message subject. `$58:$591E` is the food-message path, not the score update.
+
+Native victory now runs the join decision and records caught history. Feeding
+is available from ITEMS. Food status eligibility, all other score writers,
+full creation state, and original hero-item turn scheduling still need matching.
+Normal stat updates do not automatically imply a join-score change: the calls
+to `$52:$5BD1` must be traced in context (HP healing, MP healing, and cures).
+
+## Round ordering, DEF/AGL, and accuracy
+
+`$58:$5662` builds an agility key using `span = 1 + AGL/4 + AGL/16` and the
+low ten RNG bits. Its repeated subtraction preserves a remainder equal to the
+span. `$5537–$5564` adds action priorities and floors ordinary keys at two.
+SquallHit receives two `$200` additions; PsycheUp ends at one. The translated
+key matches 2,819 original-byte cases, including low-stat priority boundaries.
+
+The native engine collects commands for all living party members, chooses the
+enemy command, then sorts keys descending. Equal keys retain slot order.
+Conditions and resources are rechecked on execution; victory, escape, or defeat
+cancels the remaining actions. Status timers tick once at round end. Item plans
+store item IDs so prior consumption cannot invalidate bag indices. This is still
+a native scheduler: original hero-item slots, wild encounter formations, exact RNG
+sequencing, and the original sorter's unusual extra-pair behavior are not ported.
+
+DEF movers `$52:$5DFC/$5E3E` and AGL movers `$5EB4/$5F08` operate on current
+values using half the base stat, not percentage stages. DEF can reach zero; AGL
+floors at one. Buff limits differ by side (2× enemy, 4× party), with DEF 999
+and AGL 511 limits and the original cap-order quirks. These match 2,804 byte
+cases. The stat-debuff rank ladder `$52:$6710` matches 4,096 cases including
+flags5 `$40/$80`. Native stat casts currently use the ordinary flags5 path.
+Upper/Increase now raise DEF; changes persist independently of ailments.
+
+`$53:$5747–$57F5` tests airborne blocking, attacker accuracy marks, SideStep,
+and natural agility dodge against a shared RNG word. Surround misses on low
+byte `<160`; SandStorm/Radiant miss on high byte `<96`. Natural dodge thresholds
+are 2, 8, or 43 out of 256 for AGL `<32`, `<448`, or higher. SideStep's even-low-byte
+gate falls through to ordinary dodge on odd bytes. The complete gate matches
+9,144 original-byte cases with RNG, target eligibility, agility access, and
+presentation helpers stubbed. Native physical attacks use decoded flags7/flags8
+and separate persistent accuracy marks. SideStep and airborne states are tested
+in the pure gate but not yet represented in native battle state. The native
+incapacitation check uses supported ailment IDs; the complete ROM flag model and
+pre-gate DB42 guard state still need translation.
+
+Follow-up on that pre-gate: `$53:$5640–$5677` indexes `$DB42` with the current
+`$DB89` actor/target slot and checks bit 7 before entering `$53:$5747`'s normal
+accuracy pipeline. When set, control takes the early presentation branch
+(`$C823 = $6E`) and returns without running the ordinary gate. This confirms
+that `$DB42` carries a per-slot guard-like state which can prevent an attack
+before accuracy/evasion. At `$50:$5FCF–$5FD8`, a loop clears all eight `$DB42`
+bytes at round setup, so the state is round-scoped. Bit 7 is the evasion
+tendency's "easily dodges" flag described below.
+
+Save format 12 appends accuracy marks after format 11's queued commands and
+format 10's modified stats. Versions 1–11 remain readable. Versions 9–11 have
+explicit migration regressions; old accuracy ailment 8 becomes Surround because
+those formats did not distinguish its source.
+
+## Monster tendencies and `$DB42` round flags
+
+Each enemy row's bytes 17–20 (previously recorded as `ai_weights_raw`) are four
+per-monster tendencies. Enemy loading copies the row to `$DA18`, and `$51:$48EF`
+places `$DA29/$DA2B/$DA2A/$DA2C` into the per-slot arrays `$DC44` (physical),
+`$DC4C` (status), `$DC54` (support) and `$DC5C` (evasion). Joined monsters keep
+them at record `+$25..+$28` in row order (`$14:$41FB–$4234`); each one is scaled by
+`$14:$47FD`, the 8-bit form of the 205..256/256 creation roll.
+`$80` is neutral.
+
+After each command is fixed, `$58:$5478` calls `$5A40` and `$5BA1`. Each pass
+draws its own RNG byte and returns early for incapacitated actors, and also for
+slots ≥3 unless `$C86C` (link play) is set, so ordinary enemies never roll.
+Pass 1 classifies the command (`$5A83–$5AEC`). The "high" ladder
+`$5B25` gives 1/2/4/8 out of 256 for values `$81/$A2/$C3/$E4` and above. The
+"low" ladder `$5B63` gives 2/4/8/16 for values below `$80/$60/$3F/$1E`.
+A hit ORs one bit into `$DB42[slot]`:
+
+| Bit | Source | Message | Effect |
+|---|---|---|---|
+| 0 | physical high: Attack, `$44–$4E`, Bi/QuadHits, SquallHit, `$67–$69`, `$D6–$D8` | `$67` full force | `$53:$589B` takes the critical path without the species roll |
+| 1 | physical low: `$8D/$8E/$90` guards | `$68` fear boosts guard | `$53:$5A32` halves damage again after a target guard applies |
+| 2 | status high: 34 status/debuff skills | `$69` focuses energy | `$52:$6ADC` lands the effect unless the target rank is 3 |
+| 3 | status low, pass 2: BladeD | — | `$52:$7C27` (not traced further) |
+| 4 | support high: heals, cures, revives, Surge, `$93–$95` | `$6B` celestial light | `$53:$4A10` skips MP deduction |
+| 5 | support low: Dodge `$8C` | `$6A` counters | `$53:$511E/$53DC/$5571` counter path |
+| 6 | evasion high, pass 2: spells `<$12`, Attack, `$44–$51`, `$55–$69`, `$D6–$D9` | `$6D` battle cry | `$53:$59CF` adds half the damage; criticals and breath reach it too |
+| 7 | evasion low: SideStep, or forced by `$DB07 & $0C` | `$6E` easy dodge | `$53:$5652` blocks the attack before accuracy |
+
+A `$DB06 & $0C` actor state suppresses both passes. The write-back at `$51:$4B1E`
+raises a surviving party member's evasion tendency by one, saturating at `$FF`,
+when `$DB55` is zero.
+
+The two passes, both ladders, battle cry and the focus gate match 45,168 + 1,020
++ 1,024 original-byte cases (`tests/test_rom_tendency.py`). Native battles store
+tendencies per monster, roll both passes for party commands, and apply bits 0, 2,
+4 and 6 with their messages.
+
+Guards now make bits 1 and 3 reachable natively; Dodge and SideStep remain unusable,
+so bits 5 and 7 are still never produced.
+
+Still unverified or approximate:
+- The `$DB06/$DB07` state bits are not mapped to native ailments.
+- `$DB55` is overloaded, so evasion growth is applied on ordinary non-arena
+  victories.
+- Bred offspring and older saves use neutral tendencies; the ROM's breeding
+  inheritance for these bytes has not been traced.
+- Gift monsters, including the starter, copy their row without the creation roll.
+- Native RNG order differs from the ROM.
+
+## Guards and the BladeD counter
+
+`$52:$4C81` runs Defence `$8D`, StrongD `$8E` and BladeD `$90`. It writes guard type
+`action − $8C` (Defence 1, StrongD 2) or 4 (BladeD) into `$DB09` bits 0–2 and keeps
+the high nibble, which holds the cover partner. The only bulk clear is battle
+setup `$51:$549B`/`$54B4` (zeroing `$DB02–$DB41`), and no other `$DB09` writer
+exists. So a guard lasts the rest of the battle until another guard overwrites it;
+Dodge writes type 0. This conclusion is static and was not confirmed in an
+emulator.
+
+`$53:$59EC–$5A42` applies the target's guard after battle cry. The test uses skill
+record byte 7 (`$DCFD`, the port's `flags7`):
+- **Types 1 and 3:** halve damage that has bit 0 set (Attack, spells, breaths).
+- **Type 2 (StrongD):** divides that damage by ten (`$1E0D`).
+- **Type 4 (BladeD):** halves only bit-7 (physical) damage.
+
+A guard that applied is halved again by the target's round bit 1 ("fear boosts
+its guard"). Type 0 instead doubles bit-7 damage when `$DB08` bit 2 is set (not
+skills `$3C/$3E`); that state is not ported. `$52:$5AF6` is a second reader for
+another damage path; it halves for types 1/3 and divides by ten for type 2,
+without the record test.
+
+Counter order: `$52:$6ECF` checks the target before the ordinary damage call
+`$53:$11`. The incoming attack must be bit-7 (physical), the target must have
+BladeD, and it must be the first hit (`$DD6E = 0`). Control then goes to
+`$52:$7BEC` instead of the normal call. There the counter succeeds when the RNG
+byte is even, or always with round bit 3 (fierce, message `$6A`), unless half the
+handler's damage is zero. Messages are `$D5`/`$D6`.
+
+On success, `$7CA9` halves `$DB56` in place and subtracts it from the attacker's
+HP. Both outcomes then reach group 5 (`$6F56`, the normal damage call). The attack
+therefore still lands with its handler damage halved by the counter, and BladeD's
+physical halving applies on top. Bank `$57:$4B90` raises an enemy AI weight while
+an opponent guards (types 1, 3 or 4); the native AI does not model it.
+
+The guard reduction matches 19,584 original-byte cases and the counter gate
+6,144. Natively, both sides can use the three guards. Party guards are kept on
+each monster and reset at battle start; opponent guards use snapshot value 11 of
+each opponent slot. Mid-battle saves add an optional `WARDS` trailer.
+
+The guard skill `$8D` was previously handled as the DEF-lowering spell `$1D`
+because both are named "Defence", so it lowered the caster's own DEF. Stat-skill
+checks now use skill IDs.
+
+Approximations:
+- When a counter knocks out the attacker, the native attack stops. The ROM's
+  `$7D22` defeat path is not traced.
+- Guard messages are native text.
+
+## Critical hits and physical skills
+
+Species critical bytes come from `$53:$4025` (party) and `$4102` (non-link enemy),
+221 bytes each. `$5ED9` turns raw 0/1/2/3 into thresholds 0/1/2/4 out of 256.
+Flags8 bit4 enables the ordinary roll. Native attacks and supported physical
+skills use these tables; modifiers for guaranteed-critical and TwinHits state
+remain unimplemented.
+
+Critical damage `$53:$5941–$5977/$5D73` replaces the ordinary handler result
+with ATK (half ATK for QuadHits). With `q=ATK/10`, the low ten RNG bits are
+reduced by repeated subtraction while greater than q. Even remainders add
+half the remainder; odd remainders subtract it. Small ATK with q zero remains
+unchanged. Defense, ordinary skill multipliers, and the rear-slot physical
+reduction do not enter this replacement. Both the gate and replacement match
+7,304 original-byte cases, including every species, both sides, low-stat edges,
+and 16-bit wrap. EvilSlash `$52:$4683` separately rejects RNG bytes below 160
+for mobile targets and guarantees the critical path against helpless targets;
+its gate matches 512 cases with target-eligibility helpers stubbed.
+
+`$52:$462F` multiplies TwinSlash/PsycheUp damage by 1.5 with truncation;
+SquallHit `$4897` uses 80 percent. Elemental slashes `$6298–$62DB/$6782` use
+integer ladders: ordinary ranks 0/1/2/3 give `d+d/4+d/16`, `d+d/8+d/32`,
+`d/2+d/4`, and `(d*6/10)/2`. The target guard-row flag is not represented yet.
+Family cuts `$6304–$6380` apply 1.5× against the matching family. MetalCut
+`$62DC` applies 1.5× plus one against a metal body. These replace earlier
+percentage approximations and missing family bonuses.
+
+BiAttack/QuadHits `$4798` calculate each ordinary hit with ATK/2+ATK/4 and
+ATK/2+ATK/8 respectively, then restore ATK. The driver at `$6F83/$6F71`
+ends after two/four passes. Native execution rolls each pass independently and
+charges MP once. BiAttack keeps a living target and re-picks after a knockout;
+QuadHits picks uniformly from living opponents every pass. Victory/party defeat
+ends the loop immediately. Multi-enemy party targeting remains unavailable.
+The supported skill arithmetic matches 3,360 original-byte cases with normal
+damage, presentation, and percentage-math services stubbed. Native tests cover
+MP cost, zero damage, critical replacement, knockout retargeting, and early stop.
+
+PoisonHit `$67`, NapAttack `$68`, and Paralyze `$69` share Attack's `$4625`
+damage handler. Native combat now deals damage before attempting the ailment
+on a surviving target. `$52:$6749/$6825` uses byte thresholds 191/127/63/0,
+with an alternate amplified-target ladder; both rows match 2,048 cases. The
+ordinary native row is active. Boss Paralyze vetoes only its secondary effect.
+Native ailment coexistence, duration/recovery, complete boss-protection flags,
+original RNG sequencing, and the full charge/guard/post-calc pipeline still differ.
+
+## Joined-monster creation
+
+`$14:$4821` multiplies a stat by `(205 + (RNG byte mod 52)) / 256`, truncating.
+The factor-256 case returns the original value. This is approximately 80–100
+percent, with the original byte-modulo bias preserved. The scaler matches
+original-byte execution in 2,048 cases, including every RNG byte and 16-bit
+value boundaries. Multiplication and 8-bit division helpers are external stubs
+in that test; the source sequence and result-byte selection execute as ROM bytes.
+
+The creation path from `$14:$4158` calls it for HP, MP, ATK, DEF, and INT.
+Agility (`$41E3–$41EC`, field `$CB1D`) is copied without calling the scaler.
+HP/MP current values are then initialized from their rolled maxima. Native HP
+has a minimum of 1 to preserve a valid monster even for synthetic one-HP rows.
+
+`$14:$4283–$42A1` varies the species level cap by `RNG byte mod 5 − 2`.
+Native individual caps are bounded to 2..99. Remaining differences include
+creation RNG sequencing, wildness/personality, full inherited state, and original
+skill initialization. The native starter still follows its existing starter path.
+
+## Wards: Barrier, TwinHits, MagicWall and Ironize
+
+Bank `$52`'s per-skill handler table sits at `$4011 + 2*id` and is dispatched
+from `$6CB2` through `rst $08`. The four battle-long wards are slot bits:
+
+| Skill | Handler | State | Consumer |
+|---|---|---|---|
+| Barrier `$24` | `$43C0` | `$DB04` bit 2, all four slots of the target side | `$5539` halves `$DB56`; only called by the fire/ice breath handlers `$4932`/`$493C` (`$5C–$63`) |
+| TwinHits `$25` | `$43FB` | `$DB03` bit 2 of the target | `$53:$5919` doubles `$DB56` for flags8-bit-5 actions and jumps to `$59C3`, skipping the critical stage |
+| MagicWall `$26` | `$4415` | `$DB05` bit 6 of the actor's side | resistance ladder `$6710` picks `$680F` |
+| Ironize `$2A` | `$447F` | `$DB07` bits 6–7 = 3 | `$53:$56E8` blocks flags8-bit-2 actions with message `$BA`; `$50:$6B2C` counts down |
+
+Ironize covers the target's whole side, except outside link play when the
+target is an opponent slot (bit 2 of `$DB89`); then only that slot turns to iron.
+`$5844` exempts HighJump (`$42`) only while its actor is not airborne
+(`$DB06 & $0C`). The countdown at `$50:$6B2C` runs before the sleep and paralysis
+checks. Every nonzero count skips the turn. The turn on which 1 becomes 0 prints
+`$DD` ("Ironize wears off!") and is still skipped. CallHelp/YellHelp and
+Sacrifice have separate blocked paths that the port does not need yet.
+
+The status checks `$5C8F–$5EB4` call focus `$6ADC`, then a ladder. `$6710`
+serves Sleep, StopSpell, Surround, Radiant, LushLicks, RobMagic/RobDance/OddDance,
+Sap/Defence and Slow/SlowAll. `$6749` serves SleepAll, SleepAir, SandStorm,
+PanicAll, PaniDance and SickLick, selected by the `cp $15/$72/$7A` tests at
+`$5CAE`, `$5CF5` and `$5DEC`. Each ladder lands when the RNG byte is below a
+threshold for ranks 0, 1 and 2 (rank 3 always fails):
+
+| Ladder | Rank 0 | Rank 1 | Rank 2 |
+|---|---|---|---|
+| `$67EC` | always | `$D8` | `$7F` |
+| `$680F` | always | `$BF` | `$66` |
+| `$6802` | always | always | `$BF` |
+| `$6825` | `$BF` | `$7F` | `$3F` |
+
+`$6710` uses `$680F` with bit 6, `$6802` with bit 7, and `$67EC` otherwise. `$6749`
+uses `$67EC` with bit 7 and `$6825` otherwise, so it ignores MagicWall. The
+writer of `$DB05` bit 7 has not been identified, and the port treats it as clear.
+Ailments outside these checks keep the native 75/50/25% approximation of `$6825`.
+
+`tests/test_rom_wards.py` executes `$56E1`, `$6B25`, `$5539`, `$5916`, `$6710` and
+`$6749` against the native rules. Natively, wards live in `Wards` on each party
+monster and in opponent snapshot values 11–15. They reset at battle start.
+
+## Validation
+
+The native runtime and probes are now Rust. The original-byte Python oracles
+are retained independently of the implementation language. `make check` invokes
+Cargo tests plus those oracles and a headless SDL screen/font smoke test.
+See [Rust migration notes](RUST_MIGRATION.md) for save-format compatibility checks.
+
+
+`make check` runs synthetic LZ edge cases and native gameplay regressions in a
+temporary directory. Native checks cover 1,000 generated floors, save migration,
+mid-round battle resume, party actions, targeting bias, recovery, item pickup/use,
+roster limits/storage, first-boss joining, persistent caught history, and feeding. Gameplay checks establish native invariants. The bounded test CPU executes
+original arithmetic routines with fixed RNG and external-service stubs; it does
+not reproduce the full battle engine. Unsupported CPU instructions fail explicitly.
+
+## References
+
+- [Gate generation](https://raw.githubusercontent.com/banner88/dwm1_disassembly/master/documentation/GATE_GENERATION.md)
+- [Item records and other structures](https://raw.githubusercontent.com/banner88/dwm1_disassembly/master/documentation/DATA_STRUCTURES.md)
+- [ROM0 decompressor](https://raw.githubusercontent.com/banner88/dwm1_disassembly/master/disassembly/bank_000.asm)
+- [Join decision](https://raw.githubusercontent.com/banner88/dwm1_disassembly/master/disassembly/bank_054.asm)
+- [Monster creation and join redirects](https://raw.githubusercontent.com/banner88/dwm1_disassembly/master/documentation/MONSTER_DATA.md)
+- [Battle skill and scheduling research](https://raw.githubusercontent.com/banner88/dwm1_disassembly/master/documentation/BATTLE_SKILL_SYSTEM.md)
+
+## NPC behavior, fades and shops
+
+NPC type dispatch is `$06:$4043`. Type 1 rotates every sixteen field updates;
+type 7 restores its authored facing on eighth-frame updates. Patrol types
+2–5 and 8–10 read their actual signed steps, target offsets and axes from the
+routines at `$4100/$416D/$41FA/$42B5/$438E/$43FD/$446D`. Ordinary turns pause
+for sixteen alternate-frame updates. NPC walking frames are independent of
+Terry's previous walk frame. Random-walking types outside the opening remain
+untranslated.
+
+Event `$09` waits on `C8A4 & 7 == 0` (`$04:$41C8`); `$4D` waits every frame
+(`$04:$43DB`). Scripted movement skips phase 1 of each four-frame cycle
+(`$04:$42EC/$463F`) and completes X before Y. The application clock uses
+70,224 / 4,194,304 seconds per VBlank. Arrival `$14` follows `$04:$4D27/$4D5C`:
+its 255 alternate-frame blink counter is preserved. Arrival `$15` reads one of
+the four 80-word arcs at `$4DF3/$4E95/$4F37/$4FD9`, moves X by -2 per update,
+and starts at `(10-distance)*8+1`, rather than treating distance as a target X.
+
+CGB fades follow `$17:$4410/$4478`: five-level RGB555 steps, timed by the
+original speed byte. Outward fades raise each component to a minimum; inward
+fades add the decreasing component offset. Warps wait for the fade before
+loading the destination. The bedroom's `$3B` warp into GreatTree's well
+uses the separate shake and scanline-wave routine at `$06:$6BDC–$6E4E`.
+The native transition uses its displacement table and CG palette steps with
+the port's field bitmap and frame clock. The destination fades into view
+before the well event continues.
+
+GreatTree's arrival hall (map 8) cycles its lighting while the player is in it.
+`$01:$4EAA` advances the field frame counter `$C8A6/7` every frame, and map
+loading clears it (`$0B:$405E`). `$01:$60E7` skips the update during fades,
+pending warps and camera scrolling. Otherwise it dispatches by map through
+`$01:$6118`, where only map 8 has a routine (`$6220`). That routine writes the
+BG palette register `$C89B`, which `$17:$4272` applies to all eight CGB
+background palettes. `$D9CB` selects the pattern. Mode 0 steps through
+`$6258` (`D2 D2 D2 D1 C1 C1 C1 D1`) every 32 frames. Mode 1 indexes the
+32-entry table at `$6291` with `counter*3 >> 5`, from bright `E7` through
+normal `D2` to dark `C1` and back. Mode 2 stops the cycle. Map initialisation
+restores `$C89B/$C89C/$C89D` to `D2/D2/E2` (`$01:$41F8`).
+Palette writes use `$17:$440C`'s shade order
+`[1,2,0,3]`, so normal `$D2` is identity, `$00` selects paper, and `$FF` selects
+black. Indexed background/object assets preserve the palette information
+needed for separate BG and OBJ flashes. Fade/motion state survives format 14.
+
+Bazaar service 0 starts at `$09:$45F3`. Stock comes from `$476B/$4774/$477D/
+$4784/$478C`, selected by screen 0/2/4/5 or special room `$50`. Gold is a
+24-bit value at `CA4B–CA4D`; ROM0 `$241A/$24C3` caps it at 99,999. Script
+command `$33` grants gold. Native buy/sell confirms the item and quantity,
+validates funds/bag/currency limits, then commits the whole transaction. Resale
+`$09:$4BC8` pays `price - floor(price/4)`, except item IDs `$18–$1C/$25/$27`,
+which pay `floor(price/10)`; special room `$50` pays full value. Stock, prices,
+resale and dialogue are extracted; exact menu layout is still native.
+
+## Original sound playback
+
+ROM0 `$3331` initializes the sound engine; `$3473` updates it each VBlank.
+`$1AE5` requests background music and `$1B30` requests effects with the original
+one/two/three-channel splits. The local extractor isolates only the waveforms,
+engine, request wrappers and banks `$1C–$1E` into GBS resources. No gameplay
+code is present. System libgme interprets that audio driver and produces PCM;
+gameplay and sound-request orchestration remain Rust.
+
+Room music IDs come from `$01:$432D/$4373`; battle theme `$27` is requested
+at `$51:$4073`, and title theme `$24` at `$15:$412D`. Event `$41` saves the
+previous track; `$4B` restores it. Effect voice masks come from the original
+request records. Effect lengths are measured from complete playback, preserving
+rests rather than terminating at the first quiet interval. Native SDL output
+uses a bounded stereo queue and owns device/decoder lifetimes.
+
+Audio isolation tests compare PCM against the full cartridge resource through
+the same decoder, including one minute of tracks `$09/$9D`. This verifies the
+isolated data path, not the full live mix: sound-effect priority, shared-channel
+state, volume fades and battle cue timing still need direct comparison and
+translation. GameMusicEmu's chip model is not a claim of analog hardware identity.
+
+## Defeat and castle recovery
+
+`$50:$6559–$65DB` sets castle state `D92B=8`, returns Terry to pixel
+`(232,88)` (native cell `(14,5)`), divides carried 24-bit gold by two, and
+removes bag items whose record flag bit 2 is clear. This loss happens once;
+loading the pending recovery preserves the already adjusted bag and purse.
+The native story route now runs the original castle entry and text `$004E`,
+including palette flashes, roster restoration and the consolation Herb.
+Legacy sandbox defeat remains separate for existing saves and combat fixtures.
+
+Event `$27` (`$04:$5F5C`) and `$35` (`$04:$63BB`) both call roster restoration
+`$01:$4BC1`, covering the party and farm slots. `$27` previously refreshed
+actors instead of restoring HP/MP/status. Event `$26` (`$04:$5F52`) initiates
+fade/reload rather than refreshing actors immediately. An integration test
+covers a boss-party wipe, persistent items, odd gold rounding, save/load
+before recovery, the authored dialogue and restoration of farm monsters.
+
+## Original stepping and field camera
+
+The former free-pixel walker was incorrect: `$01:$4F70` bypasses new input
+while `FF90.0` is set, and `$01:$534C–$5374` clears velocity only at the next
+integer tile center. Collision/input are checked once per step, not against
+changing decorative subtiles mid-step. The port now follows this behavior,
+including `$00C0` 8.8 velocity, five-tick turn pauses, fractional-only initial
+ticks, delayed cell-entry callbacks, and completing a step after release.
+`tests/test_rom_walking.py` executes `$01:$4F70/$5277` unchanged with only
+presentation/probe calls stubbed; native position/carry/cell traces match
+78 input histories including changing keys during a step. Carpet regression
+checks use real mixed decorative tiles in Castle and Bedroom. Partial-step
+state/carry are stored in format 14 memory, without changing legacy layouts.
+
+`$0B:$40CE` initializes camera origins to screen multiples of 160×128 pixels.
+`$01:$4EFA` starts edge scrolling at relative center X <7 / >=153 or Y <7 /
+>=121. `$06:$62F6` selects a transition direction; scrolling advances eight
+pixels per update for twenty columns or sixteen rows. The native camera now
+uses canonical `FFB7–B8/FFBB–BC` and `C91D–C91F` registers. During script
+execution the current screen stays fixed; an actor's jump/movement no longer
+drags it. Remaining transition-phase details are tracked against the source.
+
+Immediate relative `$0A/$0B` and absolute `$10/$11` commands are blocking
+walks (`$04:$5860/$5898/$5A6F/$5AC5`), rather than teleports. Queued `$1A/$1B`
+moves progress while the VM waits; another actor's jump does not freeze them.
+Direction opcodes `$47/$48/$49/$4A` are up/down/left/right (the previous
+left/right/down mapping was wrong). The opening route test uses held controls
+through Bedroom, GreatTree, the King, Pulio, chests, gate floors and Hale.
+Combat outcomes have their own independent tests.
+
+The cartridge's opening starts Terry on the bed at `(48,192)` and returns
+control on the bed at `(48,208)`. The native opening starts the dance on the
+carpet, walks Terry along the aisle (`x=64`) to the bedside at `(64,208)` before
+showing his sleeping pose, and stops
+Terry at `(64,192)` after his horizontal exit. The first bedroom animates
+only the two flame tiles using local patterns `$4E/$4F` at 32-frame intervals.
+Queued dance moves use both update calls selected by `$04:$41A0–$41AD`.
+Forward probes and the save loader still accept the original landing
+for existing saves. Original 8×8 layouts, thresholds and tile patches supply town collision.
+Walking/standing frame delays come from `$02:$41D1/$41BF`; loader ticks add
+one to `$0B/$20`. Actor animation and edge-correction details remain under
+comparison. Runtime follower history is rebuilt after loading.
+
+
+## Expanded field assets, animation and gates
+
+The local emitter now includes authored maps 0–95 and their valid state variants,
+NPC sheets 0–95, and monster field sheets 0–214. Metasprite bounds are computed
+from all decoded frames; large bosses are no longer cropped to a 32×32 box.
+Terry's later poses require another tile load and are deliberately excluded from
+the ordinary six-frame sheet. Maps above 95 require a different lookup path.
+
+`$02:$400D` selects nine idle/walk/fixed direction programs per NPC from
+`$40E3`. `src/npc.rs` follows frame delays, terminator holds, permanent holds
+and hidden frames. `tests/test_rom_animation.py` compares 160 ticks for all
+96×9 programs against the original engine. Additional NPC cutscene tables
+`$09–$0C/$0E–$11` now implement spinning jumps, lifts and falls. `$0E` advances
+once every four updates; `$0C` decrements only the low X byte twice per update,
+including the Y-table terminator. `tests/test_rom_field_motion.py` checks these
+against the original handlers, as well as both Watabou entry arc directions
+`$15/$16` for nine distances and four height tables.
+
+Gate selection uses `C935`, all 32 eight-byte configurations at `$16:$70A6`,
+and fight/recruit records at `$14:$4897`. `$01:$69E1` selects encounter pools
+from bases at `$6A22` and depth bands at `$6A42`. Normal terrain selection follows
+`$16:$5FC0`'s inclusive cumulative thresholds. All 16 standard terrain sheets
+and palette sets are emitted. `tests/test_rom_gate_progression.py` verifies all
+32 gates over 99 depths and all 16 terrain rows over 200 input words. Native
+route checks cover the second portal, authored boss entrances, and the Dragon's
+princess dialogue, fight, recruitment and Watabou return event. This does not
+establish a complete main-story playthrough: tournaments, special floor variants,
+several optional services and wild encounter formations remain unfinished.
+
+Event `$29` (`$04:$5F9A`) grants an enemy-table monster to a free farm roster
+slot, leaving active party selection to the farm service. The opening test now
+checks Slib exists before visiting Pulio; gift tests check capacity and save/load.
+
+
+## Arena and main-story continuation
+
+Registration service 4 is `$09:$5B64`; its fees at `$5D23` are 0, 10, 50,
+100, 500, 1000, 5000 and 10000G. `CAB4` marks cleared classes. Reception offers
+G–D initially and C–S later; the original receptionist event enforces the Anger
+quest before permitting higher ranks. Room 6's background counter spot invokes
+the service, not a synthetic shortcut.
+
+`$04:$5D5B` prepares class/match enemy records: `224 + class*9 + match*3`,
+three consecutive rows, with special postgame rows 481–483. Arena room 93's
+script increments `D9CD` before battle; `D9CE` retains the registered class.
+`$1F` supplies the opponent/master field aliases, and `$20` starts a match.
+Outside the arena, `$20` instead uses `DA02` and `DA03/05/07` for authored teams;
+this distinction is required for Reflection's two Servants. Arena victory and
+withdrawal return to the original room events, which award rank flags/unlock
+counters. Arena matches give no experience or recruitment. Automatic tactics
+are a native approximation; original AI decision parity is not established.
+
+`tests/test_rom_arena.py` compares all 30 arena/finals team selections against
+unmodified `$04:$5D5B`. Native route tests cover all eight rank event chains,
+registration fees/cancellation, save/load, actual automatic wins and defeat,
+Anger's egg/BattleRex quest, Reflection's Servants/Terry/Dhuran sequence, the
+Starry Night finals, celebration, escort, homecoming, reunion and epilogue.
+A connected test additionally starts a fresh game, follows the opening, clears
+all ranks and mandatory gates, and reaches the credits/epilogue without setting
+progression flags directly. It uses location/resource fixtures and injected
+victories to skip grinding. This does not replace an uninterrupted manual
+playthrough. A G-class
+test wins all three matches through the combat scheduler without victory injection.
+
+Enemy teams retain independent states and initiative keys. Single-target menus
+and group skills address their own opponents. Group spells spend MP once.
+Enemy group magic addresses every living party member; group healing and
+stat support address the enemy team without charging the caster again.
+Team/registration/cinematic state survives the existing story snapshot; earlier
+save-format fixtures remain unchanged. Field battle loads use field coordinates.
+
+`$02:$4F85` supplies the Starry Night sky: streams `$5B:$1B/$1C`, tile patch
+`$02:$720E`, attributes `$3F:6`, palettes `$17:$69BD + 3*64`. The staff roll
+uses bank `$4C` text modes 5/6 and monster IDs `$5F:$43F4`. Credits return Terry
+to room 47 at the original center `(56,200)` (`$5F:$418A`). Cinematic page timing
+and the spirit-birth visual effect are native approximations. `$01:$6611` runs
+birth while room 8/state 7 is idle; its completion changes state to 8 and resumes
+the field event. Omitting this transition strands the ending before homecoming.
+
+Floor object kinds are selected from the first nine cumulative entries of
+`$16:$7326` rows. Kind 7 has gold subtype zero. `$01:$5AC5` gives 7–19G in tier 1,
+40–69G in tier 2, and `(pool+10)*depth*(50+RNG_byte%50)/100` in tier 3, using a
+24-bit intermediate. The Python oracle executes its multiplication/division
+helpers unchanged over 384 cases. Placement still uses native reachable cells.
