@@ -161,7 +161,14 @@ fn main() {
             "--physical-skill" => println!(
                 "{} {}",
                 r::physical_skill_attack(v[0], v[2] as usize),
-                r::physical_skill_damage(v[1], v[2] as usize, v[3] as u8, v[4] != 0, v[5] != 0)
+                r::physical_skill_damage(
+                    v[1],
+                    v[2] as usize,
+                    v[3] as u8,
+                    v[4] != 0,
+                    v[5] != 0,
+                    v.get(6).is_some_and(|&w| w != 0)
+                )
             ),
             "--critical" => println!(
                 "{} {}",

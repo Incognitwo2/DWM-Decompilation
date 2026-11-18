@@ -330,7 +330,7 @@ record byte 7 (`$DCFD`, the port's `flags7`):
 
 A guard that applied is halved again by the target's round bit 1 ("fear boosts
 its guard"). Type 0 instead doubles bit-7 damage when `$DB08` bit 2 is set (not
-skills `$3C/$3E`); that state is not ported. `$52:$5AF6` is a second reader for
+skills `$3C/$3E`); the port applies it to strikes on a Beserker. `$52:$5AF6` is a second reader for
 another damage path; it halves for types 1/3 and divides by ten for type 2,
 without the record test.
 
@@ -386,7 +386,9 @@ its gate matches 512 cases with target-eligibility helpers stubbed.
 `$52:$462F` multiplies TwinSlash/PsycheUp damage by 1.5 with truncation;
 SquallHit `$4897` uses 80 percent. Elemental slashes `$6298–$62DB/$6782` use
 integer ladders: ordinary ranks 0/1/2/3 give `d+d/4+d/16`, `d+d/8+d/32`,
-`d/2+d/4`, and `(d*6/10)/2`. The target guard-row flag is not represented yet.
+`d/2+d/4`, and `(d*6/10)/2`. A target under MagicWall (`$DB05` bit 6, tested
+by `$6782`) takes the `$683C` ladder instead: `d`, 85%, `d/2`, 0. Both ladders
+match the original bytes in `tests/test_rom_physical_skills.py`.
 Family cuts `$6304–$6380` apply 1.5× against the matching family. MetalCut
 `$62DC` applies 1.5× plus one against a metal body. These replace earlier
 percentage approximations and missing family bonuses.
@@ -396,7 +398,8 @@ ATK/2+ATK/8 respectively, then restore ATK. The driver at `$6F83/$6F71`
 ends after two/four passes. Native execution rolls each pass independently and
 charges MP once. BiAttack keeps a living target and re-picks after a knockout;
 QuadHits picks uniformly from living opponents every pass. Victory/party defeat
-ends the loop immediately. Multi-enemy party targeting remains unavailable.
+ends the loop immediately. Party multi-hits retarget the same way across a
+formation.
 The supported skill arithmetic matches 3,360 original-byte cases with normal
 damage, presentation, and percentage-math services stubbed. Native tests cover
 MP cost, zero damage, critical replacement, knockout retargeting, and early stop.
@@ -828,10 +831,15 @@ Implemented from static reading, without an executed oracle yet:
 
 Native approximations:
 
-- A party Call has no free roster slot, so the called monster strikes every foe
-  once and leaves.
-- MegaMagic uses the MP held before the cast; when the ROM deducts the cost is
-  unverified.
+- Calls (`$52:$4BD0`): a side that already called gets `$BB`; otherwise the
+  prayer fails from `$C0` up (`$CB`) and only success sets `$DB00` bit 2. `$6648`
+  builds the called monster (`$51:$05`-`$08`) in the caller side's slot 3
+  (`$DB88 & 4 | 3`) with the fixed command action + `$54` in `$DC3C`. The port
+  adds an opponent's called monster to its formation. A party Call has no fourth
+  battler, so the called monster strikes every foe once and leaves (`$D8`).
+- MegaMagic: `$53:$4A10` first takes the record cost (low byte at record +4 of
+  `$54:$4013`, 1 MP), `$52:$653E` reads the MP left, and `$52:$7B1A` empties MP
+  at the end of the action, as it does for Farewell.
 - Battle text outside the ailment paths is native wording; the ailment,
   cure, curse, poison and confused-turn messages come from bank `$4C`.
 - Link play (`$C86C`, `$C863`) is not modelled.

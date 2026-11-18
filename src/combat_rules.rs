@@ -87,13 +87,22 @@ pub fn elemental_slash_damage(d: i32, rank: u8, weakened: bool) -> i32 {
         _ => (d * 6 / 10) / 2,
     }
 }
-pub fn physical_skill_damage(d: i32, id: usize, rank: u8, family_match: bool, metal: bool) -> i32 {
+/// Elemental slashes `$52:$6298-$62DB` → `$6782`: a target under MagicWall
+/// (`$DB05` bit 6) takes the `$683C` ladder, otherwise `$6862`.
+pub fn physical_skill_damage(
+    d: i32,
+    id: usize,
+    rank: u8,
+    family_match: bool,
+    metal: bool,
+    magic_wall: bool,
+) -> i32 {
     if id == 0x3b || id == 0x56 || ((0x49..=0x4e).contains(&id) && family_match) {
         return i32::from((d + d / 2) as u16);
     }
     match id {
         0x55 => d * 8 / 10,
-        0x44..=0x47 => elemental_slash_damage(d, rank, false),
+        0x44..=0x47 => elemental_slash_damage(d, rank, magic_wall),
         0x48 if metal => i32::from((d + d / 2 + 1) as u16),
         _ => d,
     }

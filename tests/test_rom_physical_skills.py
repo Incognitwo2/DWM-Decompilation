@@ -9,7 +9,7 @@ from sm83_leaf import LeafCpu
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def original_skill(rom, attack, damage, skill, rank, family_match, metal):
+def original_skill(rom, attack, damage, skill, rank, family_match, metal, wall=0):
     cpu = LeafCpu(rom, 0x52)
     cpu.mem[0xDB88], cpu.mem[0xDB89], cpu.mem[0xDB8A] = 0, 4, skill
     cpu.mem[0xDCED] = 4
@@ -31,6 +31,8 @@ def original_skill(rom, attack, damage, skill, rank, family_match, metal):
     cpu.stubs[0x69D2] = lambda c: c.set_pair(2, c.pair(2) * 6 // 10)
     if 0x44 <= skill <= 0x47:
         cpu.set_word(0xDB56, damage)
+        # `$DB05` bit 6 (MagicWall) selects the `$683C` ladder.
+        cpu.mem[0xDB05] = 0x40 if wall else 0
         cpu.set_pair(2, 0xDB05)
         cpu.reg[7] = rank
         cpu.run(0x6782)
@@ -56,6 +58,12 @@ class RomPhysicalSkillChecks(unittest.TestCase):
         rng = random.Random(0x4798)
         cases += [(rng.randrange(1000), rng.randrange(1000), rng.choice(skills),
                    rng.randrange(4), rng.randrange(2), rng.randrange(2)) for _ in range(2000)]
+        cases = [(*case, 0) for case in cases]
+        cases += [(attack, damage, skill, rank, 0, 0, 1)
+                  for attack, damage in ((0, 0), (1, 1), (99, 17), (999, 999), (500, 777))
+                  for skill in range(0x44, 0x48) for rank in range(4)]
+        cases += [(rng.randrange(1000), rng.randrange(1000), rng.randrange(0x44, 0x48),
+                   rng.randrange(4), 0, 0, 1) for _ in range(500)]
         expected = [original_skill(rom, *case) for case in cases]
         run = subprocess.run([str(probe), '--physical-skill'],
                              input=''.join(' '.join(map(str, case)) + '\n' for case in cases),
@@ -63,4 +71,4 @@ class RomPhysicalSkillChecks(unittest.TestCase):
         actual = [tuple(map(int, line.split())) for line in run.stdout.splitlines()]
         self.assertEqual(len(actual), len(cases))
         for case, want, got in zip(cases, expected, actual):
-            self.assertEqual(got, want, f'atk/damage/skill/rank/family/metal={case}')
+            self.assertEqual(got, want, f'atk/damage/skill/rank/family/metal/wall={case}')

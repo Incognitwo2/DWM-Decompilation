@@ -1084,14 +1084,17 @@ impl Game {
                     .into_iter()
                     .any(|w| self.who_wards(w).has(ST_CALLED))
                 {
-                    result.push_str(&rom_line(0xcb, ""));
+                    // `$52:$4BE3`: the side already called (`$DB00` bit 2).
+                    result.push_str(&rom_line(0xbb, ""));
                     return;
                 }
-                self.update_wards(actor, |w| w.states |= ST_CALLED);
+                // `$4BEA`: the prayer fails from `$C0` up, and only success
+                // marks the side.
                 if self.rng.byte() >= 0xc0 {
                     result.push_str(&rom_line(0xcb, ""));
                     return;
                 }
+                self.update_wards(actor, |w| w.states |= ST_CALLED);
                 let name = CALLS[id - 0x84];
                 let row = ENEMIES
                     .iter()
@@ -1125,7 +1128,10 @@ impl Game {
                         continue;
                     }
                     let word = self.rng.word();
-                    let raw = rules::mega_magic_damage(self.spent_mp, self.who_level(actor), word);
+                    // `$53:$4A10` first takes the record cost (1 MP, `$54:$5249`);
+                    // `$653E` reads what is left; `$52:$7B1A` empties MP at the end.
+                    let left = (self.spent_mp - SKILLS[id].record_mp_cost).max(0);
+                    let raw = rules::mega_magic_damage(left, self.who_level(actor), word);
                     let amount = self.skill_damage_vs(id, raw, t);
                     self.damage(t, amount, result);
                 }

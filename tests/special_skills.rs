@@ -223,11 +223,37 @@ fn calls_summon_into_a_free_enemy_slot_once() {
             g.select_opponent(0);
             g.enemy_mp = 99;
             g.enemy_turn(&mut again, false, Some(Some(0x84)));
-            assert!(again.contains("ISN'T HEARD"), "{again}");
+            // `$52:$4C25`: a side that already called gets `$BB`.
+            assert!(again.contains("NOTHING HAPPENS"), "{again}");
             break;
         }
     }
     assert!(joined);
+    // `$4BEA`: an unheard prayer leaves the side free to call again.
+    let mut retried = false;
+    for seed in 0..60 {
+        g.start_battle(Some(2), false);
+        g.enemy_mp = 99;
+        g.rng = Rng::seeded(seed);
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(Some(0x84)));
+        if !text.contains("ISN'T HEARD") {
+            continue;
+        }
+        for again in 0..60 {
+            g.enemy_mp = 99;
+            g.rng = Rng::seeded(1000 + again);
+            let mut text = String::new();
+            g.enemy_turn(&mut text, false, Some(Some(0x84)));
+            assert!(!text.contains("NOTHING HAPPENS"), "{text}");
+            if text.contains("JOINED") {
+                retried = true;
+                break;
+            }
+        }
+        break;
+    }
+    assert!(retried);
 }
 
 #[test]

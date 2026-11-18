@@ -518,6 +518,8 @@ struct Guarding {
     berserk: bool,
     /// Target's `$DB42` bit 7 (SideStep's low-evasion roll).
     easy_dodge: bool,
+    /// Target's MagicWall (`$DB05` bit 6).
+    magic_wall: bool,
 }
 /// Messages `$93`, `$94` and `$90` (Barrier and MagicWall use [`veil_text`]
 /// or nothing).
@@ -700,6 +702,7 @@ impl Game {
             rank,
             matched,
             info.metal_body,
+            guarding.magic_wall,
         );
         // `$52:$6304/$6349/$633B` + `$6AC0`: family bonus via `$6979`.
         if (0xd6..=0xd8).contains(&id) && info.family == ["Slime", "Bug", "Plant"][id - 0xd6] {
@@ -932,6 +935,7 @@ impl Game {
             twin: a.wards.twin,
             iron: self.enemy_wards.iron,
             side_step: self.enemy_wards.has(ST_SIDE_STEP),
+            magic_wall: self.enemy_wards.magic_wall,
             berserk: self.enemy_wards.has(ST_BESERK),
             ..Guarding::default()
         };
@@ -974,6 +978,7 @@ impl Game {
             side_step: d.wards.has(ST_SIDE_STEP),
             berserk: d.wards.has(ST_BESERK),
             easy_dodge: flags & rules::ROUND_EASY_DODGE != 0,
+            magic_wall: d.wards.magic_wall,
         };
         if id == 0x3d {
             self.enemy_wards.states |= ST_BESERK;
@@ -1341,8 +1346,22 @@ impl Game {
                 };
                 for pass in 0..passes {
                     // A counter that knocked the attacker out ends the passes.
-                    if self.enemy_hp == 0 || self.party[actor].hp == 0 {
+                    if self.party[actor].hp == 0 {
                         break;
+                    }
+                    // `$52:$6F71/$6F83`: QuadHits takes a random living
+                    // opponent every pass; BiAttack keeps its target and
+                    // re-picks only after a knockout.
+                    if id == 0x51 || self.enemy_hp == 0 {
+                        let living = self.living_opponents();
+                        if living.is_empty() {
+                            break;
+                        }
+                        let slot = living[self.rng.index(living.len())];
+                        self.select_opponent(slot);
+                        if self.enemy_hp == 0 {
+                            break;
+                        }
                     }
                     self.strike_pass = pass;
                     let hit = self.party_physical_hit(actor, id);

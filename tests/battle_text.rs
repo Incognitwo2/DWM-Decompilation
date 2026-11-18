@@ -676,3 +676,67 @@ fn easy_dodge_blocks_strikes_and_a_counter_knockout_still_lands() {
     }
     assert!(seen);
 }
+
+#[test]
+fn mega_magic_pays_its_record_cost_before_reading_mp() {
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    g.start_battle(Some(2), false);
+    g.resolving_round = true;
+    let id = skill("MegaMagic");
+    g.party[0].level = 1;
+    g.party[0].mp = 1;
+    g.enemy_hp = 999;
+    g.rng = Rng::seeded(3);
+    g.use_skill(id, 0, false);
+    // 1 MP pays the record cost, so the sum is 2 × level alone.
+    assert!(999 - g.enemy_hp <= 2, "{}", g.battle_message);
+    assert_eq!(g.party[0].mp, 0);
+}
+
+#[test]
+fn party_multi_hits_spread_across_a_formation() {
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    g.resolving_round = true;
+    let quad = skill("QuadHits");
+    let mut spread = false;
+    for seed in 0..40 {
+        g.start_formation(&[2, 3, 4]);
+        for slot in 0..3 {
+            g.select_opponent(slot);
+            g.enemy_hp = 999;
+        }
+        g.select_opponent(0);
+        g.party[0].mp = 99;
+        g.party[0].stats.attack = 200;
+        g.rng = Rng::seeded(seed);
+        g.scene = Scene::Battle;
+        g.use_skill(quad, 0, false);
+        let hurt = (0..3).filter(|&s| g.opponent(s).hp < 999).count();
+        spread |= hurt > 1;
+    }
+    assert!(spread);
+
+    // BiAttack moves to another living opponent once its target falls.
+    let bi = skill("BiAttack");
+    let mut moved = false;
+    for seed in 0..80 {
+        g.start_formation(&[2, 3, 4]);
+        for slot in 0..3 {
+            g.select_opponent(slot);
+            g.enemy_hp = 999;
+        }
+        g.select_opponent(0);
+        g.enemy_hp = 1;
+        g.party[0].mp = 99;
+        g.rng = Rng::seeded(seed);
+        g.scene = Scene::Battle;
+        g.use_skill(bi, 0, false);
+        if g.opponent(0).hp == 0 && (1..3).any(|s| g.opponent(s).hp < 999) {
+            moved = true;
+            break;
+        }
+    }
+    assert!(moved);
+}
