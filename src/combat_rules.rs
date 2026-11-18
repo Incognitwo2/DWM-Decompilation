@@ -867,3 +867,36 @@ pub fn confused_action(mut roll: impl FnMut() -> (u8, u8), enemy: bool, special:
 pub fn confused_strike_lands(action: usize, byte: u8) -> bool {
     byte >= if action == 0x99 { 0x40 } else { 0xc0 }
 }
+/// `$53:$5BC6`: the variant a party target (`$DB89` < 4) gets of a result
+/// message shown with mode bit 3 (`$5469`/`$54AF`/`$54D2`/`$54EA`).
+pub fn party_result_message(id: u8) -> u8 {
+    match id {
+        0x82 | 0xcc | 0x88 | 0x8a | 0x86 | 0x8e | 0x95 | 0xb0 | 0xb2 => id + 1,
+        0xe8 => 0xe3,
+        0xb5 => 0xd2,
+        _ => id,
+    }
+}
+/// `$53:$5C07`: the variant of a failure message shown with `$5469` (mode
+/// `$88`), by the action (`$DB8A`) and whether the target is in the party.
+pub fn failure_message(id: u8, action: u8, party: bool) -> u8 {
+    match id {
+        0xca | 0xc9 if party => {
+            if action == 0x7d {
+                0xc4
+            } else {
+                0xc7
+            }
+        }
+        0xc3 if !party => 0xb8,
+        0xb6 if party => 0xb7,
+        0xb8 if party => match action {
+            0x6b..=0x6d => 0xc3,
+            0x6f => 0xc4,
+            0x70 => 0xca,
+            0x72..=0x74 => action + 0x53,
+            _ => 0xb8,
+        },
+        _ => id,
+    }
+}

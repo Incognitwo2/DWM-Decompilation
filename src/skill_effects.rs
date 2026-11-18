@@ -181,13 +181,13 @@ impl Game {
         f(&mut a);
         self.set_who_ailments(w, a);
     }
-    fn who_base(&self, w: Who) -> Stats {
+    pub(crate) fn who_base(&self, w: Who) -> Stats {
         match w {
             Party(i) => self.party[i].stats,
             Enemy(s) => ENEMIES[self.opponent(s).id].stats,
         }
     }
-    fn who_defense_agility(&self, w: Who) -> (i32, i32) {
+    pub(crate) fn who_defense_agility(&self, w: Who) -> (i32, i32) {
         match w {
             Party(i) => (self.party[i].defense(), self.party[i].agility()),
             Enemy(s) => {
@@ -304,11 +304,10 @@ impl Game {
                 a.clear(Ailments::CONFUSED);
             });
             let name = self.who_name(target);
-            result.push_str(&if before.asleep() {
-                format!(" {name} WAKES UP!")
-            } else {
-                format!(" {name} COMES TO ITS SENSES!")
-            });
+            result.push_str(&crate::battle::rom_line(
+                if before.asleep() { 0xdb } else { 0xdc },
+                &name,
+            ));
         }
     }
     /// Link battles (`$C86C`) are not modelled natively.
@@ -849,20 +848,31 @@ impl Game {
                 // `$DB05` bits 5/3: the next own turn is lost (`$53:$45B2-$45C6`).
                 // Ahhh (`$52:$4A03`) and SickLick (`$4AEA`) first refuse a
                 // monster already carrying their bit (`$548D`), before any roll.
+                // The refusal is silent; a failed roll shows `$B8` (Ahhh) or `$CA`
+                // (SickLick) through `$5C07`; success is `$A7`/`$A9`.
                 let bit = Ailments::stun(if id == 0x70 { 5 } else { 3 });
-                if self.who_ailments(t).has(bit) || !self.debuff_lands(t, id) {
-                    result.push_str(" BUT IT HAD NO EFFECT.");
+                if self.who_ailments(t).has(bit) {
+                    return;
+                }
+                let n = self.who_name(t);
+                if !self.debuff_lands(t, id) {
+                    let failure = if id == 0x70 { 0xb8 } else { 0xca };
+                    let party = matches!(t, Party(_));
+                    result.push_str(&crate::battle::rom_line(
+                        rules::failure_message(failure, id as u8, party),
+                        &n,
+                    ));
                     return;
                 }
                 self.update_ailments(t, |a| a.set(bit));
-                let n = self.who_name(t);
-                if id == 0x70 {
-                    result.push_str(&format!(" {n} SEEMS TO BE FEELING GOOD!"));
-                } else {
+                if id == 0x7a {
                     let (_, agility) = self.who_defense_agility(t);
                     self.set_who_defense_agility(t, 1, agility);
-                    result.push_str(&format!(" {n} GETS GOOSE BUMPS! {n}'S DEFENSE DROPS TO 1."));
                 }
+                result.push_str(&crate::battle::rom_line(
+                    if id == 0x70 { 0xa7 } else { 0xa9 },
+                    &n,
+                ));
             }
             0x74 => {
                 for t in foes {
@@ -994,6 +1004,12 @@ impl Game {
                 }
                 for t in targets {
                     if self.iron_stops(actor, t, id, result) {
+                        continue;
+                    }
+                    // `$53:$67AD`: the boss gate (`$51AA`) stops Sacrifice before
+                    // its roll with `$B8`; the caster still falls.
+                    if matches!(t, Enemy(_)) && self.special_gate() {
+                        result.push_str(&crate::battle::rom_line(0xb8, &self.who_name(t)));
                         continue;
                     }
                     let rank = self.rank(t, s.status_id);
@@ -1151,7 +1167,6 @@ impl Game {
                     result.push_str(&format!(" COLD WINDS STRIKE {}!", self.who_name(t)));
                     // `$52:$4FCC`: `$DB05` bit 0, no roll; refused when set.
                     if self.who_ailments(t).has(Ailments::stun(0)) {
-                        result.push_str(" BUT IT HAD NO EFFECT.");
                         continue;
                     }
                     self.update_ailments(t, |a| a.set(Ailments::stun(0)));

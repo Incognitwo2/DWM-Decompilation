@@ -40,6 +40,7 @@ def main():
         ('breeding', 'extract_breeding.py', ['data/monster_species.json']),
         ('gate_generation', 'extract_gate_data.py', []),
         ('items', 'extract_items.py', []),
+        ('battle_text', 'extract_battle_text.py', []),
     ]
     for name, script, extra in commands:
         dest = ROOT / 'data' / (name + '.json')
@@ -117,6 +118,8 @@ def main():
     for key,name in [('maze_cell_order','MAZE_CELL_ORDER'),('maze_shape_modes','MAZE_SHAPE_MODES'),('maze_npc_chance','MAZE_NPC_CHANCE'),('encounter_rate_modifiers','ENCOUNTER_RATE_MODIFIERS')]:
         array(name,[r[0] for r in gates[key]['values']],'u8')
     table('ITEMS','Item',[('name',"&'static str"),*[(k,'i32') for k in ('price','group','consume_chance','field_use','target','power','flags')]], [dict(name=r['name'],price=r['price'],group=r['group'],consume_chance=r['consume_chance'],field_use=r['field_use'],target=r['target'],power=r['power'],flags=r['flags']) for r in docs['items']['items']])
+    out.append(f"pub static BATTLE_TEXT: [&str;{len(docs['battle_text']['messages'])}] = {literal(docs['battle_text']['messages'])};")
+    out.append(f"pub static ANNOUNCEMENTS: [u8;{len(docs['battle_text']['announcements'])}] = {literal(docs['battle_text']['announcements'])};")
     array('EXPERIENCE',docs['progression']['experience_curves'],'[i64;99]')
     array('GROWTH',docs['progression']['stat_growth_curves'],'[i32;99]')
     args.output.parent.mkdir(parents=True,exist_ok=True)

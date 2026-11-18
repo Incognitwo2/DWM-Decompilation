@@ -349,6 +349,14 @@ IDs below `$30` block movement. Floors use the ROM's plain/random variants and
 mode-2 patterns. Beginning-floor graphics and packed palette attributes now render from the ROM.
 Exact carving RNG, placement passes, and wandering NPC behavior remain open.
 
+## Battle messages
+
+`tools/extract_battle_text.py` decodes the 256 page-0 battle message templates
+in bank `$4C` (page table `$4C:$4009`) and the per-action announcement table at
+`$58:$5806` into the local `data/battle_text.json`. Ailment, cure, curse,
+poison and confused-turn messages use these templates, including the ROM's
+party/opponent variants; other battle text is still native.
+
 ## Inventory data and behavior
 
 `tools/extract_items.py` reads 44 twelve-byte records at `$03:$71DA` and names
@@ -458,7 +466,8 @@ multipliers, 216 MegaMagic rolls, 5,400 debuff landing checks, 3,600
 spell/breath damages, 3,000 Dodge redirects, 1,280 Sacrifice outcomes, 1,500
 Chance picks, 1,024 sleep turns, 3,264 wake-on-hit rolls, 498 poison
 damages, 800 curse turns, 10,400 ailment landing checks, 3,000 confused-action
-picks, 512 confused-strike gates, and 48 UltraDown cuts.
+picks, 512 confused-strike gates, 704 battle-message variants, and 48 UltraDown
+cuts.
 Native tests also cover partial command saves, queued item consumption, immediate
 victory/defeat cancellation, and persistent battle effects.
 The test interpreter only supports the required CPU instructions and stubs RNG,

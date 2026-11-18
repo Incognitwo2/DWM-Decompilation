@@ -59,3 +59,6 @@ data/gate_generation.json: $(ROM) tools/extract_gate_data.py tools/rom_lz.py
 data/items.json: $(ROM) tools/extract_items.py tools/extract_monsters.py
 	python3 tools/extract_items.py $(ROM) --output $@
 
+data/battle_text.json: $(ROM) tools/extract_battle_text.py tools/extract_story.py
+	python3 tools/extract_battle_text.py $(ROM) --output $@
+

@@ -10,6 +10,20 @@ pub fn is_stat_skill(id: usize) -> bool {
             "Upper" | "Increase" | "Speed" | "SpeedUp" | "Sap" | "Defence" | "Slow" | "SlowAll"
         )
 }
+/// Battle message `id` from bank `$4C` page 0 (`$4C:$42D1`), with its `$F9`
+/// arguments: `{0}` the subject, `{1}` a value and `{2}` the other monster.
+pub fn rom_text(id: u8, subject: &str, value: &str, other: &str) -> String {
+    upper(
+        &BATTLE_TEXT[usize::from(id)]
+            .replace("{0}", subject)
+            .replace("{1}", value)
+            .replace("{2}", other),
+    )
+}
+/// [`rom_text`] as a sentence appended to a running message.
+pub fn rom_line(id: u8, subject: &str) -> String {
+    format!(" {}", rom_text(id, subject, "", ""))
+}
 pub fn is_physical_rider(id: usize) -> bool {
     (0x67..=0x69).contains(&id)
 }
@@ -242,6 +256,10 @@ fn ailment_bit(name: &str) -> Option<u16> {
         _ => return None,
     })
 }
+/// The bank `$52` ailment handlers (`$41F7`-`$4B68`, riders `$7B31`-`$7BC6`)
+/// on one target: refusal, landing check, the bit and the ROM message.
+/// `name` is the target's name and `party` whether it is a party member
+/// (`$5C8D`), which picks the `$5BC6`/`$5C07` message variants.
 #[allow(clippy::too_many_arguments)]
 fn apply_ailment(
     ailments: &mut Ailments,
@@ -250,6 +268,8 @@ fn apply_ailment(
     target: usize,
     focus: bool,
     db05: u8,
+    name: &str,
+    party: bool,
     rng: &mut Rng,
     result: &mut String,
 ) -> bool {
@@ -257,93 +277,113 @@ fn apply_ailment(
     if s.status_id == 0 || s.status_id > 26 {
         return false;
     }
+    // Surround, SandStorm and Radiant mark accuracy instead of a `$DB02` bit.
+    let bit = ailment_bit(s.name).unwrap_or(0);
+    if bit == 0 && !matches!(id, 0x18 | 0x72 | 0x73) {
+        return false;
+    }
     let rank = species(target).resistances[s.status_id as usize - 1].min(3);
-    let bit = ailment_bit(s.name);
-    // `$52:$7B31-$7BC6`: a rider skips a target that already carries its
-    // ailment (PoisonHit either poison), without a message or a roll.
-    if is_physical_rider(id) {
-        let held = match id {
-            0x67 => ailments.poisoned(),
-            0x68 => ailments.asleep(),
-            _ => ailments.has(Ailments::PARALYZED),
-        };
-        if held {
-            return false;
+    let variant = |message: u8| {
+        if party {
+            rules::party_result_message(message)
+        } else {
+            message
         }
-    }
-    // `$52:$4235`: a sleeper (`$DB02 & $8C`) is not put to sleep again (`$BD`).
-    if matches!(s.name, "Sleep" | "SleepAll" | "SleepAir") && ailments.asleep() {
-        result.push_str(" BUT IT IS ALREADY SLEEPING.");
+    };
+    let failed = |message: u8| rules::failure_message(message, id as u8, party);
+    // Refusals before the roll. `$548D` (mode `$40`) shows nothing.
+    let refusal = match id {
+        // `$52:$7B4E/$7B8A/$7BC9`: each rider skips its own ailment
+        // (PoisonHit either poison).
+        0x67 => ailments.poisoned().then_some(None),
+        0x68 => ailments.asleep().then_some(None),
+        0x69 => ailments.has(Ailments::PARALYZED).then_some(None),
+        // `$4235`: a sleeper (`$DB02` bit 7) gets `$BD`.
+        0x15 | 0x16 | 0x6a => ailments.asleep().then_some(Some(0xbd)),
+        // `$42D8`: an already confused monster gets `$BE`.
+        0x19 | 0x6e => ailments.has(Ailments::CONFUSED).then_some(Some(0xbe)),
+        // `$497B`: PoisonGas refuses any poison, PoisonAir only its own.
+        0x6c => ailments.poisoned().then_some(None),
+        0x6d => ailments.has(Ailments::POISON_AIR).then_some(None),
+        // Surround (`$DB03` bit 1) and SandStorm/Radiant (`$DB07` bits 0-1).
+        0x18 => (*marks & 1 != 0).then_some(None),
+        0x72 | 0x73 => (*marks & 2 != 0).then_some(None),
+        // StopSpell, PalsyAir, Curse and the stuns refuse their own bit.
+        _ => (bit != Ailments::DOOMED && ailments.has(bit)).then_some(None),
+    };
+    if let Some(message) = refusal {
+        if let Some(m) = message {
+            result.push_str(&rom_line(m, name));
+        }
         return false;
     }
-    // `$52:$497B`: PoisonGas refuses any poison, PoisonAir only its own
-    // (`$548D`); PoisonAir upgrades ordinary poison.
-    if (s.name == "PoisonGas" && ailments.poisoned())
-        || (s.name == "PoisonAir" && ailments.has(Ailments::POISON_AIR))
-    {
-        result.push_str(" BUT IT IS ALREADY POISONED.");
-        return false;
-    }
-    // PanicAll (`$42D8`), PalsyAir (`$4954`), StopSpell (`$427C`), Curse
-    // (`$49D2`) and each stun handler refuse a monster already carrying
-    // their bit (`$BE`/`$548D`).
-    if matches!(
-        s.name,
-        "PaniDance"
-            | "PanicAll"
-            | "PalsyAir"
-            | "StopSpell"
-            | "Curse"
-            | "LureDance"
-            | "LushLicks"
-            | "LegSweep"
-            | "BigTrip"
-            | "WarCry"
-    ) && bit.is_some_and(|b| ailments.has(b))
-    {
-        result.push_str(" BUT IT HAD NO EFFECT.");
-        return false;
-    }
-    // `$52:$65FF`: LegSweep and BigTrip never trip a flier (species record
-    // byte 4, `$DB8B` bit 4), with message `$C1` (`$4B5C`).
-    if matches!(s.name, "LegSweep" | "BigTrip") && species(target).can_fly {
-        result.push_str(" BUT IT IS FLYING AND CANNOT BE TRIPPED.");
-        return false;
-    }
+    // `$52:$65FF`: LegSweep/BigTrip never reach a flier (species record byte
+    // 4, `$DB8B` bit 4): `$C1` instead of the usual `$C9` (`$4B5C`).
+    let flier = matches!(id, 0x7b | 0x7c) && species(target).can_fly;
     // Each handler's own check (`rules::ailment_check`); `$DB05` bit 6 is
     // MagicWall, bit 7 EerieLite.
-    if !rules::ailment_check(id, rank, rng.byte(), db05, focus) {
-        // The riders' follow-ups fail silently (`$52:$7B70`).
-        if !is_physical_rider(id) {
-            result.push_str(" BUT IT HAD NO EFFECT.");
+    if flier || !rules::ailment_check(id, rank, rng.byte(), db05, focus) {
+        let message = match id {
+            // The riders' follow-ups fail silently (`$52:$7B70`).
+            0x67..=0x69 => None,
+            0x15 | 0x16 | 0x6a => Some(0xbc),
+            0x6b..=0x6d => Some(failed(0xc3)),
+            0x6f | 0x72 | 0x73 => Some(failed(0xb8)),
+            0x78 => Some(0xc8),
+            0x79 | 0x7d => Some(failed(0xca)),
+            0x7b | 0x7c => Some(if flier { 0xc1 } else { 0xc9 }),
+            _ => Some(0xb8),
+        };
+        if let Some(m) = message {
+            result.push_str(&rom_line(m, name));
         }
         return false;
     }
-    if matches!(s.name, "Surround" | "SandStorm" | "Radiant") {
-        *marks |= if s.name == "Surround" { 1 } else { 2 };
-        result.push_str(&format!(" {} TAKES HOLD.", upper(s.name)));
-        return true;
-    }
-    let Some(bit) = bit else { return false };
     // The bits stack: the ROM keeps every ailment in its own bit, and none of
-    // them ages at the round end (`$50:$6ABC`). Sleep starts at counter 3
-    // (`DB02 |= $8C`), and the two poisons replace each other (`$49BB`).
-    match bit {
-        Ailments::ASLEEP => ailments.fall_asleep(),
+    // them ages at the round end (`$50:$6ABC`).
+    let message = match id {
+        0x18 => {
+            *marks |= 1;
+            0x98
+        }
+        0x72 | 0x73 => {
+            *marks |= 2;
+            id as u8 + 0x30
+        }
+        // Sleep starts at counter 3 (`DB02 |= $8C`).
+        0x15 | 0x16 | 0x6a | 0x68 => {
+            ailments.fall_asleep();
+            variant(0xcc)
+        }
         // PoisonGas `set 0, res 1` (`$49BB`); PoisonHit only `set 0` (`$7B60`).
-        Ailments::POISON => {
-            if s.name == "PoisonGas" {
+        0x6c | 0x67 => {
+            if id == 0x6c {
                 ailments.clear(Ailments::POISON_AIR);
             }
             ailments.set(Ailments::POISON);
+            0xce
         }
-        Ailments::POISON_AIR => {
+        0x6d => {
             ailments.clear(Ailments::POISON);
             ailments.set(Ailments::POISON_AIR);
+            0xd0
         }
-        other => ailments.set(other),
-    }
-    result.push_str(&format!(" {} TAKES HOLD.", upper(s.name)));
+        _ => {
+            ailments.set(bit);
+            match id {
+                0x12 | 0x13 | 0x71 => variant(0xe8),
+                0x17 => variant(0x88),
+                0x19 | 0x6e => variant(0x8e),
+                0x69 | 0x6b => 0xcf,
+                0x6f => 0xd1,
+                0x78 => 0xa6,
+                0x79 => 0xa8,
+                0x7b | 0x7c => 0xab,
+                _ => 0xaa,
+            }
+        }
+    };
+    result.push_str(&rom_line(message, name));
     true
 }
 /// Messages `$6D/$69/$6B` (`$53:$5246`) and `$67` (`$53:$532B`) for the
@@ -458,12 +498,12 @@ impl Game {
         // `$53:$51AA`: in a fixed non-arena battle (`$DB73` = 1), Beat, Defeat,
         // K.O.Dance, PalsyAir and Paralyze's follow-up never land on an
         // opponent (Paralyze's silently).
-        if self.boss_encounter
-            && !self.arena_battle()
-            && matches!(id, 0x12 | 0x13 | 0x69 | 0x6b | 0x71)
-        {
+        let name = upper(species(self.enemy().species_id).name);
+        if self.special_gate() && matches!(id, 0x12 | 0x13 | 0x69 | 0x6b | 0x71) {
+            // `$5C51` fails with `$B8`; PalsyAir's `$C3` becomes `$B8` against
+            // an opponent (`$5C07`).
             if id != 0x69 {
-                result.push_str(" BUT IT HAD NO EFFECT.");
+                result.push_str(&rom_line(0xb8, &name));
             }
             return false;
         }
@@ -490,12 +530,15 @@ impl Game {
                 ENEMIES[self.enemy_id].species_id,
                 focus,
                 u8::from(wall) << 6 | u8::from(self.enemy_wards.has(ST_EERIE)) << 7,
+                &name,
+                false,
                 &mut self.rng,
                 result,
             )
         }
     }
     pub fn affect_party(&mut self, target: usize, id: usize, result: &mut String) -> bool {
+        let name = upper(self.party[target].display_name());
         let focus = self.acting_flags & rules::ROUND_FOCUS != 0;
         let wall = self.party[target].wards.magic_wall;
         let m = &mut self.party[target];
@@ -520,6 +563,8 @@ impl Game {
                 m.species,
                 focus,
                 u8::from(wall) << 6 | u8::from(m.wards.has(ST_EERIE)) << 7,
+                &name,
+                true,
                 &mut self.rng,
                 result,
             )
@@ -1001,19 +1046,32 @@ impl Game {
                     }
                     applied = true;
                 } else if matches!(s.name, "Antidote" | "NumbOff" | "DeChaos" | "CurseOff") {
-                    // Antidote `& $FC` (`$52:$4597`), NumbOff `& $33` (sleep and
-                    // paralysis, `$45BF`), DeChaos `& $EF` (`$45DF`).
+                    // Antidote `& $FC` (`$52:$458F`, `$9C`), NumbOff `& $33`
+                    // (`$45A7`: `$9D` when paralyzed, else `$DB`), DeChaos `& $EF`
+                    // (`$45D8`, `$DC`) and CurseOff `& $DF` (`$45FE`, `$9F`). A
+                    // monster without the ailment gets `$BB`.
                     let m = &mut self.party[i];
-                    let before = m.ailments;
-                    m.ailments.clear(match s.name {
-                        "Antidote" => Ailments::POISON | Ailments::POISON_AIR,
-                        "NumbOff" => {
-                            Ailments::ASLEEP | Ailments::SLEEP_COUNTER | Ailments::PARALYZED
-                        }
-                        "DeChaos" => Ailments::CONFUSED,
-                        _ => Ailments::CURSED,
-                    });
-                    applied |= before != m.ailments;
+                    let name = upper(m.display_name());
+                    let (mask, message) = match s.name {
+                        "Antidote" => (Ailments::POISON | Ailments::POISON_AIR, 0x9c),
+                        "NumbOff" => (
+                            Ailments::ASLEEP | Ailments::SLEEP_COUNTER | Ailments::PARALYZED,
+                            if m.ailments.has(Ailments::PARALYZED) {
+                                0x9d
+                            } else {
+                                0xdb
+                            },
+                        ),
+                        "DeChaos" => (Ailments::CONFUSED, 0xdc),
+                        _ => (Ailments::CURSED, 0x9f),
+                    };
+                    if m.ailments.has(mask) {
+                        m.ailments.clear(mask);
+                        result.push_str(&rom_line(message, &name));
+                    } else {
+                        result.push_str(&rom_line(0xbb, &name));
+                    }
+                    applied = true;
                 } else if is_stat_skill(id) {
                     self.affect_party(i, id, &mut result);
                     applied = true;
@@ -1370,7 +1428,7 @@ impl Game {
     }
     /// `$53:$45CA`/`$4C50`: the curse's turn-start roll. Returns the text when
     /// the turn is lost; a curse that confuses (`$19`) adds confusion.
-    fn curse_strikes(&mut self, w: Who, name: &str) -> Option<String> {
+    fn curse_strikes(&mut self, w: Who, name: &str, planned: Who) -> Option<String> {
         let (byte, byte2) = (self.rng.byte(), self.rng.byte());
         let (max_hp, max_mp) = match w {
             Who::Party(i) => (self.party[i].stats.hp, self.party[i].stats.mp),
@@ -1380,33 +1438,40 @@ impl Game {
         let (hp, mp) = (self.who_hp(w), self.who_mp(w));
         match rules::curse_turn(byte, byte2, hp, max_hp, mp, max_mp, lead_hp) {
             rules::CurseTurn::Quiet => None,
-            rules::CurseTurn::Frozen => Some(format!("{name} IS BOUND BY THE CURSE.")),
-            rules::CurseTurn::Hp(None) | rules::CurseTurn::Mp(0) => {
-                Some(format!("{name} IS CURSED."))
-            }
+            // `$53:$4C87`: `$1A`, the turn is lost.
+            rules::CurseTurn::Frozen => Some(rom_text(0x1a, name, "", "")),
+            // `$4CA5`/`$4CCB` return before any message, but the turn is
+            // still lost (`$D9EE` = 5).
+            rules::CurseTurn::Hp(None) | rules::CurseTurn::Mp(0) => Some(String::new()),
             rules::CurseTurn::Hp(Some(n)) => {
                 self.set_who_hp(w, hp - n);
-                Some(format!("THE CURSE SAPS {n} HP FROM {name}."))
+                Some(rom_text(0x1b, name, &n.to_string(), ""))
             }
             rules::CurseTurn::Mp(n) => {
                 self.set_who_mp(w, mp - n);
-                Some(format!("THE CURSE SAPS {n} MP FROM {name}."))
+                Some(rom_text(0x1c, name, &n.to_string(), ""))
             }
+            // `$4C70`: confusion, `$19`, then straight to the confused action
+            // (state `$11`) this same turn.
             rules::CurseTurn::Confused => {
                 self.update_ailments(w, |a| a.set(Ailments::CONFUSED));
-                None
+                let action = self.confused_turn(w, name, planned);
+                Some(format!("{} {action}", rom_text(0x19, name, "", "")))
             }
         }
     }
     /// The turn start of `$53:$4546`, in its order: paralysis (`$13`), the
-    /// sleep roll (`$4AEB`), the `$DB05` stuns, the curse roll and confusion.
-    /// Every skipped turn clears the stun bits (`$462C` -> `$4B39`). Returns
-    /// the text when the turn is lost.
-    pub fn turn_start(&mut self, w: Who, name: &str) -> Option<String> {
+    /// sleep roll (`$4AEB`: `$0F`, or `$DB` on waking), the `$DB05` stuns
+    /// (bits 2, 0, 1, 3, 4, 5: `$16 $12 $14 $15 $17 $18`), the curse roll and
+    /// confusion (`$10`). Every skipped turn clears the stun bits (`$462C` ->
+    /// `$4B39`). `planned` is the target the actor chose (`$DCED`), which a
+    /// confused strike keeps. Returns the text when the planned action is
+    /// replaced.
+    pub fn turn_start(&mut self, w: Who, name: &str, planned: Who) -> Option<String> {
         let a = self.who_ailments(w);
         if a.has(Ailments::PARALYZED) {
             self.update_ailments(w, |a| a.clear(Ailments::STUNS));
-            return Some(format!("{name} IS PARALYZED AND CANNOT MOVE."));
+            return Some(rom_text(0x13, name, "", ""));
         }
         if a.asleep() {
             let byte = self.rng.byte();
@@ -1418,78 +1483,150 @@ impl Game {
                     Some(left) => a.set_sleep_counter(left),
                 }
             });
-            return Some(match outcome {
-                None => format!("{name} WAKES UP."),
-                Some(_) => format!("{name} IS ASLEEP."),
-            });
+            return Some(rom_text(
+                if outcome.is_none() { 0xdb } else { 0x0f },
+                name,
+                "",
+                "",
+            ));
         }
-        if a.has(Ailments::STUNS) {
-            self.update_ailments(w, |a| a.clear(Ailments::STUNS));
-            return Some(format!("{name} CANNOT MOVE."));
+        for (bit, message) in [
+            (2, 0x16),
+            (0, 0x12),
+            (1, 0x14),
+            (3, 0x15),
+            (4, 0x17),
+            (5, 0x18),
+        ] {
+            if a.has(Ailments::stun(bit)) {
+                self.update_ailments(w, |a| a.clear(Ailments::STUNS));
+                return Some(rom_text(message, name, "", ""));
+            }
         }
         if a.has(Ailments::CURSED)
-            && let Some(text) = self.curse_strikes(w, name)
+            && let Some(text) = self.curse_strikes(w, name, planned)
         {
             return Some(text);
         }
         if self.who_ailments(w).has(Ailments::CONFUSED) {
-            return Some(self.confused_turn(w, name));
+            let action = self.confused_turn(w, name, planned);
+            return Some(format!("{} {action}", rom_text(0x10, name, "", "")));
         }
         None
     }
-    /// A confused monster's turn (`$53:$4BEB`, then the chosen action's
-    /// handler at `$52:$4E3A-$4EF8`) replaces whatever it had planned.
-    fn confused_turn(&mut self, w: Who, name: &str) -> String {
+    /// A confused monster's turn: `$53:$4BEB` picks the action, `$58:$5806`
+    /// gives its announcement, and the handler at `$52:$4E3A-$4EF8` runs it.
+    fn confused_turn(&mut self, w: Who, name: &str, planned: Who) -> String {
         let enemy = matches!(w, Who::Enemy(_));
         let special = self.special_battle();
         let rng = &mut self.rng;
         let action = rules::confused_action(|| (rng.byte(), rng.byte()), enemy, special);
-        let mut text = format!("{name} IS CONFUSED!");
+        // `$53:$4736-$480D`: the planned target stays; a fainted one gives way
+        // to the first living battler on its side.
+        let target = if self.who_hp(planned) > 0 {
+            Some(planned)
+        } else {
+            match planned {
+                Who::Party(_) => (0..self.party.len())
+                    .find(|&i| self.party[i].hp > 0)
+                    .map(Who::Party),
+                Who::Enemy(_) => self.living_opponents().first().map(|&s| Who::Enemy(s)),
+            }
+        };
+        let other = target.map(|t| self.who_name(t)).unwrap_or_default();
+        let mut text = rom_text(ANNOUNCEMENTS[action], name, "", &other);
         match action {
             0x99 | 0x9a => {
+                let Some(t) = target else { return text };
                 let byte = self.rng.byte();
-                if !rules::confused_strike_lands(action, byte) {
-                    text.push_str(&format!(" {name} SWINGS WILDLY AND MISSES."));
-                    return text;
-                }
-                // HitAlly strikes a living ally (target mode $21), HitEnemy an
-                // opponent ($11).
-                let pool = if action == 0x99 {
-                    self.allies_of(w)
+                if rules::confused_strike_lands(action, byte) {
+                    self.confused_strike(w, t, action, &mut text);
                 } else {
-                    self.foes_of(w)
-                };
-                if pool.is_empty() {
-                    return text;
+                    let party = matches!(t, Who::Party(_));
+                    text.push_str(&rom_line(
+                        rules::failure_message(0xb6, action as u8, party),
+                        &other,
+                    ));
                 }
-                let t = pool[self.rng.index(pool.len())];
-                text.push_str(&format!(" {name} ATTACKS {}!", self.who_name(t)));
-                self.who_strike(w, t, action, &mut text);
             }
-            0x9b => {
-                text.push_str(&format!(" {name} ATTACKS ITSELF!"));
-                self.who_strike(w, w, action, &mut text);
-            }
-            0x9c => text.push_str(&format!(" {name} IS TOO SCARED TO MOVE.")),
-            0x9d => text.push_str(&format!(" {name} DANCES ABOUT.")),
-            0x9e => {
-                // `$4ED8`: `$DB05` bit 2, so its next turn is lost too.
-                self.update_ailments(w, |a| a.set(Ailments::stun(2)));
-                text.push_str(&format!(" {name} TRIPS AND FALLS."));
-            }
+            // `$4EBE`: HitRandom always strikes the actor itself.
+            0x9b => self.confused_strike(w, w, action, &mut text),
+            // `$4ED8`: Trip sets `$DB05` bit 2, so the next turn is lost too.
+            0x9e => self.update_ailments(w, |a| a.set(Ailments::stun(2))),
+            // `$4EE7`: Paralyze and CANTMOVE paralyze the monster (`$CF`).
             0x9f | 0xa0 => {
-                // `$4EE7`: the monster paralyzes itself (`$DB02` bit 6).
                 self.update_ailments(w, |a| a.set(Ailments::PARALYZED));
-                text.push_str(&format!(" {name} IS PARALYZED!"));
+                text.push_str(&rom_line(0xcf, name));
             }
-            _ => self.enemy_runs(w, &mut text),
+            0xa1 => self.enemy_runs(w, &mut text),
+            // Scared and Dance (`$4EE3`) only show their announcement.
+            _ => {}
         }
         text
+    }
+    /// `$52:$519A` -> `$60D7`: the ordinary physical formula with the battle
+    /// stats and the slot-2 cut (`$61EC`), no critical or accuracy roll. The
+    /// result is `$82`/`$83`, or `$B6`/`$B7` when nothing gets through
+    /// (`$54EA` mode `$A8`); a hit may wake or unconfuse (`$5F29`).
+    fn confused_strike(&mut self, actor: Who, target: Who, action: usize, text: &mut String) {
+        let attack = self.who_base(actor).attack;
+        let (defense, _) = self.who_defense_agility(target);
+        let word = self.rng.word();
+        let damage = rules::physical_damage(attack, defense, word, target == Who::Party(2));
+        let party = matches!(target, Who::Party(_));
+        let name = self.who_name(target);
+        if damage == 0 {
+            text.push_str(&rom_line(
+                rules::failure_message(0xb6, action as u8, party),
+                &name,
+            ));
+            return;
+        }
+        let message = if party {
+            rules::party_result_message(0x82)
+        } else {
+            0x82
+        };
+        let hp = self.who_hp(target);
+        self.set_who_hp(target, hp - damage);
+        text.push_str(&format!(
+            " {}",
+            rom_text(message, &name, &damage.to_string(), "")
+        ));
+        if self.who_hp(target) == 0 {
+            text.push_str(&format!(" {name} IS DEFEATED."));
+        } else {
+            self.struck(target, action, text);
+        }
+    }
+    /// `$53:$51AA`: outside link play, `$DB73` = 1 (a fixed battle outside
+    /// the arena) shields the opponents from Beat, Defeat, Sacrifice,
+    /// Paralyze, PalsyAir and K.O.Dance (Kamikaze's entry is never reached).
+    pub fn special_gate(&self) -> bool {
+        self.boss_encounter && !self.arena_battle()
+    }
+    /// The target byte a party command leaves in `$DCED`: an ally for the
+    /// ally-side skills, otherwise the selected opponent.
+    fn party_planned_target(&self, i: usize) -> Who {
+        let action = self.planned_actions[i];
+        if action.kind == ActionKind::Skill
+            && action.id < SKILLS.len()
+            && matches!(SKILLS[action.id].target_mode, 0x21 | 0x22 | 0x41)
+        {
+            Who::Party(if SKILLS[action.id].target_mode == 0x41 {
+                i
+            } else {
+                action.target.min(self.party.len().saturating_sub(1))
+            })
+        } else {
+            Who::Enemy(self.current_opponent())
+        }
     }
     pub fn actor_cannot_act(&mut self, result: &mut String) -> bool {
         let i = self.active_index;
         let name = upper(self.party[i].display_name());
-        match self.turn_start(Who::Party(i), &name) {
+        let planned = self.party_planned_target(i);
+        match self.turn_start(Who::Party(i), &name, planned) {
             Some(text) => {
                 *result = text;
                 true
@@ -1749,7 +1886,11 @@ impl Game {
             " ENEMY TARGETS {}.",
             upper(self.party[target].display_name())
         ));
-        if let Some(text) = self.turn_start(Who::Enemy(self.current_opponent()), &name) {
+        if let Some(text) = self.turn_start(
+            Who::Enemy(self.current_opponent()),
+            &name,
+            Who::Party(target),
+        ) {
             result.push_str(&format!(" {text}"));
         } else {
             let selected = if let Some(plan) = planned {
@@ -2076,9 +2217,15 @@ impl Game {
             let heavy = !m.ailments.has(Ailments::POISON);
             let poison = rules::poison_damage(m.stats.hp, heavy, word);
             m.hp = (m.hp - poison).max(0);
+            // `$50:$6B5E`: `$E1` for ordinary poison, `$E2` for PoisonAir.
             result.push_str(&format!(
-                " POISON HURTS {} {poison}.",
-                upper(m.display_name())
+                " {}",
+                rom_text(
+                    if heavy { 0xe2 } else { 0xe1 },
+                    &upper(m.display_name()),
+                    &poison.to_string(),
+                    ""
+                )
             ));
         }
         for slot in 0..self.opponent_count() {
@@ -2088,7 +2235,16 @@ impl Game {
                 let heavy = !self.enemy_ailments.has(Ailments::POISON);
                 let poison = rules::poison_damage(self.enemy().stats.hp, heavy, word);
                 self.enemy_hp = (self.enemy_hp - poison).max(0);
-                result.push_str(&format!(" POISON HURTS {poison}."));
+                let name = upper(species(self.enemy().species_id).name);
+                result.push_str(&format!(
+                    " {}",
+                    rom_text(
+                        if heavy { 0xe2 } else { 0xe1 },
+                        &name,
+                        &poison.to_string(),
+                        ""
+                    )
+                ));
             }
         }
         if let Some(slot) = self.living_opponents().first().copied() {

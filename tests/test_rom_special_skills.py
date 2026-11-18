@@ -397,6 +397,17 @@ def original_confused_strike(rom, action, byte):
     return len(struck)
 
 
+def original_message_variant(rom, routine, message, action, target):
+    """$53:$5BC6 / $5C07: the message $C823 becomes for target `$DB89`."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xC823] = message
+    cpu.mem[0xDB8A] = action
+    cpu.mem[0xDB89] = target
+    cpu.mem[0xC863] = 0
+    cpu.run(routine)
+    return cpu.mem[0xC823]
+
+
 class RomSpecialSkillChecks(unittest.TestCase):
     def setUp(self):
         self.probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
@@ -491,6 +502,19 @@ class RomSpecialSkillChecks(unittest.TestCase):
         cases = [(a, b) for a in (0x99, 0x9A) for b in range(256)]
         self.assertEqual(self.run_probe('--confused-strike', cases),
                          [original_confused_strike(self.rom, *c) for c in cases])
+
+    def test_message_variants_match_original_bytes(self):
+        """Result ($5BC6) and failure ($5C07) variants by action and side."""
+        party = [(m,) for m in range(256)]
+        self.assertEqual(
+            self.run_probe('--party-result', party),
+            [original_message_variant(self.rom, 0x5BC6, m, 0, 0) for (m,) in party])
+        failures = [(m, a, p) for m in (0xB6, 0xB8, 0xC3, 0xC9, 0xCA, 0x82, 0xCC)
+                    for a in range(0x60, 0x80) for p in (0, 1)]
+        self.assertEqual(
+            self.run_probe('--failure-message', failures),
+            [original_message_variant(self.rom, 0x5C07, m, a, 0 if p else 4)
+             for m, a, p in failures])
 
     def test_ultra_down_cut_matches_original_bytes(self):
         values = [0, 1, 2, 3, 4, 50, 255, 999]

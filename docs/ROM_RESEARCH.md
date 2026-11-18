@@ -624,8 +624,10 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   target is an opponent and `$DB73` = 1, Beat, Defeat, Sacrifice, Kamikaze,
   Paralyze, PalsyAir and K.O.Dance do nothing. `$DB73` is 0 in an ordinary
   battle, 1 in a fixed non-arena battle and 2 in the arena (room `$5D`) or
-  link play. The port applies it to the ailment-dealing ids; Sacrifice and
-  Kamikaze keep their own handlers' checks.
+  link play. Callers: `$5C51` (Beat/Defeat/K.O.Dance), `$65B5` (PalsyAir,
+  Paralyze) and Sacrifice's `$53:$67AD`, which shows `$B8` before its roll
+  while the caster still falls. Kamikaze's `$6232` never calls it, so its
+  entry is dead code and Kamikaze is not gated.
 - **Physical riders** (`$52:$7B31`/`$7B75`/`$7BB7`), after a damaging hit:
   - PoisonHit skips a target with either poison bit, NapAttack a sleeper and
     Paralyze a paralyzed one, without rolling.
@@ -645,8 +647,52 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   - HitAlly (`$52:$4E8A`) misses below `$40`, HitEnemy (`$4EA4`) below `$C0`.
     Trip sets `$DB05` bit 2, Paralyze/CANTMOVE set `$DB02` bit 6 on the
     confused monster itself, RUN is the enemy flight (`$4E3A`).
-  - The action pick and both miss thresholds are oracle-checked; message text
-    and the self-hit damage path (native same-side physical formula) are not.
+  - The turn opens with `$10` (`$53:$45FD`), or `$19` when the curse caused it
+    (`$4C70`, straight to state `$11`), then the action's announcement from
+    `$58:$5806` (`$22` for both strikes, `$57`, `$58`, `$5C`, `$59`, `$5A`,
+    `$5B`, `$29`). Paralyze/CANTMOVE add `$CF`.
+  - Targets: HitAlly and HitEnemy are single-target modes (`$DCFC & 3` = 1)
+    that strike the actor's planned target (`$DCED`, loaded by `$53:$4736`);
+    there is no side swap. HitRandom sets `$DB89` = `$DB88`.
+  - Strikes run `$519A` → `$60D7`: the ordinary physical formula with battle
+    ATK/DEF and the slot-2 cut (`$61EC`), no critical or accuracy roll. The
+    result is `$82`/`$83`, or `$B6`/`$B7` for zero damage (`$54EA`); HitAlly
+    and HitEnemy may wake or unconfuse their target (record byte 9 bit 3),
+    HitRandom may not.
+  - The action pick and both miss thresholds are oracle-checked.
+  - Approximation: when the planned target has fainted, the port takes the
+    first living battler on its side. The ROM's single-target path asks
+    `$49DC`/`$4E01` (control-mode bytes `$DD0B`/`$DD03`) and then the bank
+    `$58` retarget (`$5808`), which is not ported.
+- **Battle messages** (`tools/extract_battle_text.py`, local
+  `data/battle_text.json`): bank `$4C` entry 0 prints message `$C823` of page
+  `$C822` from the page table at `$4C:$4009`; `$F9` arguments 0/`$10`/`$20`
+  are the subject, a value and the other monster. Handlers queue messages
+  in `$DD6F`-`$DD71`, read back at `$53:$5A73`:
+  - mode `$40` (`$548D`) shows nothing, which makes most refusals silent;
+  - `$545D` (mode `$80`) shows the id as is;
+  - modes with bit 3 adjust it by side (`$5C8D`: target below slot 4).
+    Results use `$5BC6` (`$82`→`$83`, `$CC`→`$CD`, `$E8`→`$E3`, `$88`/`$8A`/`$86`/
+    `$8E`/`$95`/`$B0`/`$B2` + 1, `$B5`→`$D2`). Failures from `$5469` use
+    `$5C07`: `$C9`/`$CA` → `$C7` (`$C4` for WarCry) against the party, `$C3` →
+    `$B8` against an opponent, `$B6` → `$B7`, and `$B8` against the party →
+    `$C3` (airs), `$C4` (Curse), `$CA` (Ahhh) or action + `$53`
+    (SandStorm/Radiant/EerieLite). Both are oracle-checked.
+  - Ailment handlers: Sleep `$BD`/`$BC`/`$CC`; StopSpell `$B8`/`$88`;
+    Surround `$B8`/`$98`; Panic `$BE`/`$B8`/`$8E`; PalsyAir `$C3`/`$CF`;
+    PoisonGas/PoisonAir `$C3`/`$CE`/`$D0`; Curse `$B8`/`$D1`;
+    SandStorm/Radiant `$B8`/`$A2`/`$A3`; LureDance `$C8`/`$A6`; LushLicks
+    `$CA`/`$A8`; SickLick `$CA`/`$A9`; Ahhh `$B8`/`$A7`; LegSweep/BigTrip
+    `$C9` (`$C1` for a flier)/`$AB`; WarCry `$CA`/`$AA`; Beat/Defeat/K.O.Dance
+    `$B8`/`$E8`; FREEZY `$B5`; riders `$CE`/`$CC`/`$CF`, silent on failure.
+  - Turn start: paralysis `$13`, sleep `$0F`/`$DB`, stuns in the order bit
+    2, 0, 1, 3, 4, 5 (`$16 $12 $14 $15 $17 $18`), curse `$19`-`$1C` (a zero
+    HP/MP drain loses the turn silently), confusion `$10`.
+  - Cures (`$52:$458F`-`$4615`): Antidote `$9C`, NumbOff `$9D` (or `$DB` for a
+    sleeper), DeChaos `$DC`, CurseOff `$9F`, else `$BB`. Poison `$E1`/`$E2`,
+    wake-on-hit `$DB`/`$DC`.
+  - The port shows the templates in its upper-case style. Messages outside
+    ailments (skill announcements, damage, rewards) are still native text.
 - **Poison** (`$50:$6B5E`), slots 0–7 in order, party first:
   - Ordinary poison (bit 0, `$E1`) deals max HP/16, at least 1. A share of 10
     or more becomes 10 + (`$C899:$C89A` mod 6).
@@ -713,7 +759,9 @@ Native approximations:
   once and leaves.
 - MegaMagic uses the MP held before the cast; when the ROM deducts the cost is
   unverified.
-- Message wording for states without a decoded message is native.
+- Battle text outside the ailment paths is native wording; the ailment,
+  cure, curse, poison and confused-turn messages come from bank `$4C`.
+- Link play (`$C86C`, `$C863`) is not modelled.
 
 ## Validation
 

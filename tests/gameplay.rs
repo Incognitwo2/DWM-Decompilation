@@ -553,7 +553,12 @@ fn queued_rounds_resume_and_order_by_agility() {
         0,
         "the skipped turn spends the stun"
     );
-    assert!(resumed.battle_message.contains("CANNOT MOVE"));
+    // `$DB05` bit 1 (LureDance) shows `$14` (`$53:$45AE`).
+    assert!(
+        resumed.battle_message.contains("CAN'T RESIST DANCING"),
+        "{}",
+        resumed.battle_message
+    );
 }
 #[test]
 fn queued_items_follow_ids_and_cannot_duplicate_the_last_item() {

@@ -331,6 +331,10 @@ fn main() {
                 "{}",
                 u8::from(r::confused_strike_lands(v[0] as usize, v[1] as u8))
             ),
+            "--party-result" => println!("{}", r::party_result_message(v[0] as u8)),
+            "--failure-message" => {
+                println!("{}", r::failure_message(v[0] as u8, v[1] as u8, v[2] != 0))
+            }
             "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
             "--twin" => println!(
                 "{}",
