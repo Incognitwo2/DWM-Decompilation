@@ -748,8 +748,11 @@ fn physical_ailment_immunity_and_boss_protection_preserve_damage() {
     g.resolving_round = true;
     g.use_skill(0x69, 0, false);
     assert!(g.enemy_hp < 999);
-    assert_eq!(g.enemy_ailments.to_legacy().0, 1);
-    assert!(g.battle_message.contains("BOSS RESISTS PARALYSIS"));
+    assert!(
+        !g.enemy_ailments.has(Ailments::PARALYZED),
+        "`$53:$51AA` vetoes Paralyze's follow-up on a boss: {}",
+        g.battle_message
+    );
     g.resolving_round = false;
     for id in [0x67, 0x68, 0x69] {
         g.start_battle(Some(2), false);

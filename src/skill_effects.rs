@@ -846,14 +846,11 @@ impl Game {
                 if self.iron_stops(actor, t, id, result) {
                     return;
                 }
-                if !self.debuff_lands(t, id) {
-                    result.push_str(" BUT IT HAD NO EFFECT.");
-                    return;
-                }
                 // `$DB05` bits 5/3: the next own turn is lost (`$53:$45B2-$45C6`).
+                // Ahhh (`$52:$4A03`) and SickLick (`$4AEA`) first refuse a
+                // monster already carrying their bit (`$548D`), before any roll.
                 let bit = Ailments::stun(if id == 0x70 { 5 } else { 3 });
-                if id == 0x7a && self.who_ailments(t).has(bit) {
-                    // `$52:$4AEA`: SickLick refuses a monster already licked.
+                if self.who_ailments(t).has(bit) || !self.debuff_lands(t, id) {
                     result.push_str(" BUT IT HAD NO EFFECT.");
                     return;
                 }
@@ -1152,6 +1149,11 @@ impl Game {
             0xac => {
                 for t in foes {
                     result.push_str(&format!(" COLD WINDS STRIKE {}!", self.who_name(t)));
+                    // `$52:$4FCC`: `$DB05` bit 0, no roll; refused when set.
+                    if self.who_ailments(t).has(Ailments::stun(0)) {
+                        result.push_str(" BUT IT HAD NO EFFECT.");
+                        continue;
+                    }
                     self.update_ailments(t, |a| a.set(Ailments::stun(0)));
                     result.push_str(&format!(" {} IS FROZEN!", self.who_name(t)));
                 }
@@ -1191,7 +1193,7 @@ impl Game {
     }
     /// Enemy RUN (`$DB`): a lone opponent ends the battle without rewards;
     /// in a formation it leaves and gives no experience.
-    fn enemy_runs(&mut self, actor: Who, result: &mut String) {
+    pub(crate) fn enemy_runs(&mut self, actor: Who, result: &mut String) {
         let Enemy(slot) = actor else {
             return;
         };

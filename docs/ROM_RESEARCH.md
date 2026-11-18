@@ -459,7 +459,7 @@ threshold for ranks 0, 1 and 2 (rank 3 always fails):
 `$6710` uses `$680F` with bit 6, `$6802` with bit 7, and `$67EC` otherwise. `$6749`
 uses `$67EC` with bit 7 and `$6825` otherwise, so it ignores MagicWall. EerieLite
 (`$74`) writes `$DB05` bit 7, and the port feeds it to both ladders.
-Ailments outside these checks keep the native 75/50/25% approximation of `$6825`.
+Every ailment handler's own check is now ported; see "Ailment landing checks".
 
 `tests/test_rom_wards.py` executes `$56E1`, `$6B25`, `$5539`, `$5916`, `$6710` and
 `$6749` against the native rules. Natively, wards live in `Wards` on each party
@@ -596,8 +596,57 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     stuns, the curse roll, then confusion. Any skipped turn clears the stun
     bits (`$4B39`).
 - **Paralysis defeat** (`$52:$76C8`): a party whose members are all fainted or
-  paralyzed loses (`$BA`). Natively this is checked at the round end. Enemy
+  paralyzed loses (`$BA`). It is checked after every action (`$53:$4AC1`) and at
+  the round end (`$50:$6C9B`), so the remaining battlers never act. Enemy
   paralysis counts only in link play.
+- **Ailment landing checks** (`tests/test_rom_special_skills.py`, all 26
+  handlers, 400 random ranks/bytes/wards each):
+
+  | Wrapper | Handlers | Ladder |
+  |---|---|---|
+  | `$5C8F` | Sleep, SleepAll, NapAttack | `$6710` for Sleep, else `$6749` |
+  | `$5CBC` | StopSpell, SpellSeal | `$6710` / `$6749` |
+  | `$5CDA` | Surround, SandStorm, Radiant | `$6710` / `$6749` |
+  | `$5D05` | PanicAll, PaniDance | `$6749` |
+  | `$65B5` | PalsyAir, Paralyze | boss gate, then `$6749` |
+  | `$65C9` | PoisonGas, PoisonHit | `$6749` |
+  | `$65D5` | Curse | `$6749` |
+  | `$65E3` | stuns | actions below `$7C` `$6710`, else `$6749` |
+  | `$65FF` | LegSweep, BigTrip | never a flier, then `$65E3` |
+  | `$5C51` | Beat, Defeat, K.O.Dance | `$6749` |
+
+  - The first four wrappers ask `$6ADC` first. A focused caster (`$DB42` bit 2)
+    lands outright unless the target is immune (rank 3); every other wrapper
+    ignores focus. The thieves and SickLick follow the same rank-3 rule.
+  - `$65FF` refuses a flying target (`$DB8B` bit 4, filled by `$51:$435E` from
+    species record byte 4, `can_fly`) with message `$C1`.
+- **Boss gate** (`$53:$51AA`, via `$52:$6B21`): outside link play, when the
+  target is an opponent and `$DB73` = 1, Beat, Defeat, Sacrifice, Kamikaze,
+  Paralyze, PalsyAir and K.O.Dance do nothing. `$DB73` is 0 in an ordinary
+  battle, 1 in a fixed non-arena battle and 2 in the arena (room `$5D`) or
+  link play. The port applies it to the ailment-dealing ids; Sacrifice and
+  Kamikaze keep their own handlers' checks.
+- **Physical riders** (`$52:$7B31`/`$7B75`/`$7BB7`), after a damaging hit:
+  - PoisonHit skips a target with either poison bit, NapAttack a sleeper and
+    Paralyze a paralyzed one, without rolling.
+  - A failed check is silent. PoisonHit only sets bit 0 (`$7B60`), so it never
+    downgrades PoisonAir; PoisonGas sets bit 0 and clears bit 1 (`$49BB`).
+- **Stun refusals:** Ahhh (`$52:$4A03`), SickLick (`$4AEA`) and the FREEZY
+  chance outcome (`$4FCC`, no roll) refuse a target already carrying their
+  `$DB05` bit.
+- **Confused turns** (`$53:$4BEB`): one `$4E33` roll replaces the planned action
+  (`$DB8A`, then state `$10`):
+  - `$C899` bit 1 → HitAlly (`$99`), else bit 0 → HitEnemy (`$9A`).
+  - Otherwise an opponent outside link play takes `$9A + ($C89A & 7)`: HitEnemy,
+    HitRandom (itself), Scared, Dance, Trip, Paralyze, CANTMOVE or RUN; RUN
+    rerolls in a special battle (`$DB73` ≠ 0).
+  - The party (or link play) trips below `$55`, else hits itself (`$9B`) or is
+    scared (`$9C`) by bit 0.
+  - HitAlly (`$52:$4E8A`) misses below `$40`, HitEnemy (`$4EA4`) below `$C0`.
+    Trip sets `$DB05` bit 2, Paralyze/CANTMOVE set `$DB02` bit 6 on the
+    confused monster itself, RUN is the enemy flight (`$4E3A`).
+  - The action pick and both miss thresholds are oracle-checked; message text
+    and the self-hit damage path (native same-side physical formula) are not.
 - **Poison** (`$50:$6B5E`), slots 0–7 in order, party first:
   - Ordinary poison (bit 0, `$E1`) deals max HP/16, at least 1. A share of 10
     or more becomes 10 + (`$C899:$C89A` mod 6).

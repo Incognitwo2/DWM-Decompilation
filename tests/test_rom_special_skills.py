@@ -92,6 +92,22 @@ DEBUFF_CHECKS = {0x74: 0x5C51, 0x82: 0x5C51, 0x1A: 0x5D25, 0x75: 0x5D25, 0x76: 0
                  0x91: 0x6692, 0x92: 0x669E, 0x70: 0x65E3, 0x7A: 0x5DCC}
 
 
+# Each ailment skill's landing check (carry = lands), from its handler.
+AILMENT_CHECKS = {
+    0x15: 0x5C8F, 0x16: 0x5C8F, 0x6A: 0x5C8F,  # Sleep, SleepAll, SleepAir ($4235)
+    0x17: 0x5CBC,  # StopSpell ($427C)
+    0x18: 0x5CDA, 0x72: 0x5CDA, 0x73: 0x5CDA,  # Surround, SandStorm, Radiant
+    0x19: 0x5D05, 0x6E: 0x5D05,  # PanicAll, PaniDance ($42D8)
+    0x6B: 0x65B5,  # PalsyAir ($4954)
+    0x6C: 0x65C9, 0x6D: 0x65C9,  # PoisonGas, PoisonAir ($497B)
+    0x6F: 0x65D5,  # Curse ($49D2)
+    0x78: 0x65E3, 0x79: 0x65E3, 0x7D: 0x65E3,  # LureDance, LushLicks, WarCry
+    0x7B: 0x65FF, 0x7C: 0x65FF,  # LegSweep, BigTrip ($4B34)
+    0x12: 0x5C51, 0x13: 0x5C51, 0x71: 0x5C51,  # Beat, Defeat, K.O.Dance ($41F7)
+    0x67: 0x65C9, 0x68: 0x5C8F, 0x69: 0x65B5,  # PoisonHit, NapAttack, Paralyze ($7B31-$7BB7)
+}
+
+
 def packed_resistances(rom, ranks, slot):
     """Pack 27 ranks with the original $51:$4404 into $DD28 + 7 * slot."""
     cpu = LeafCpu(rom, 0x51)
@@ -103,7 +119,7 @@ def packed_resistances(rom, ranks, slot):
     return [cpu.mem[0xDD28 + 7 * slot + i] for i in range(7)]
 
 
-def original_debuff(rom, action, packed, slot, byte, db05, focus):
+def original_debuff(rom, action, packed, slot, byte, db05, focus, routine=None):
     cpu = LeafCpu(rom, 0x52)
     for i, value in enumerate(packed):
         cpu.mem[0xDD28 + 7 * slot + i] = value
@@ -118,12 +134,16 @@ def original_debuff(rom, action, packed, slot, byte, db05, focus):
         c.reg[7] = 0
         c.zero = False
 
-    def focused(c):
-        c.zero = not focus
+    # $6ADC runs for real: rank 3 never counts as focused, otherwise
+    # `$DB42[actor]` bit 2 does.
+    actor = 4 if slot < 4 else 0
+    cpu.mem[0xDB88] = actor
+    cpu.mem[0xDB42 + actor] = 4 if focus else 0
     cpu.stubs[0x5559] = rng
     cpu.stubs[0x6B21] = not_iron
-    cpu.stubs[0x6ADC] = focused
-    cpu.run(DEBUFF_CHECKS[action])
+    cpu.mem[0xDB8B + slot] = 0
+    cpu.stubs[0x0010] = lambda _: None  # $66D6's record fetch
+    cpu.run(routine or DEBUFF_CHECKS[action])
     return int(cpu.carry)
 
 
@@ -346,6 +366,37 @@ def original_curse(rom, byte2, hp, max_hp, mp, max_mp, lead_hp, slot=5):
     return f"{message} {cpu.word(0xDBA3 + 2 * slot)} {cpu.word(0xDBC3 + 2 * slot)}"
 
 
+def original_confused(rom, slot, db73, rolls):
+    """$53:$4BEB: the action written to `$DB8A` for a confused monster."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB88] = slot
+    cpu.mem[0xDB73] = db73
+    queue = list(rolls)
+
+    def rng(c):
+        c.mem[0xC899], c.mem[0xC89A] = queue.pop(0)
+    cpu.stubs[0x4E33] = rng
+    cpu.stubs[0x0010] = lambda _: None
+    cpu.run(0x4BEB, budget=20000)
+    assert cpu.mem[0xD9ED] == 0x10
+    return cpu.mem[0xDB8A]
+
+
+def original_confused_strike(rom, action, byte):
+    """HitAlly $52:$4E8A / HitEnemy $4EA4: 1 when the strike ($519A) runs."""
+    cpu = LeafCpu(rom, 0x52)
+    struck = []
+
+    def rng(c):
+        c.mem[0xC899] = byte
+    cpu.stubs[0x5559] = rng
+    cpu.stubs[0x519A] = lambda _: struck.append(1)
+    for address in (0x54EA, 0x545D):
+        cpu.stubs[address] = lambda _: None
+    cpu.run({0x99: 0x4E8A, 0x9A: 0x4EA4}[action])
+    return len(struck)
+
+
 class RomSpecialSkillChecks(unittest.TestCase):
     def setUp(self):
         self.probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
@@ -405,6 +456,41 @@ class RomSpecialSkillChecks(unittest.TestCase):
                 expected.append(original_debuff(self.rom, action, packed, slot, byte, db05, focus))
                 cases.append((action, ranks[status - 1], byte, db05, int(focus)))
         self.assertEqual(self.run_probe('--debuff', cases), expected)
+
+    def test_every_ailment_check_matches_original_bytes(self):
+        """Each ailment handler's landing check, at the skill's status slot."""
+        skills = __import__('json').loads((ROOT / 'data' / 'skills.json').read_text())['skills']
+        rng = random.Random(0x6749)
+        cases, expected = [], []
+        for action, routine in AILMENT_CHECKS.items():
+            status = skills[action]['status_id']
+            for _ in range(400):
+                ranks = [rng.randrange(4) for _ in range(27)]
+                slot, byte, db05 = rng.randrange(7), rng.randrange(256), rng.choice((0, 0x40, 0x80, 0xC0))
+                focus = rng.randrange(4) == 0
+                packed = packed_resistances(self.rom, ranks, slot)
+                expected.append(original_debuff(self.rom, action, packed, slot, byte, db05, focus, routine))
+                cases.append((action, ranks[status - 1], byte, db05, int(focus)))
+        got = self.run_probe('--ailment-check', cases)
+        bad = sorted({(hex(c[0]), c[1], c[4]) for c, g, e in zip(cases, got, expected) if g != e})
+        self.assertEqual(bad, [], 'mismatching actions')
+
+    def test_confused_action_matches_original_bytes(self):
+        rng = random.Random(0x4BEB)
+        cases, expected = [], []
+        for _ in range(3000):
+            slot, db73 = rng.choice((0, 1, 2, 4, 5, 6)), rng.choice((0, 1, 2))
+            rolls = [(rng.randrange(256), rng.randrange(256)) for _ in range(12)]
+            if rng.randrange(4) == 0:  # force the RUN reroll path
+                rolls[0] = (0, 7 | rng.randrange(32) << 3)
+            expected.append(original_confused(self.rom, slot, db73, rolls))
+            cases.append((int(slot >= 4), int(db73 != 0), *[b for r in rolls for b in r]))
+        self.assertEqual(self.run_probe('--confused', cases), expected)
+
+    def test_confused_strikes_match_original_bytes(self):
+        cases = [(a, b) for a in (0x99, 0x9A) for b in range(256)]
+        self.assertEqual(self.run_probe('--confused-strike', cases),
+                         [original_confused_strike(self.rom, *c) for c in cases])
 
     def test_ultra_down_cut_matches_original_bytes(self):
         values = [0, 1, 2, 3, 4, 50, 255, 999]

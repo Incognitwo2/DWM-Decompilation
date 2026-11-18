@@ -582,7 +582,8 @@ pub fn chance_outcome(
 pub fn special_debuff_lands(id: usize, rank: u8, byte: u8, db05: u8, focus: bool) -> bool {
     match id {
         0x82 => kamikaze_lands(rank, byte, db05),
-        0x1a | 0x75 | 0x76 | 0x7a if focus => true,
+        // `$6ADC` never counts an immune (rank 3) target as focused.
+        0x1a | 0x75 | 0x76 | 0x7a if focus && rank != 3 => true,
         0x7a => ailment_lands(false, rank, byte, db05),
         _ => ailment_lands(true, rank, byte, db05),
     }
@@ -796,4 +797,73 @@ pub fn curse_turn(
         0x80..0xc0 => CurseTurn::Mp((max_mp.clamp(0, 0xffff) / 6).min(mp)),
         _ => CurseTurn::Confused,
     }
+}
+/// Every ailment skill's landing check, as its handler runs it: the `$6710`
+/// (`true`) or `$6749` (`false`) ladder on the skill's status rank.
+pub fn ailment_check_ladder(id: usize) -> Option<bool> {
+    ailment_ladder(id).or(match id {
+        // PalsyAir `$65B5`, poisons `$65C9`, Curse `$65D5`, Beat/Defeat/
+        // K.O.Dance via `$5C51` (actions below `$72`).
+        0x6b | 0x6c | 0x6d | 0x6f | 0x12 | 0x13 | 0x71 => Some(false),
+        // The riders' follow-ups (`$52:$7B31-$7BB7`) reuse the poison
+        // (`$65C9`), Sleep (`$5C8F`) and PalsyAir (`$65B5`) checks.
+        0x67..=0x69 => Some(false),
+        // `$65E3`: actions below `$7C` use `$6710`, the rest `$6749`.
+        0x78 | 0x7b => Some(true),
+        0x7c | 0x7d => Some(false),
+        _ => None,
+    })
+}
+/// Whether ailment skill `id` lands on a target of `rank` (`$C899` = `byte`).
+/// Sleep (`$5C8F`), StopSpell (`$5CBC`), Surround/SandStorm/Radiant
+/// (`$5CDA`), PanicAll/PaniDance (`$5D05`) and NapAttack's follow-up ask
+/// `$6ADC` first: a focused caster (`$DB42` bit 2) lands outright unless the
+/// target is immune (rank 3). The other checks ignore focus.
+pub fn ailment_check(id: usize, rank: u8, byte: u8, db05: u8, focus: bool) -> bool {
+    if focus
+        && rank != 3
+        && matches!(
+            id,
+            0x15 | 0x16 | 0x6a | 0x68 | 0x17 | 0x18 | 0x72 | 0x73 | 0x19 | 0x6e
+        )
+    {
+        return true;
+    }
+    match ailment_check_ladder(id) {
+        Some(resistant) => ailment_lands(resistant, rank, byte, db05),
+        None => false,
+    }
+}
+/// `$53:$4BEB`: the action a confused monster takes instead of its own, from
+/// `$4E33` rolls (`$C899`, `$C89A`). Bit 1 of the first byte picks HitAlly
+/// (`$99`), bit 0 HitEnemy (`$9A`). Otherwise an opponent outside link play
+/// takes `$9A + (byte2 & 7)`, rolling again for RUN (`$A1`) in a special
+/// battle (`$DB73` != 0); the party (or link play) trips (`$9E`) below `$55`,
+/// else hits itself (`$9B`) or is scared (`$9C`) by bit 0.
+pub fn confused_action(mut roll: impl FnMut() -> (u8, u8), enemy: bool, special: bool) -> usize {
+    loop {
+        let (byte, byte2) = roll();
+        if byte & 2 != 0 {
+            return 0x99;
+        }
+        if byte & 1 != 0 {
+            return 0x9a;
+        }
+        if enemy {
+            let action = 0x9a + usize::from(byte2 & 7);
+            if action == 0xa1 && special {
+                continue;
+            }
+            return action;
+        }
+        return if byte2 < 0x55 {
+            0x9e
+        } else {
+            0x9b + usize::from(byte2 & 1)
+        };
+    }
+}
+/// HitAlly (`$52:$4E8A`) misses below `$40`, HitEnemy (`$4EA4`) below `$C0`.
+pub fn confused_strike_lands(action: usize, byte: u8) -> bool {
+    byte >= if action == 0x99 { 0x40 } else { 0xc0 }
 }

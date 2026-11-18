@@ -305,6 +305,32 @@ fn main() {
                 };
                 println!("{} {} {}", out.0, out.1, out.2)
             }
+            "--ailment-check" => println!(
+                "{}",
+                u8::from(r::ailment_check(
+                    v[0] as usize,
+                    v[1] as u8,
+                    v[2] as u8,
+                    v[3] as u8,
+                    v[4] != 0
+                ))
+            ),
+            "--confused" => {
+                // enemy special byte byte2 [byte byte2 ...]
+                let mut rolls = v[2..].chunks(2).map(|c| (c[0] as u8, c[1] as u8));
+                println!(
+                    "{}",
+                    r::confused_action(
+                        || rolls.next().expect("out of rolls"),
+                        v[0] != 0,
+                        v[1] != 0
+                    )
+                )
+            }
+            "--confused-strike" => println!(
+                "{}",
+                u8::from(r::confused_strike_lands(v[0] as usize, v[1] as u8))
+            ),
             "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
             "--twin" => println!(
                 "{}",

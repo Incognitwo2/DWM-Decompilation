@@ -259,6 +259,18 @@ fn apply_ailment(
     }
     let rank = species(target).resistances[s.status_id as usize - 1].min(3);
     let bit = ailment_bit(s.name);
+    // `$52:$7B31-$7BC6`: a rider skips a target that already carries its
+    // ailment (PoisonHit either poison), without a message or a roll.
+    if is_physical_rider(id) {
+        let held = match id {
+            0x67 => ailments.poisoned(),
+            0x68 => ailments.asleep(),
+            _ => ailments.has(Ailments::PARALYZED),
+        };
+        if held {
+            return false;
+        }
+    }
     // `$52:$4235`: a sleeper (`$DB02 & $8C`) is not put to sleep again (`$BD`).
     if matches!(s.name, "Sleep" | "SleepAll" | "SleepAir") && ailments.asleep() {
         result.push_str(" BUT IT IS ALREADY SLEEPING.");
@@ -292,19 +304,19 @@ fn apply_ailment(
         result.push_str(" BUT IT HAD NO EFFECT.");
         return false;
     }
-    // `$52:$6ADC`: a focused caster lands any status short of full immunity.
-    let lands = if focus && rank != 3 {
-        true
-    } else if is_physical_rider(id) {
-        rules::physical_rider_lands(rank, rng.byte(), false)
-    } else if let Some(resistant) = rules::ailment_ladder(id) {
-        // `$DB05` bit 6 is MagicWall, bit 7 EerieLite.
-        rules::ailment_lands(resistant, rank, rng.byte(), db05)
-    } else {
-        rng.range(1, 100) <= [75, 50, 25, 0][rank as usize]
-    };
-    if !lands {
-        result.push_str(" BUT IT HAD NO EFFECT.");
+    // `$52:$65FF`: LegSweep and BigTrip never trip a flier (species record
+    // byte 4, `$DB8B` bit 4), with message `$C1` (`$4B5C`).
+    if matches!(s.name, "LegSweep" | "BigTrip") && species(target).can_fly {
+        result.push_str(" BUT IT IS FLYING AND CANNOT BE TRIPPED.");
+        return false;
+    }
+    // Each handler's own check (`rules::ailment_check`); `$DB05` bit 6 is
+    // MagicWall, bit 7 EerieLite.
+    if !rules::ailment_check(id, rank, rng.byte(), db05, focus) {
+        // The riders' follow-ups fail silently (`$52:$7B70`).
+        if !is_physical_rider(id) {
+            result.push_str(" BUT IT HAD NO EFFECT.");
+        }
         return false;
     }
     if matches!(s.name, "Surround" | "SandStorm" | "Radiant") {
@@ -318,8 +330,11 @@ fn apply_ailment(
     // (`DB02 |= $8C`), and the two poisons replace each other (`$49BB`).
     match bit {
         Ailments::ASLEEP => ailments.fall_asleep(),
+        // PoisonGas `set 0, res 1` (`$49BB`); PoisonHit only `set 0` (`$7B60`).
         Ailments::POISON => {
-            ailments.clear(Ailments::POISON_AIR);
+            if s.name == "PoisonGas" {
+                ailments.clear(Ailments::POISON_AIR);
+            }
             ailments.set(Ailments::POISON);
         }
         Ailments::POISON_AIR => {
@@ -440,8 +455,16 @@ impl Game {
             .collect()
     }
     pub fn affect_enemy(&mut self, id: usize, result: &mut String) -> bool {
-        if id == 0x69 && self.boss_encounter {
-            result.push_str(" BUT THE BOSS RESISTS PARALYSIS.");
+        // `$53:$51AA`: in a fixed non-arena battle (`$DB73` = 1), Beat, Defeat,
+        // K.O.Dance, PalsyAir and Paralyze's follow-up never land on an
+        // opponent (Paralyze's silently).
+        if self.boss_encounter
+            && !self.arena_battle()
+            && matches!(id, 0x12 | 0x13 | 0x69 | 0x6b | 0x71)
+        {
+            if id != 0x69 {
+                result.push_str(" BUT IT HAD NO EFFECT.");
+            }
             return false;
         }
         let focus = self.acting_flags & rules::ROUND_FOCUS != 0;
@@ -1409,17 +1432,59 @@ impl Game {
         {
             return Some(text);
         }
-        if self.who_ailments(w).has(Ailments::CONFUSED) && self.rng.range(1, 100) <= 50 {
-            let attack = match w {
-                Who::Party(i) => self.party[i].stats.attack,
-                Who::Enemy(_) => self.enemy().stats.attack,
-            };
-            let damage = (attack / 2).max(1);
-            let hp = self.who_hp(w);
-            self.set_who_hp(w, (hp - damage).max(0));
-            return Some(format!("{name} HITS ITSELF FOR {damage}."));
+        if self.who_ailments(w).has(Ailments::CONFUSED) {
+            return Some(self.confused_turn(w, name));
         }
         None
+    }
+    /// A confused monster's turn (`$53:$4BEB`, then the chosen action's
+    /// handler at `$52:$4E3A-$4EF8`) replaces whatever it had planned.
+    fn confused_turn(&mut self, w: Who, name: &str) -> String {
+        let enemy = matches!(w, Who::Enemy(_));
+        let special = self.special_battle();
+        let rng = &mut self.rng;
+        let action = rules::confused_action(|| (rng.byte(), rng.byte()), enemy, special);
+        let mut text = format!("{name} IS CONFUSED!");
+        match action {
+            0x99 | 0x9a => {
+                let byte = self.rng.byte();
+                if !rules::confused_strike_lands(action, byte) {
+                    text.push_str(&format!(" {name} SWINGS WILDLY AND MISSES."));
+                    return text;
+                }
+                // HitAlly strikes a living ally (target mode $21), HitEnemy an
+                // opponent ($11).
+                let pool = if action == 0x99 {
+                    self.allies_of(w)
+                } else {
+                    self.foes_of(w)
+                };
+                if pool.is_empty() {
+                    return text;
+                }
+                let t = pool[self.rng.index(pool.len())];
+                text.push_str(&format!(" {name} ATTACKS {}!", self.who_name(t)));
+                self.who_strike(w, t, action, &mut text);
+            }
+            0x9b => {
+                text.push_str(&format!(" {name} ATTACKS ITSELF!"));
+                self.who_strike(w, w, action, &mut text);
+            }
+            0x9c => text.push_str(&format!(" {name} IS TOO SCARED TO MOVE.")),
+            0x9d => text.push_str(&format!(" {name} DANCES ABOUT.")),
+            0x9e => {
+                // `$4ED8`: `$DB05` bit 2, so its next turn is lost too.
+                self.update_ailments(w, |a| a.set(Ailments::stun(2)));
+                text.push_str(&format!(" {name} TRIPS AND FALLS."));
+            }
+            0x9f | 0xa0 => {
+                // `$4EE7`: the monster paralyzes itself (`$DB02` bit 6).
+                self.update_ailments(w, |a| a.set(Ailments::PARALYZED));
+                text.push_str(&format!(" {name} IS PARALYZED!"));
+            }
+            _ => self.enemy_runs(w, &mut text),
+        }
+        text
     }
     pub fn actor_cannot_act(&mut self, result: &mut String) -> bool {
         let i = self.active_index;
@@ -1611,6 +1676,12 @@ impl Game {
                 self.queue_hit_animations(animation_skill, summary.len(), &party_hp, &foe_hp);
                 summary.push_str(&self.battle_message);
                 summary.push(' ');
+            }
+            if self.in_battle() && !self.battle_ended() {
+                let mut text = String::new();
+                if self.paralysis_defeat(&mut text) {
+                    summary.push_str(&text);
+                }
             }
             ended = self.battle_ended();
             if ended {
@@ -1978,6 +2049,22 @@ impl Game {
         self.return_to_farm();
         result.push_str(" YOUR PARTY RETREATS TO THE FARM.");
     }
+    /// `$52:$76C8` after every action (`$53:$4AC1`) and `$50:$6C9B` at the
+    /// round end: a party whose members are all fainted or paralyzed loses
+    /// (`$BA`). Enemy paralysis only counts in link play.
+    pub fn paralysis_defeat(&mut self, result: &mut String) -> bool {
+        if self.party.iter().any(|m| m.hp > 0)
+            && self
+                .party
+                .iter()
+                .all(|m| m.hp == 0 || m.ailments.has(Ailments::PARALYZED))
+        {
+            result.push_str(" THE PARTY IS PARALYZED.");
+            self.retreat(result);
+            return true;
+        }
+        false
+    }
     pub fn finish_battle_round(&mut self, result: &mut String) {
         // `$50:$6B5E` walks slots 0-7: the party first, then the opponents.
         // Bit 0 is checked first, so ordinary poison wins over PoisonAir's.
@@ -2007,15 +2094,7 @@ impl Game {
         if let Some(slot) = self.living_opponents().first().copied() {
             self.select_opponent(slot);
         }
-        // `$52:$76C8`: a party that is all fainted or paralyzed loses (`$BA`).
-        if self.party.iter().any(|m| m.hp > 0)
-            && self
-                .party
-                .iter()
-                .all(|m| m.hp == 0 || m.ailments.has(Ailments::PARALYZED))
-        {
-            result.push_str(" THE PARTY IS PARALYZED.");
-            self.retreat(result);
+        if self.paralysis_defeat(result) {
             return;
         }
         if let Some(i) = self.party.iter().position(|m| m.hp > 0) {

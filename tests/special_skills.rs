@@ -479,11 +479,15 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
             || (text.contains("IS CURSED") && g.enemy().stats.mp / 6 == 0)
         {
             seen[2] = true;
-        } else if g.enemy_ailments.to_legacy().0 == 4 {
+        } else if g.enemy_ailments.has(Ailments::CONFUSED) {
+            assert!(
+                g.enemy_ailments.has(Ailments::CURSED),
+                "a curse that confuses stays"
+            );
             seen[3] = true;
         } else {
             quiet += 1;
-            assert_eq!(g.enemy_ailments.to_legacy().0, 9, "{text}");
+            assert_eq!(g.enemy_ailments, Ailments(Ailments::CURSED), "{text}");
         }
     }
     // $C899 < $40 fires a quarter of the time; $C89A splits it four ways.
@@ -608,4 +612,97 @@ fn turn_start_follows_the_rom_order_and_cures_use_their_masks() {
         }
     }
     assert!(woke);
+}
+
+#[test]
+fn confused_monsters_take_the_rom_confused_actions() {
+    let me = fx::Who::Enemy(0);
+    let mut seen = std::collections::BTreeSet::new();
+    for seed in 0..300 {
+        let (mut g, _dir) = battle_game();
+        g.rng = Rng::seeded(seed);
+        g.enemy_ailments = Ailments(Ailments::CONFUSED);
+        let text = g
+            .turn_start(me, "FOE")
+            .expect("confusion replaces the planned action");
+        assert!(text.starts_with("FOE IS CONFUSED!"), "{text}");
+        for (needle, tag) in [
+            ("ATTACKS ITSELF", "self"),
+            ("SWINGS WILDLY", "miss"),
+            ("TRIPS", "trip"),
+            ("IS PARALYZED", "paralyzed"),
+            ("RUNS AWAY", "run"),
+            ("SCARED", "scared"),
+            ("DANCES", "dance"),
+            ("ATTACKS", "strike"),
+        ] {
+            if text.contains(needle) {
+                seen.insert(tag);
+                break;
+            }
+        }
+        if text.contains("TRIPS") {
+            assert!(g.enemy_ailments.has(Ailments::stun(2)));
+        }
+        if text.contains("IS PARALYZED") {
+            assert!(g.enemy_ailments.has(Ailments::PARALYZED));
+        }
+        assert!(
+            g.enemy_ailments.has(Ailments::CONFUSED)
+                || text.contains("COMES TO ITS SENSES")
+                || text.contains("RUNS AWAY"),
+            "confusion only ends by a waking hit: {text}"
+        );
+    }
+    for tag in [
+        "self",
+        "miss",
+        "trip",
+        "paralyzed",
+        "run",
+        "scared",
+        "dance",
+        "strike",
+    ] {
+        assert!(seen.contains(tag), "{tag} missing from {seen:?}");
+    }
+    // The party never runs, dances or paralyzes itself.
+    for seed in 0..300 {
+        let (mut g, _dir) = battle_game();
+        g.rng = Rng::seeded(seed);
+        g.party[0].ailments = Ailments(Ailments::CONFUSED);
+        let text = g.turn_start(fx::Who::Party(0), "ALLY").unwrap();
+        assert!(
+            !text.contains("RUNS") && !text.contains("DANCES") && !text.contains("PARALYZED"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn an_all_paralyzed_party_loses_right_after_the_action() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.party.truncate(1);
+    g.party[0].stats.agility = 511;
+    g.enemy_battle_agility = 1;
+    g.party[0].ailments = Ailments(Ailments::PARALYZED);
+    g.party[0].hp = 500;
+    g.scene = Scene::Battle;
+    g.submit_battle_action(PlannedAction {
+        kind: ActionKind::Fight,
+        id: 255,
+        target: 0,
+    });
+    assert!(
+        g.battle_message.contains("THE PARTY IS PARALYZED"),
+        "{}",
+        g.battle_message
+    );
+    assert!(
+        !g.battle_message.contains("ENEMY TARGETS"),
+        "the opponent never acts: {}",
+        g.battle_message
+    );
+    assert!(!g.in_battle());
 }

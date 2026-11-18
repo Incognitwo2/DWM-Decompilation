@@ -58,7 +58,7 @@ RNG sequencing and exact world generation were already approximations.
 
 ## Verification
 
-- `make check`: Rust unit/gameplay/save tests, 21 Python ROM-oracle tests against
+- `make check`: Rust unit/gameplay/save tests, 60 Python ROM-oracle tests against
   the Rust probe, and a dummy-driver SDL rendering test.
 - `make lint`: Clippy with warnings treated as errors.
 - `cargo fmt --all -- --check`: formatting check.
@@ -72,7 +72,7 @@ verify that text changes the framebuffer, recreate native resources, and pass
 keyboard/repeat/quit events through SDL. A migration-time comparison also found
 the Rust battle framebuffer byte-identical to the former C++ renderer.
 
-The original-byte arithmetic suite covers 173,661 cases. It validates bounded
+The original-byte arithmetic suite covers 187,573 cases. It validates bounded
 routines with external helper stubs; it does not establish complete game fidelity.
 
 The existing AGENTS.md predates this migration and was retained unchanged as

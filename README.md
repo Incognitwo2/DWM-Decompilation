@@ -287,7 +287,7 @@ port.
   party/enemy power fields, elemental and status resistance tables, per-skill
   AI weights, and target modes for supported skills. Save format 12 stores up to
   eight learned skills per monster and still reads the earlier formats. Physical
-  damage modifiers, confused actions, enemy-row AI behavior, multi-enemy fights,
+  damage modifiers, enemy-row AI behavior, multi-enemy fights,
   item skills, and some special-skill details (listed in `docs/ROM_RESEARCH.md`)
   still need closer ROM matching.
 - Breeding data comes from bank `$16`: 825 ordered special recipes at `$4B30`
@@ -457,7 +457,8 @@ scalings, 4,096 Kamikaze gates, 816 Ramming damages, 242 RainSlash/family
 multipliers, 216 MegaMagic rolls, 5,400 debuff landing checks, 3,600
 spell/breath damages, 3,000 Dodge redirects, 1,280 Sacrifice outcomes, 1,500
 Chance picks, 1,024 sleep turns, 3,264 wake-on-hit rolls, 498 poison
-damages, 800 curse turns, and 48 UltraDown cuts.
+damages, 800 curse turns, 10,400 ailment landing checks, 3,000 confused-action
+picks, 512 confused-strike gates, and 48 UltraDown cuts.
 Native tests also cover partial command saves, queued item consumption, immediate
 victory/defeat cancellation, and persistent battle effects.
 The test interpreter only supports the required CPU instructions and stubs RNG,
