@@ -742,3 +742,9 @@ pub fn sleep_turn(counter: u8, byte: u8) -> Option<u8> {
         Some(counter.min(3).saturating_sub(1))
     }
 }
+/// `$53:$5F29`: a hit from a skill with record byte 9 bit 3 wakes a sleeping
+/// or confused target (`$DB02 & $90`) when `$C899` is below `$40` (enemy
+/// target outside link play) or `$AA` (party target). Clears both (`& $63`).
+pub fn hit_snaps_status(flags9: u8, enemy_target: bool, byte: u8) -> bool {
+    flags9 & 8 != 0 && byte < if enemy_target { 0x40 } else { 0xaa }
+}

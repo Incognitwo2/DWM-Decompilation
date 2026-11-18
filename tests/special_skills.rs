@@ -285,3 +285,34 @@ fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
     assert!(!g.affect_enemy(sleep, &mut text));
     assert!(text.contains("ALREADY SLEEPING"));
 }
+
+#[test]
+fn physical_hits_can_wake_sleepers_and_snap_confusion() {
+    let (mut g, _dir) = battle_game();
+    g.party[0].stats.attack = 200;
+    g.enemy_battle_defense = 0;
+    let (mut woke, mut slept_on) = (0, 0);
+    for seed in 0..200 {
+        g.rng = Rng::seeded(seed);
+        g.enemy_hp = 999;
+        g.enemy_status = 1;
+        g.enemy_status_turns = 3;
+        let mut text = String::new();
+        g.who_strike(
+            dwm_port::skill_effects::Who::Party(0),
+            dwm_port::skill_effects::Who::Enemy(0),
+            0x3a,
+            &mut text,
+        );
+        if g.enemy_hp < 999 {
+            if g.enemy_status == 0 {
+                woke += 1;
+                assert!(text.contains("WAKES UP"), "{text}");
+            } else {
+                slept_on += 1;
+            }
+        }
+    }
+    // Enemy targets wake below $40: roughly a quarter of landed hits.
+    assert!(woke > 20 && slept_on > woke, "{woke} / {slept_on}");
+}

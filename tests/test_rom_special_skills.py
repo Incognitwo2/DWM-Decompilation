@@ -289,6 +289,32 @@ def original_sleep_turn(rom, db02, byte):
     return cpu.mem[0xDB02 + 8] >> 2 & 3
 
 
+def original_snap(rom, flags9, slot, byte, db02):
+    """$53:$5F29: 1 when the hit wakes/unconfuses, 0 when it skips to `$5FF0`."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDB89] = slot
+    cpu.mem[0xDB02 + 8 * slot] = db02
+    cpu.mem[0xDCFF] = flags9
+    cpu.mem[0xD9EE] = 0
+
+    def rng(c):
+        c.mem[0xC899] = byte
+    skipped = []
+
+    def skip(_c):
+        skipped.append(True)
+        raise Stop
+    cpu.stubs[0x4E33] = rng
+    cpu.stubs[0x5FF0] = skip
+    cpu.stubs[0x0010] = stop
+    cpu.stubs[0x43C5] = lambda _: None
+    try:
+        cpu.run(0x5F29)
+    except Stop:
+        pass
+    return int(not skipped)
+
+
 class RomSpecialSkillChecks(unittest.TestCase):
     def setUp(self):
         self.probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
@@ -406,6 +432,12 @@ class RomSpecialSkillChecks(unittest.TestCase):
         cases = [(counter, byte) for counter in range(4) for byte in range(256)]
         expected = [original_sleep_turn(self.rom, 0x80 | c << 2 | 0x11, b) for c, b in cases]
         self.assertEqual(self.run_probe('--sleep', cases), expected)
+
+    def test_wake_on_hit_matches_original_bytes(self):
+        cases = [(f, slot, b, db02) for f in (0, 8, 0xF7, 0xFF) for slot in (0, 2, 4, 6)
+                 for b in range(0, 256, 3) for db02 in (0x80, 0x10, 0x90)]
+        expected = [original_snap(self.rom, *c) for c in cases]
+        self.assertEqual(self.run_probe('--snap', [(f, int(slot >= 4), b) for f, slot, b, _ in cases]), expected)
 
     def test_special_handlers_are_wired_as_documented(self):
         bank = 0x52 * 0x4000

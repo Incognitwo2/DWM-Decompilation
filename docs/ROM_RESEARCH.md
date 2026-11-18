@@ -549,6 +549,11 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     `$60/$A0/$E0/$FF` for counter 3/2/1/0 (`$DB`), or else lowers the counter.
     The turn is lost either way.
   - The end of the round no longer counts sleep down.
+- **Wake on hit** (`$53:$5F29`): a damaging hit from a skill with record
+  byte 9 bit 3 (Attack, the slashes, multi-hits, RockThrow, PoisonHit, …)
+  clears sleep or confusion (`$DB02 & $90`, then `& $63`) when `$C899` is
+  below `$40` for an enemy target outside link play, or `$AA` otherwise
+  (`$DB` wakes, `$DC` comes to its senses). Link play is not modelled.
 
 Implemented from static reading, without an executed oracle yet:
 

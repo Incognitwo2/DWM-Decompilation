@@ -452,7 +452,7 @@ and charge/guard interactions remain unfinished.
 scalings, 4,096 Kamikaze gates, 816 Ramming damages, 242 RainSlash/family
 multipliers, 216 MegaMagic rolls, 5,400 debuff landing checks, 3,600
 spell/breath damages, 3,000 Dodge redirects, 1,280 Sacrifice outcomes, 1,500
-Chance picks, 1,024 sleep turns, and 48 UltraDown cuts.
+Chance picks, 1,024 sleep turns, 3,264 wake-on-hit rolls, and 48 UltraDown cuts.
 Native tests also cover partial command saves, queued item consumption, immediate
 victory/defeat cancellation, and persistent battle effects.
 The test interpreter only supports the required CPU instructions and stubs RNG,

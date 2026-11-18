@@ -1100,6 +1100,8 @@ impl Game {
                         result.push_str(" NO DAMAGE.");
                     } else {
                         result.push_str(&format!(" {} DAMAGE.", hit.damage));
+                        let slot = self.current_opponent();
+                        self.struck(crate::skill_effects::Who::Enemy(slot), id, result);
                     }
                     if is_physical_rider(id) && hit.damage > 0 && self.enemy_hp > 0 {
                         self.affect_enemy(id, result);
@@ -1735,6 +1737,9 @@ impl Game {
                                     result.push_str(" A CRITICAL HIT!");
                                 }
                                 result.push_str(&format!(" {} DAMAGE.", hit.damage));
+                                if hit.damage > 0 {
+                                    self.struck(Who::Party(victim), id, result);
+                                }
                                 if is_physical_rider(id)
                                     && hit.damage > 0
                                     && self.party[victim].hp > 0
@@ -1849,6 +1854,7 @@ impl Game {
                     }
                     if hit.damage > 0 {
                         result.push_str(&format!("  {name} HITS FOR {}.", hit.damage));
+                        self.struck(Who::Party(target), 0x3a, result);
                     } else {
                         result.push_str(" THE ATTACK MISSES.");
                     }
@@ -1996,6 +2002,10 @@ impl Game {
                 result.push_str(redirect.trim_start());
                 let hit = self.party_physical_hit(actor, 0x3a);
                 self.enemy_hp = (self.enemy_hp - hit.damage).max(0);
+                let mut woke = String::new();
+                if hit.damage > 0 {
+                    self.struck(Who::Enemy(self.current_opponent()), 0x3a, &mut woke);
+                }
                 result.push_str(self.party_counter_text(actor, hit).trim_start());
                 if self.party[actor].hp == 0 {
                     self.battle_message = result;
@@ -2016,6 +2026,7 @@ impl Game {
                     },
                     hit.damage
                 );
+                result.push_str(&woke);
                 if self.enemy_hp == 0 {
                     self.complete_win(&mut result);
                     self.battle_message = result;

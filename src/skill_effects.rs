@@ -285,6 +285,31 @@ impl Game {
             result.push_str(&format!(" {} IS DEFEATED.", self.who_name(target)));
         }
     }
+    /// `$53:$5F29`: a damaging hit may wake (`$DB`) or unconfuse (`$DC`).
+    pub fn struck(&mut self, target: Who, id: usize, result: &mut String) {
+        let status = self.who_status(target);
+        if self.who_hp(target) == 0 || !matches!(status, 1 | 4) {
+            return;
+        }
+        let byte = self.rng.byte();
+        if rules::hit_snaps_status(
+            SKILLS[id].flags9,
+            matches!(target, Enemy(_)) && !self.arena_link(),
+            byte,
+        ) {
+            self.set_who_status(target, 0, 0);
+            let name = self.who_name(target);
+            result.push_str(&if status == 1 {
+                format!(" {name} WAKES UP!")
+            } else {
+                format!(" {name} COMES TO ITS SENSES!")
+            });
+        }
+    }
+    /// Link battles (`$C86C`) are not modelled natively.
+    fn arena_link(&self) -> bool {
+        false
+    }
     fn iron_stops(&self, actor: Who, target: Who, id: usize, result: &mut String) -> bool {
         if Self::opposed(actor, target)
             && rules::iron_blocks(self.who_wards(target).iron, id, SKILLS[id].flags8, true)
@@ -340,6 +365,7 @@ impl Game {
             result.push_str(&format!(" MISSED {}!", self.who_name(target)));
         } else {
             self.damage(target, hit.damage, result);
+            self.struck(target, id, result);
         }
     }
     /// Spell/breath damage of `id` cast by `actor` (reflections, BeDragon).
