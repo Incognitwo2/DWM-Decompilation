@@ -631,6 +631,7 @@ impl Game {
                 let boss = self.story.map == self.gate_config().boss_map_type
                     && a[0] as usize == self.gate_boss().fight_eid;
                 self.start_battle(Some(a[0] as usize), boss);
+                self.open_encounter(false);
                 self.story.services = true;
             }
             6 | 7 | 8 | 0x16 | 0x25 => {}
@@ -818,6 +819,7 @@ impl Game {
                         })
                         .collect();
                     self.start_formation(&team);
+                    self.open_encounter(false);
                     self.story.services = true;
                 }
             }

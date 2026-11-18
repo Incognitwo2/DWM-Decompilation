@@ -269,6 +269,7 @@ impl Game {
     pub fn start_gate_encounter(&mut self) {
         let slot = self.draw_chance_code(&self.gate_pool().slot_chance);
         self.start_battle(Some(self.gate_pool().enemy_ids[slot]), false);
+        self.open_encounter(true);
     }
     pub fn start_battle(&mut self, forced: Option<usize>, boss: bool) {
         self.story.set(0xf7f0, 0);
@@ -290,6 +291,7 @@ impl Game {
             _ => (80, 120),
         };
         self.boss_encounter = boss;
+        self.first_round = 2;
         self.round_acted = 0;
         self.planned_actions = [PlannedAction::default(); 3];
         self.last_round_order.clear();

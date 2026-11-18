@@ -900,3 +900,25 @@ pub fn failure_message(id: u8, action: u8, party: bool) -> u8 {
         _ => id,
     }
 }
+
+/// `$50:$6197`: each counted party member's share of the battle experience.
+/// The 24-bit total is divided by the member count (`$1E1E`); three members
+/// get one more point and a lone member one less (two divide exactly).
+pub fn experience_share(total: u32, members: u8) -> u32 {
+    let total = total & 0xff_ffff;
+    if members == 0 {
+        return 0;
+    }
+    let share = total / u32::from(members);
+    match members {
+        2 => share,
+        3 => (share + 1) & 0xff_ffff,
+        _ => share.wrapping_sub(1) & 0xff_ffff,
+    }
+}
+/// `$50:$61FA`: a farm monster gets a sixteenth of the total.
+pub fn farm_experience(total: u32) -> u32 {
+    (total & 0xff_ffff) / 16
+}
+/// `$50:$625B`: experience saturates at 9,999,999 (`$98967F`).
+pub const EXPERIENCE_CAP: i64 = 9_999_999;

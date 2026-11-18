@@ -78,7 +78,7 @@ impl Game {
         self.field_options = false;
     }
     pub fn message_lines(&self) -> Vec<String> {
-        let mut remaining = upper(&self.battle_message);
+        let mut remaining = upper(self.battle_message.trim());
         let mut lines = vec![];
         while !remaining.is_empty() {
             let mut split = remaining
@@ -236,10 +236,23 @@ impl Game {
             Scene::Message => {
                 // `$50:$5EF9` holds the battle text until `DA82` reports
                 // that the hit animation has finished.
-                if confirm(key) && !self.battle_anim.busy() {
+                if (confirm(key) || cancel(key)) && !self.battle_anim.busy() {
                     self.sync_message_page();
                     if (self.message_page + 1) * 3 < self.message_lines().len() {
-                        self.message_page += 1;
+                        if confirm(key) {
+                            self.message_page += 1;
+                        }
+                        return;
+                    }
+                    // The join prompt (`$51:$5D91`) waits for A (yes) or B (no).
+                    if self.pending_join.is_some() {
+                        let next = self.answer_join(confirm(key));
+                        if !next.is_empty() {
+                            self.battle_message = next;
+                            self.message_page = 0;
+                            return;
+                        }
+                    } else if !confirm(key) {
                         return;
                     }
                     self.message_page = 0;

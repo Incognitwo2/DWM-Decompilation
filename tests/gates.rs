@@ -105,6 +105,9 @@ fn dragon_boss_keeps_its_encounter_recruit_and_continuation() {
         if g.scene == Scene::Battle {
             break;
         }
+        if g.scene == Scene::Message && g.return_scene == Scene::Battle {
+            g.handle_key(13);
+        }
     }
     assert_eq!(g.scene, Scene::Battle);
     assert_eq!(g.enemy_id, 31);
@@ -112,6 +115,9 @@ fn dragon_boss_keeps_its_encounter_recruit_and_continuation() {
     g.enemy_hp = 0;
     let mut result = String::new();
     g.complete_win(&mut result);
+    while g.pending_join.is_some() {
+        g.answer_join(true);
+    }
     assert!(
         g.party
             .iter()

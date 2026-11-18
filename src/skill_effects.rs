@@ -686,13 +686,23 @@ impl Game {
             0x8c => self.set_state(actor, ST_DODGE, None, result),
             0x8f => self.set_state(actor, ST_SUCK_ALL, None, result),
             0x1b => self.set_state(actor, ST_TAKE_MAGIC, Some(0x8c), result),
-            0x27 => {
-                result.push_str(&rom_line(0x9a, &a));
-                self.update_wards(actor, |w| w.states |= ST_MAGIC_BACK);
-            }
-            0x28 => {
-                result.push_str(&rom_line(0x9a, &a));
-                self.update_wards(actor, |w| w.states |= ST_BOUNCE);
+            // `$52:$4434`: MagicBack (`$DB04` bit 5) `$99`, Bounce (bit 1)
+            // `$9A`, or `$BB` when that wall is already up.
+            0x27 | 0x28 => {
+                let (state, message) = if id == 0x27 {
+                    (ST_MAGIC_BACK, 0x99)
+                } else {
+                    (ST_BOUNCE, 0x9a)
+                };
+                if self.who_wards(actor).has(state) {
+                    result.push_str(&rom_line(0xbb, ""));
+                } else {
+                    // `and $DD`: the two walls replace each other.
+                    result.push_str(&rom_line(message, &a));
+                    self.update_wards(actor, |w| {
+                        w.states = w.states & !(ST_MAGIC_BACK | ST_BOUNCE) | state;
+                    });
+                }
             }
             0x8a | 0x8b => {
                 let who = if id == 0x8a {

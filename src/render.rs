@@ -896,7 +896,12 @@ impl Canvas<'_> {
         {
             self.ui_text(8, 104 + row as i32 * 8, line);
         }
-        self.ui_text(144, 128, ">");
+        let last = (g.message_page + 1) * 3 >= g.message_lines().len();
+        if g.pending_join.is_some() && last {
+            self.ui_text(64, 128, "A YES  B NO");
+        } else {
+            self.ui_text(144, 128, ">");
+        }
     }
     fn party(&mut self, g: &Game) {
         self.menu_background("INFO");

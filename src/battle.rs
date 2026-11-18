@@ -512,7 +512,8 @@ struct Guarding {
     /// Target used Beserker (`$DB08` bit 2): unguarded physical hits double.
     berserk: bool,
 }
-/// Messages `$99`, `$9B`, `$93`, `$90` and `$94`.
+/// Messages `$93`, `$94` and `$90` (Barrier and MagicWall use [`veil_text`]
+/// or nothing).
 fn ward_text(ward: WardSkill, name: &str, gang: bool) -> String {
     rom_line(
         match ward {
@@ -524,6 +525,11 @@ fn ward_text(ward: WardSkill, name: &str, gang: bool) -> String {
         },
         name,
     )
+}
+/// Page 1 `$09`-`$0B` (`$52:$43EA`): the Barrier veil over one monster, a
+/// gang or the monsters.
+fn veil_text(class: usize, name: &str) -> String {
+    format!(" {}", page1_text(0x09 + class.min(2), name))
 }
 /// Message `$DD`.
 fn iron_worn_text(name: &str) -> String {
@@ -781,52 +787,82 @@ impl Game {
             iron: false,
         }
     }
-    /// Party ward casts. Barrier, MagicWall and Ironize cover the whole party;
-    /// TwinHits marks one ally.
+    /// `$58:$5955`: the size class of a target's group for messages (`$DD72`):
+    /// 0 a lone monster, 1 a gang (any party, or opponents of one species),
+    /// 2 a mixed group. Outside link play a party gang is named after the
+    /// target itself (`$58:$59DC`).
+    fn group_class(&self, party: bool) -> (usize, String) {
+        if party {
+            let living: Vec<_> = self.party.iter().filter(|m| m.hp > 0).collect();
+            let name = living
+                .first()
+                .map(|m| upper(m.display_name()))
+                .unwrap_or_default();
+            (usize::from(living.len() > 1), name)
+        } else {
+            let living = self.living_opponents();
+            let species_of = |slot: usize| ENEMIES[self.opponent(slot).id].species_id;
+            let name = living
+                .first()
+                .map(|&slot| upper(species(species_of(slot)).name))
+                .unwrap_or_default();
+            let class = match living.len() {
+                0 | 1 => 0,
+                _ if living
+                    .iter()
+                    .all(|&s| species_of(s) == species_of(living[0])) =>
+                {
+                    1
+                }
+                _ => 2,
+            };
+            (class, name)
+        }
+    }
+    /// Party ward casts (bank `$52`): Barrier (`$43C0`), MagicWall (`$4415`)
+    /// and Ironize (`$447F`) cover every standing member; TwinHits (`$43FB`)
+    /// marks the target.
     fn party_cast_ward(&mut self, ward: WardSkill, target: usize, result: &mut String) {
         let living: Vec<_> = (0..self.party.len())
             .filter(|&i| self.party[i].hp > 0)
             .collect();
-        let mut changed = false;
         match ward {
             WardSkill::TwinHits => {
+                // `$90`, or nothing (`$548D`) when already doubled.
                 let slot = target.min(self.party.len() - 1);
                 let m = &mut self.party[slot];
-                if m.hp > 0 && !m.wards.twin {
+                if !m.wards.twin {
                     m.wards.twin = true;
-                    changed = true;
                     result.push_str(&ward_text(ward, &upper(m.display_name()), false));
                 }
             }
-            WardSkill::Barrier | WardSkill::MagicWall | WardSkill::Ironize => {
+            WardSkill::Barrier => {
+                let mut changed = false;
                 for &i in &living {
-                    let w = &mut self.party[i].wards;
-                    match ward {
-                        WardSkill::Barrier => {
-                            changed |= !w.barrier;
-                            w.barrier = true;
-                        }
-                        WardSkill::MagicWall => {
-                            changed = true;
-                            w.magic_wall = true;
-                        }
-                        _ => {
-                            changed = true;
-                            w.iron = 3;
-                        }
-                    }
+                    changed |= !self.party[i].wards.barrier;
+                    self.party[i].wards.barrier = true;
                 }
                 if changed {
-                    result.push_str(&ward_text(
-                        ward,
-                        &upper(self.party[living[0]].display_name()),
-                        true,
-                    ));
+                    let (class, name) = self.group_class(true);
+                    result.push_str(&veil_text(class, &name));
                 }
             }
-        }
-        if !changed {
-            result.push_str(&rom_line(0xbb, ""));
+            // MagicWall queues no message (`$4430`).
+            WardSkill::MagicWall => {
+                for &i in &living {
+                    self.party[i].wards.magic_wall = true;
+                }
+            }
+            WardSkill::Ironize => {
+                for &i in &living {
+                    self.party[i].wards.iron = 3;
+                }
+                // `$52:$5506`: `$93` for several standing members, else `$94`.
+                if let Some(&first) = living.first() {
+                    let name = upper(self.party[first].display_name());
+                    result.push_str(&ward_text(ward, &name, living.len() > 1));
+                }
+            }
         }
     }
     /// Enemy ward casts: Barrier and MagicWall cover every opponent; Ironize
@@ -848,10 +884,7 @@ impl Game {
                     changed |= !w.barrier;
                     w.barrier = true;
                 }
-                WardSkill::MagicWall => {
-                    changed = true;
-                    w.magic_wall = true;
-                }
+                WardSkill::MagicWall => w.magic_wall = true,
                 WardSkill::TwinHits => {
                     changed |= !w.twin;
                     w.twin = true;
@@ -863,10 +896,15 @@ impl Game {
             }
         }
         self.select_opponent(caster);
-        if changed {
-            result.push_str(&ward_text(ward, &name, false));
-        } else {
-            result.push_str(&rom_line(0xbb, ""));
+        match ward {
+            WardSkill::Barrier if changed => {
+                let (class, gang) = self.group_class(false);
+                result.push_str(&veil_text(class, &gang));
+            }
+            WardSkill::TwinHits | WardSkill::Ironize if changed => {
+                result.push_str(&ward_text(ward, &name, false));
+            }
+            _ => {}
         }
     }
     pub fn party_physical_hit(&mut self, actor: usize, id: usize) -> PhysicalHit {
@@ -1427,16 +1465,10 @@ impl Game {
                 _ => {}
             }
         }
-        self.battle_message = if applied {
-            if feeding {
-                format!(
-                    "{} EATS {}.",
-                    upper(species(self.enemy().species_id).name),
-                    upper(item.name)
-                )
-            } else {
-                format!("USED {}.", upper(item.name))
-            }
+        self.battle_message = if battle {
+            self.battle_item_text(id, target, applied, feeding)
+        } else if applied {
+            format!("USED {}.", upper(item.name))
         } else {
             "THAT ITEM HAS NO EFFECT HERE.".into()
         };
@@ -1455,6 +1487,50 @@ impl Game {
         }
         self.save_game();
     }
+    /// Battle item text: the hero's announcement (`$58:$5806` at `$AF` +
+    /// item: `$5D` uses, `$5F` SageStone, `$60` WorldDew, `$5E` thrown meat),
+    /// then the effect line shared with the matching spell: `$84` wounds
+    /// heal, `$76` MP, the cures `$9C`/`$9D`/`$DC`/`$9F`/`$DB`, `$9E`
+    /// revives, else `$BB`. Feeding shows page 1 `$03` (`$04` for BadMeat).
+    fn battle_item_text(&self, id: usize, target: usize, applied: bool, feeding: bool) -> String {
+        let hero = self.hero_text("{HERO}");
+        let item = upper(ITEMS[id].name);
+        let foe = upper(species(self.enemy().species_id).name);
+        let who = upper(self.party[target].display_name());
+        let opening = announcement(0xaf + id, &hero, &item, &foe);
+        if !applied {
+            return format!("{opening}{}", rom_line(0xbb, ""))
+                .trim()
+                .to_string();
+        }
+        let effect = if feeding {
+            let line = BATTLE_TEXT_1[if id == 22 { 0x04 } else { 0x03 }];
+            format!(" {}", fill_text(line, &foe, "", &hero))
+        } else {
+            let lines = |message: u8, names: &[String]| -> String {
+                names.iter().map(|n| rom_line(message, n)).collect()
+            };
+            let everyone: Vec<String> = self
+                .party
+                .iter()
+                .filter(|m| m.hp > 0)
+                .map(|m| upper(m.display_name()))
+                .collect();
+            match id {
+                3 | 4 => lines(0x84, &everyone),
+                1 | 2 => rom_line(0x84, &who),
+                5 | 6 => rom_line(0x76, &who),
+                7 => rom_line(0x9c, &who),
+                8 => rom_line(0x9d, &who),
+                9 => rom_line(0xdc, &who),
+                10 => rom_line(0x9f, &who),
+                11 => rom_line(0xdb, &who),
+                12 => rom_line(0x9e, &who),
+                _ => String::new(),
+            }
+        };
+        format!("{opening}{effect}").trim().to_string()
+    }
     fn item_magnitude(&mut self, id: usize, battle: bool) -> i32 {
         if battle {
             let e = SKILLS[175 + id];
@@ -1462,6 +1538,47 @@ impl Game {
         } else {
             ITEMS[id].power + self.rng.range(0, 10)
         }
+    }
+    /// An opponent's cure or revive on its own side, with the same
+    /// handlers and messages as the party's (`$52:$458F`-`$4615`); any other
+    /// support skill without a native effect shows `$BB`.
+    fn enemy_support(&mut self, id: usize, result: &mut String) {
+        let caster = self.current_opponent();
+        let mut side = vec![caster];
+        side.extend(self.living_opponents().into_iter().filter(|&s| s != caster));
+        let cure = match id {
+            0x33 => Some((Ailments::POISON | Ailments::POISON_AIR, 0x9c)),
+            0x34 => Some((
+                Ailments::ASLEEP | Ailments::SLEEP_COUNTER | Ailments::PARALYZED,
+                0x9d,
+            )),
+            0x35 => Some((Ailments::CONFUSED, 0xdc)),
+            0x36 => Some((Ailments::CURSED, 0x9f)),
+            _ => None,
+        };
+        let mut line = rom_line(0xbb, "");
+        if let Some((mask, message)) = cure {
+            for slot in side {
+                self.select_opponent(slot);
+                if self.enemy_ailments.has(mask) {
+                    self.enemy_ailments.clear(mask);
+                    line = rom_line(message, &upper(species(self.enemy().species_id).name));
+                    break;
+                }
+            }
+        } else if matches!(id, 0x30 | 0x31) {
+            let fallen = (0..self.opponent_count())
+                .find(|&s| self.opponent(s).hp == 0 && !self.opponent(s).wards.has(ST_FLED));
+            if let Some(slot) = fallen {
+                self.select_opponent(slot);
+                let max = self.enemy().stats.hp;
+                self.enemy_hp = if id == 0x31 { max } else { (max / 2).max(1) };
+                self.enemy_ailments = Ailments::NONE;
+                line = rom_line(0x9e, &upper(species(self.enemy().species_id).name));
+            }
+        }
+        self.select_opponent(caster);
+        result.push_str(&line);
     }
     pub fn choose_enemy_skill(&mut self) -> Option<usize> {
         let choices: Vec<_> = self
@@ -1609,17 +1726,31 @@ impl Game {
         let special = self.special_battle();
         let rng = &mut self.rng;
         let action = rules::confused_action(|| (rng.byte(), rng.byte()), enemy, special);
-        // `$53:$4736-$480D`: the planned target stays; a fainted one gives way
-        // to the first living battler on its side.
+        // `$53:$4736`: the planned target stays. A fainted one is replaced
+        // through `$53:$47B2`: both confused strikes carry bit 0 of their
+        // `$54:$4013` record byte 2 (`$DCFC`), so `$58:$5498` re-runs their
+        // targeting: HitEnemy (`$58:$642C`) the actor's opposite side, HitAlly
+        // (`$6479`) its own side, taking living battler `C899 % count`.
         let target = if self.who_hp(planned) > 0 {
             Some(planned)
+        } else if matches!(action, 0x99 | 0x9a) {
+            let own_side = action == 0x99;
+            let party_side = matches!(w, Who::Party(_)) == own_side;
+            let living: Vec<Who> = if party_side {
+                (0..self.party.len())
+                    .filter(|&i| self.party[i].hp > 0)
+                    .map(Who::Party)
+                    .collect()
+            } else {
+                self.living_opponents()
+                    .into_iter()
+                    .map(Who::Enemy)
+                    .collect()
+            };
+            let byte = self.rng.byte();
+            (!living.is_empty()).then(|| living[usize::from(byte) % living.len()])
         } else {
-            match planned {
-                Who::Party(_) => (0..self.party.len())
-                    .find(|&i| self.party[i].hp > 0)
-                    .map(Who::Party),
-                Who::Enemy(_) => self.living_opponents().first().map(|&s| Who::Enemy(s)),
-            }
+            None
         };
         let other = target.map(|t| self.who_name(t)).unwrap_or_default();
         let mut text = rom_text(ANNOUNCEMENTS[action], name, "", &other);
@@ -1782,6 +1913,12 @@ impl Game {
                 4 + slot,
             ));
         }
+        // `$50:$68FC`: a surprised side sits out the opening round.
+        match std::mem::replace(&mut self.first_round, 2) {
+            0 => keys.retain(|&(_, actor)| actor < 4),
+            1 => keys.retain(|&(_, actor)| actor >= 4),
+            _ => {}
+        }
         keys.sort_by_key(|a| std::cmp::Reverse(a.0));
         self.last_round_order.clear();
         self.resolving_round = true;
@@ -1937,6 +2074,71 @@ impl Game {
         self.battle_message = summary;
         self.menu_choice = 0;
         self.save_game();
+    }
+    /// `$50:$696D`: the encounter's group class (`$DB4C`) from the opponent
+    /// count and species: 0 one, 1 two alike, 2 two different, 1 three alike,
+    /// 3 (first two alike), 4 (last two alike) or 5 (all different).
+    pub fn encounter_class(&self) -> u8 {
+        let ids: Vec<usize> = (0..self.opponent_count())
+            .map(|i| ENEMIES[self.opponent(i).id].species_id)
+            .collect();
+        match ids.as_slice() {
+            [_] | [] => 0,
+            [a, b] => {
+                if a == b {
+                    1
+                } else {
+                    2
+                }
+            }
+            [a, b, c, ..] => match (a == b, b == c) {
+                (true, true) => 1,
+                (true, false) => 3,
+                (false, true) => 4,
+                (false, false) => 5,
+            },
+        }
+    }
+    /// Opens a battle with its encounter line (`$00`-`$02` by the class)
+    /// and, outside fixed battles (`$50:$5D29`, `$DB73` = 0), the surprise
+    /// rolls: `$C899 & $1F = $1F` lets the party strike first (`$03`-`$08`),
+    /// else `$C89A & $1F = $1F` is an ambush (`$09`-`$0E`) whose opening round
+    /// the opponents play alone.
+    pub fn open_encounter(&mut self, surprise: bool) {
+        let class = self.encounter_class();
+        let names: Vec<String> = (0..self.opponent_count())
+            .map(|i| upper(species(ENEMIES[self.opponent(i).id].species_id).name))
+            .collect();
+        let first = names.first().cloned().unwrap_or_default();
+        let second = names
+            .iter()
+            .find(|n| **n != first)
+            .cloned()
+            .unwrap_or_default();
+        let c = class.min(2);
+        let mut text = rom_text(c, &first, &second, "");
+        self.first_round = 2;
+        if surprise {
+            let word = self.rng.word();
+            let (c899, c89a) = (word as u8, (word >> 8) as u8);
+            if c899 & 0x1f == 0x1f {
+                text.push_str(&rom_line(3 + (c89a & 1) * 3 + c, &first));
+                self.first_round = 0;
+            } else if c89a & 0x1f == 0x1f {
+                text = rom_text(9 + (c899 & 1) * 3 + c, &first, &second, "");
+                self.first_round = 1;
+            }
+        }
+        if self.first_round == 1 {
+            self.planned_actions = [PlannedAction::default(); 3];
+            self.resolve_battle_round();
+            self.battle_message = format!("{text} {}", self.battle_message);
+        } else {
+            self.battle_message = text;
+            self.scene = Scene::Message;
+            self.return_scene = Scene::Battle;
+        }
+        self.message_page = 0;
     }
     pub fn choose_enemy_target(&mut self, living: &[usize]) -> usize {
         if living.len() == 1 {
@@ -2203,18 +2405,7 @@ impl Game {
                     } else if s.category >> 4 == 3 && is_stat_skill(id) {
                         self.affect_enemy(id, result);
                     } else {
-                        let word = self.rng.word();
-                        let damage = rules::physical_damage(
-                            foe.stats.attack,
-                            self.party[target].defense(),
-                            word,
-                            target == 2,
-                        );
-                        self.party[target].hp = (self.party[target].hp - damage).max(0);
-                        result.push_str(&damage_line(&target_name, damage, true));
-                        if self.party[target].hp == 0 {
-                            result.push_str(&knockout_line(&target_name, true));
-                        }
+                        self.enemy_support(id, result);
                     }
                 }
             } else {
@@ -2475,12 +2666,8 @@ impl Game {
                 }
                 let chance =
                     (50 + (self.party[actor].agility() - self.enemy_agility()) / 2).clamp(10, 90);
-                result.push_str(&rom_text(
-                    0x29,
-                    &upper(self.party[actor].display_name()),
-                    "",
-                    "",
-                ));
+                // `$50:$574C` names the hero (`$CD21`) in `$2A`.
+                result.push_str(&rom_text(0x2a, &self.hero_text("{HERO}"), "", ""));
                 if self.rng.range(1, 100) <= chance {
                     self.battle_message = result;
                     self.scene = Scene::Message;

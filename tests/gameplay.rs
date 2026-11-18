@@ -371,6 +371,9 @@ fn farm_storage_full_roster_and_boss_join() {
     g.enter_dungeon();
     g.start_battle(Some(11), true);
     g.complete_win(&mut result);
+    // A full party sends the newcomer to the farm (results `$16`).
+    assert!(g.pending_join.is_some(), "{result}");
+    assert!(g.answer_join(true).contains("HEADS TO THE FARM"));
     assert_eq!(g.reserve[0].species, ENEMIES[12].species_id);
     assert_eq!(g.return_scene, Scene::Farm);
 }
@@ -388,6 +391,10 @@ fn recruitment_history_and_creation_stats() {
     g.rng = Rng::seeded(1);
     g.enemy_hp = 0;
     g.complete_win(&mut result);
+    assert!(result.contains("GOT UP AND IS LOOKING AT US"), "{result}");
+    assert_eq!(g.party.len(), 1, "the monster waits for an answer");
+    assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
+    assert!(g.answer_join(true).is_empty());
     assert_eq!(g.party.len(), 2);
     g.party.pop();
     g.scene = Scene::Dungeon;
@@ -832,6 +839,14 @@ fn keyboard_gate_to_boss_to_farm_loop() {
         g.player_y = g.stairs_y;
         g.handle_key(13);
     }
+    // The boss opens with its encounter line (`$00`), never a surprise.
+    assert_eq!(g.scene, Scene::Message);
+    assert!(
+        g.battle_message.contains("LOOK OUT!"),
+        "{}",
+        g.battle_message
+    );
+    g.handle_key(13);
     assert_eq!(g.scene, Scene::Battle);
     assert!(g.boss_encounter);
     g.party[0].stats.attack = 999;
@@ -842,8 +857,9 @@ fn keyboard_gate_to_boss_to_farm_loop() {
     g.handle_key(13);
     assert_eq!(g.return_scene, Scene::Farm);
     assert_eq!(g.dungeon_depth, 1);
-    assert_eq!(g.party.len(), 2);
+    // Enter answers yes to both join questions on the way out.
     dismiss(&mut g);
+    assert_eq!(g.party.len(), 2);
     assert_eq!(g.scene, Scene::Farm);
     assert!(g.walkable(g.player_x, g.player_y));
 }

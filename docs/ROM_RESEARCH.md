@@ -660,14 +660,17 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     and HitEnemy may wake or unconfuse their target (record byte 9 bit 3),
     HitRandom may not.
   - The action pick and both miss thresholds are oracle-checked.
-  - Approximation: when the planned target has fainted, the port takes the
-    first living battler on its side. The ROM's single-target path asks
-    `$49DC`/`$4E01` (control-mode bytes `$DD0B`/`$DD03`) and then the bank
-    `$58` retarget (`$5808` → `$58:$5498`). That routine reloads the action
-    (`$DCEC`/`$DCED`, or clears the plan once `$D9ED` ≥ `$16`) and re-runs
-    the action's own targeting handler through the jump table at
-    `$58:$401D` indexed by `$DB8A`, so the retarget is per action; it is not
-    ported.
+  - A fainted planned target is replaced through `$53:$47B2`. Actions whose
+    `$54:$4013` record byte 2 (`$DCFC`) has bit 0 set (both confused
+    strikes among them) ask `$49DC`/`$4E01` (control-mode bytes
+    `$DD0B`/`$DD03`) and then the bank `$58` retarget (`$5808` →
+    `$58:$5498`), which re-runs the action's own targeting through the jump
+    table at `$58:$401D` (indexed by `$DB8A`). HitEnemy (`$58:$642C`) takes
+    living battler `$C899 % count` on the actor's opposite side, HitAlly
+    (`$6479`) on its own side; the port does the same. Other actions keep the
+    first living battler of the target's group (`$47E8`).
+  - Unverified: the `$49DC`/`$4E01` gates (which can keep the fainted target)
+    are not modelled; the port always retargets.
 - **Battle messages** (`tools/extract_battle_text.py`, local
   `data/battle_text.json`): bank `$4C` entry 0 prints message `$C823` of page
   `$C822` from the page table at `$4C:$4009`; `$F9` arguments 0/`$10`/`$20`
@@ -700,14 +703,43 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     or the miss `$B6`/`$B7` (`$54EA`); criticals `$79`; counters
     `$D5`/`$D6`/`$6A`; reflections `$7C`/`$7D`/`$81`; dodges `$7E`/`$7F`;
     stat changes `$86`/`$87`/`$92`/`$95`/`$96`/`$97`; wards
-    `$90`/`$93`/`$94`/`$99`/`$9A`/`$9B`/`$BA`/`$DD`/`$DE`; heals `$84`;
+    `$90`/`$93`/`$94`/`$BA`/`$DD`/`$DE`; heals `$84`;
     revives `$9E`; tendencies `$67`-`$6D`; MP shortage `$1D`; blocked spells
-    `$1E`; bound mouths/dances `$20`/`$21`; escape `$29` + `$B9`; no escape
-    `$F5`.
+    `$1E`; bound mouths/dances `$20`/`$21`; escape `$2A` naming the hero
+    (`$50:$574C`) + `$B9`; no escape `$F5`.
+  - Ward handlers (bank `$52`): Barrier (`$43C0`) shows page 1 `$09` +
+    `$DD72` (one monster, "the X's gang", the monsters; `$58:$5955`) and
+    nothing when no member changed; TwinHits (`$43FB`) `$90` or nothing;
+    MagicWall (`$4415`) never queues a message; MagicBack/Bounce (`$4434`)
+    set `$DB04` bit 5/bit 1, clear the other, and show `$99`/`$9A`, or `$BB`
+    when already up; Ironize (`$447F`, `$5506`) shows `$93` when more than
+    one party member stands, else `$94`.
+  - Encounters (`$50:$696D`): `$DB4C` is 0 for one opponent, 1 for a gang of
+    one species, 2 for two different, and 3/4/5 for three with only the
+    first/last two alike or none. The opening is `$00` + min(`$DB4C`, 2).
+    Outside fixed battles (`$DB73` = 0), `$50:$5D29` rolls a party first
+    strike when `$C899 & $1F = $1F` (`$03` + (`$C89A` & 1)·3 + class,
+    `$DB55` = 0) and otherwise an ambush when `$C89A & $1F = $1F` (`$09` +
+    (`$C899` & 1)·3 + class, `$DB55` = 1). `$50:$68FC` makes the surprised
+    side sit out the opening round; the port plays the ambush round before
+    the first command.
+  - Items: the hero's announcement at `$AF` + item (`$5D` uses, `$5F`
+    SageStone, `$60` WorldDew, `$5E` thrown meat), then the spell lines
+    (`$84`, `$76`, the cures, `$9E`, else `$BB`).
   - Knockouts (`$53:$4A99`, `$6C59` on the fainted slot): a party monster
     collapses (`$E3`), an opponent is out of HP and faints (`$E7`).
-  - Victory (`$50:$5C7E`): `$EC`/`$ED`/`$EE` by opponent count, `$EF` for an
-    opponent that ran.
+  - Victory (`$50:$5C7E`): `$EC` + min(`$DB4C`, 2), or `$EF` + class when
+    every opponent ran.
+  - Experience (`$50:$6197`-`$62DC`): the 24-bit total (`$DD23`) is divided
+    by the members still standing (`$62DD`, roster `+$4A` bit 7 clear); three
+    members get one more point, a lone member one less. Standing members
+    below level 99 and their own limit (`+$4C`) gain the share, farm
+    monsters a sixteenth of the total, and experience saturates at
+    9,999,999. `$0D` shows the share; nothing is shown when the total is 0.
+    Oracle-checked in `tests/test_rom_experience.py`.
+  - Joining (`$51:$5D27`-`$5EF9`): `$10` waits for A/B. No gives `$12`; yes
+    with a full roster gives `$11`, else `$15` (yes joins the party, no sends
+    it to the farm with `$16`).
   - Page 1 (`$4C:$4215`, 39 entries) holds feeding, veils, the MP-shortage
     lines of state skills, and the command errors (`$14` no battle skills,
     `$17` not enough MP).
@@ -716,13 +748,15 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     learned skill), `$10` the join prompt, `$16` heads to the farm; loose
     entry `$97` is the wipe-out line. Win/lose `$C3`/`$C4` are arena lines.
   - The port shows the templates in its upper-case style.
-  - Native approximations: the experience line uses the per-member share
-    the port grants (the ROM credits the hero with the total); joining
-    answers the `$10` prompt "yes" automatically and adds a native "joins
-    your party" line; the per-pass label of multi-hit skills is gone, as in
-    the ROM; MagicBack and Bounce both show `$9A`; Guardian shows `$80` per
-    ally. Encounter openings (`$00`-`$0E`), item lines (`$5D`-`$66`,
-    `$F2`-`$F4`) and feeding (page 1) are decoded but not yet wired in.
+  - Native approximations: releasing a monster for a full roster (`$11`,
+    `$13`/`$14`), swapping with a full party (`$18`) and naming (`$17`) are
+    not ported: the newcomer leaves, goes to the farm or keeps its species
+    name; the join prompt is not saved, so quitting on it loses the monster.
+    Farm level-ups are silent. Guardian shows `$80` per ally. Feeding shows
+    page 1 `$03` (`$04` for BadMeat) for a lone opponent; the gang lines
+    (`$05`-`$08`) and the staff/book items are not wired in. The surprise
+    round is not saved. Enemy AI still picks skills by weight, and opponent
+    cures/revives act on their own side with the party's messages.
 - **Poison** (`$50:$6B5E`), slots 0–7 in order, party first:
   - Ordinary poison (bit 0, `$E1`) deals max HP/16, at least 1. A share of 10
     or more becomes 10 + (`$C899:$C89A` mod 6).

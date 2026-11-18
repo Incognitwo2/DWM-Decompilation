@@ -87,6 +87,7 @@ impl Game {
                 );
             } else {
                 self.start_battle(Some(self.gate_boss().fight_eid), true);
+                self.open_encounter(false);
             }
         } else {
             self.build_dungeon_floor();

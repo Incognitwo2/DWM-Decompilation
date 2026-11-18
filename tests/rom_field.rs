@@ -82,6 +82,12 @@ fn original_boss_room_is_playable_before_the_boss_fight() {
     }
     g.player_facing = (0, -1);
     g.interact();
+    assert_eq!(
+        g.return_scene,
+        Scene::Battle,
+        "the encounter line comes first"
+    );
+    dismiss(&mut g);
     assert_eq!(g.scene, Scene::Battle);
     assert!(g.boss_encounter);
     assert_eq!(g.enemy_id, GATE_BOSS_ENCOUNTERS[0].fight_eid);

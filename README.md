@@ -358,8 +358,11 @@ in bank `$4C` (page table `$4C:$4009`) and the per-action announcement table at
 `$41:$4007`). Turn announcements, damage, misses, criticals, counters, wards,
 stat changes, ailments, knockouts, victory, escape, experience, level-ups and
 the join prompt use these templates, including the ROM's party/opponent
-variants. Encounter openings, item lines and feeding text are decoded but not
-yet shown; see `docs/ROM_RESEARCH.md` for the remaining approximations.
+variants, as do encounter openings, battle items and feeding. Encounters also
+roll the ROM's 1/32 first-strike and ambush chances. Experience follows the ROM
+split (standing members share the total, farm monsters get a sixteenth), and a
+monster that gets up after a battle waits for A (yes) or B (no). See
+`docs/ROM_RESEARCH.md` for the remaining approximations.
 
 ## Inventory data and behavior
 

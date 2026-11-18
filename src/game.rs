@@ -387,13 +387,19 @@ impl PartyMonster {
         }
     }
     pub fn grant_experience(&mut self, amount: i32) -> String {
-        self.experience = (self.experience + i64::from(amount.max(0))).min(0xffffff);
         let info = species(self.species);
         let cap = if self.max_level > 0 {
             self.max_level
         } else {
             info.level_cap.max(1)
         };
+        // `$50:$6286`/`$6230`: a monster at level 99 or at its own limit
+        // gets nothing; the total saturates at 9,999,999.
+        if self.level >= 99 || self.level >= cap {
+            return String::new();
+        }
+        self.experience =
+            (self.experience + i64::from(amount.max(0))).min(crate::combat_rules::EXPERIENCE_CAP);
         let mut message = String::new();
         while self.level < cap
             && self.level < 99
@@ -445,8 +451,20 @@ pub fn species(id: usize) -> &'static Species {
 pub fn upper(text: &str) -> String {
     text.to_ascii_uppercase()
 }
+/// The post-battle join prompt (`$51:$5D27`-`$5EF9`) waiting for an answer.
+#[derive(Clone, Debug)]
+pub struct PendingJoin {
+    pub monster: PartyMonster,
+    /// `false`: "Want to take X into your party?" (results `$10`);
+    /// `true`: "Want to take X with you on your quest?" (`$15`).
+    pub quest: bool,
+}
 #[derive(Clone, Debug)]
 pub struct Game {
+    pub pending_join: Option<PendingJoin>,
+    /// `$DB55` for the opening round: 0 the party strikes first, 1 an
+    /// ambush, 2 an ordinary round.
+    pub first_round: u8,
     pub audio_events: Vec<crate::audio::AudioEvent>,
     pub scene: Scene,
     pub return_scene: Scene,
@@ -584,6 +602,8 @@ impl Default for Game {
             resolving_round: false,
             last_round_order: vec![],
             recruitment_score: 10,
+            pending_join: None,
+            first_round: 2,
             caught_species: [false; 221],
             enemy_hp: 8,
             enemy_mp: 0,
@@ -650,14 +670,40 @@ impl Game {
         self.status = "R FARM  B BREED  ENTER TALK".into();
         self.save_game();
     }
+    /// Adds a joining monster straight to the roster (party first).
     pub fn recruit_monster(&mut self, eid: usize, result: &mut String) -> bool {
         if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
-            result.push_str(" YOUR MONSTER ROSTER IS FULL.");
+            result.push(' ');
+            result.push_str(&self.roster_full_text());
             return false;
         }
+        let Some(monster) = self.create_recruit(eid) else {
+            return false;
+        };
+        let name = upper(monster.display_name());
+        if self.party.len() < 3 {
+            self.party.push(monster);
+        } else {
+            self.reserve.push(monster);
+            result.push(' ');
+            result.push_str(&crate::battle::result_text(0x16, &name, "", ""));
+        }
+        true
+    }
+    /// Results `$11`'s first sentence (the roster is full).
+    fn roster_full_text(&self) -> String {
+        let text = crate::battle::result_text(0x11, "", "", "");
+        text.split_inclusive('!')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    }
+    /// Rolls a joining monster's stats (`$14:$41FB`), as `$51` creates it.
+    fn create_recruit(&mut self, eid: usize) -> Option<PartyMonster> {
         let row = ENEMIES[eid];
         if !(1..=99).contains(&row.level) || row.stats.hp == 0 || row.species_id >= SPECIES.len() {
-            return false;
+            return None;
         }
         let mut monster = PartyMonster::from_enemy(eid);
         let mut stats = row.stats.values();
@@ -680,22 +726,76 @@ impl Game {
         monster.female = self.roll_female(monster.species);
         monster.learn_eligible_skills();
         self.caught_species[monster.species] = true;
-        let name = upper(species(monster.species).name);
-        // Results `$10` (the "got up and is looking at us" prompt, answered
-        // yes natively) and `$16` when the monster heads to the farm.
-        let prompt = crate::battle::result_text(0x10, &name, "", "");
-        let wow = prompt.split_inclusive('!').take(2).collect::<String>();
-        result.push(' ');
-        result.push_str(wow.trim());
-        if self.party.len() < 3 {
-            self.party.push(monster);
-            result.push_str(&format!(" {name} JOINS YOUR PARTY!"));
-        } else {
-            self.reserve.push(monster);
-            result.push(' ');
-            result.push_str(&crate::battle::result_text(0x16, &name, "", ""));
+        Some(monster)
+    }
+    /// Offers a monster that got up after the battle (results `$10`); the
+    /// answer comes through [`Game::answer_join`].
+    fn offer_join(&mut self, eid: usize, nickname: Option<&str>, result: &mut String) -> bool {
+        if eid >= ENEMIES.len() {
+            return false;
         }
+        let Some(mut monster) = self.create_recruit(eid) else {
+            return false;
+        };
+        if let Some(name) = nickname {
+            monster.nickname = name.into();
+        }
+        result.push(' ');
+        result.push_str(&crate::battle::result_text(
+            0x10,
+            &upper(monster.display_name()),
+            "",
+            "",
+        ));
+        self.pending_join = Some(PendingJoin {
+            monster,
+            quest: false,
+        });
         true
+    }
+    /// Answers the join prompt and returns the next message (empty when the
+    /// exchange is over).
+    ///
+    /// - `$10` no: `$12` "looks sad and leaves".
+    /// - `$10` yes with a full roster: `$11` (choosing a monster to release
+    ///   is not ported; the newcomer leaves with `$12`).
+    /// - `$10` yes with room in the party: `$15`; yes joins the party, no
+    ///   sends it to the farm (`$16`).
+    /// - `$10` yes with a full party: the farm (`$16`); the ROM's swap
+    ///   (`$18`) is not ported.
+    ///
+    /// Naming (`$17`) keeps the species name.
+    pub fn answer_join(&mut self, yes: bool) -> String {
+        let Some(join) = self.pending_join.take() else {
+            return String::new();
+        };
+        let name = upper(join.monster.display_name());
+        let leaves = crate::battle::result_text(0x12, &name, "", "");
+        let farm = crate::battle::result_text(0x16, &name, "", "");
+        let text = if join.quest {
+            if yes {
+                self.party.push(join.monster);
+                String::new()
+            } else {
+                self.reserve.push(join.monster);
+                farm
+            }
+        } else if !yes {
+            leaves
+        } else if self.party.len() + self.reserve.len() >= 20 {
+            format!("{} {leaves}", self.roster_full_text())
+        } else if self.party.len() < 3 {
+            self.pending_join = Some(PendingJoin {
+                quest: true,
+                ..join
+            });
+            crate::battle::result_text(0x15, &name, "", "")
+        } else {
+            self.reserve.push(join.monster);
+            farm
+        };
+        self.save_game();
+        text
     }
     /// Replaces the ROM's `$F6` hero name (`{HERO}` once upper-cased).
     pub fn hero_text(&self, text: &str) -> String {
@@ -708,7 +808,11 @@ impl Game {
         text.replace("{HERO}", &hero).replace("{hero}", &hero)
     }
     pub fn try_post_battle_join(&mut self, eid: usize, result: &mut String) {
-        if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
+        self.try_join_named(eid, None, result);
+    }
+    /// A full roster still rolls and prompts; the ROM answers yes with `$11`.
+    fn try_join_named(&mut self, eid: usize, nickname: Option<&str>, result: &mut String) {
+        if eid >= ENEMIES.len() {
             return;
         }
         let row = ENEMIES[eid];
@@ -717,7 +821,7 @@ impl Game {
             return;
         }
         if tier == 0 {
-            self.recruit_monster(eid, result);
+            self.offer_join(eid, nickname, result);
             return;
         }
         let caught = self.caught_species[row.species_id];
@@ -730,7 +834,7 @@ impl Game {
         let second = self.rng.word();
         if crate::combat_rules::join_succeeded(tier, self.recruitment_score, caught, first, second)
         {
-            self.recruit_monster(eid, result);
+            self.offer_join(eid, nickname, result);
         }
     }
     pub fn complete_win(&mut self, result: &mut String) {
@@ -751,7 +855,11 @@ impl Game {
             .filter(|o| !o.wards.has(ST_FLED))
             .map(|o| ENEMIES[o.id].experience)
             .sum();
-        let share = total / self.party.len().max(1) as i32;
+        // `$50:$61CD`/`$62DD` counts the members still standing (roster
+        // `+$4A` bit 7 clear) and `$6197` splits the total between them.
+        let standing = self.party.iter().filter(|m| m.hp > 0).count() as u8;
+        let share = crate::combat_rules::experience_share(total.max(0) as u32, standing) as i32;
+        let farm = crate::combat_rules::farm_experience(total.max(0) as u32) as i32;
         // `$51:$4B1E–$4B2E`: the battle write-back raises each surviving
         // member's evasion tendency by one, saturating at `$FF`.
         for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
@@ -759,17 +867,19 @@ impl Game {
             *value = value.saturating_add(1);
         }
         // Victory `$EC`-`$EE` by the number of opponents (`$50:$5CAE`), then
-        // results `$0D` (`$41:$735E`). The ROM credits the hero with the
-        // total; the native port still splits it across the party.
+        // results `$0D` (`$41:$735E`) with the share, unless nothing was
+        // earned (`$50:$6150`).
         let defeated: Vec<_> = (0..self.opponent_count())
             .map(|i| self.opponent(i))
             .filter(|o| !o.wards.has(ST_FLED))
             .collect();
-        let victory = match defeated.len() {
-            0 => None,
-            1 => Some(0xec),
-            2 => Some(0xed),
-            _ => Some(0xee),
+        // `$50:$5C8A`: `$EC` + the encounter class (capped at 2) when any
+        // opponent fell, else the fled lines from `$EF`.
+        let class = self.encounter_class().min(2);
+        let victory = if defeated.is_empty() {
+            None
+        } else {
+            Some(0xec + class)
         };
         if let Some(message) = victory {
             let first = defeated
@@ -779,37 +889,34 @@ impl Game {
             result.push(' ');
             result.push_str(&self.hero_text(&crate::battle::rom_text(message, first, "", "")));
         }
-        result.push(' ');
-        result.push_str(&self.hero_text(&crate::battle::result_text(
-            0x0d,
-            &share.to_string(),
-            "",
-            "",
-        )));
-        for monster in &mut self.party {
-            let m = monster.grant_experience(share);
-            if !m.is_empty() {
-                result.push(' ');
-                result.push_str(&upper(&m));
+        if total > 0 {
+            result.push(' ');
+            result.push_str(&self.hero_text(&crate::battle::result_text(
+                0x0d,
+                &share.to_string(),
+                "",
+                "",
+            )));
+            // `$50:$6208` walks all 20 roster slots: standing party members
+            // get the share, farm monsters a sixteenth of the total (their
+            // level-ups are not announced).
+            for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
+                let m = monster.grant_experience(share);
+                if !m.is_empty() {
+                    result.push(' ');
+                    result.push_str(&upper(&m));
+                }
+            }
+            for monster in &mut self.reserve {
+                monster.grant_experience(farm);
             }
         }
         if self.story.enabled && self.story.services {
             self.story.set(0xc88b, 1);
             self.story.services = false;
             if self.boss_encounter {
-                let previous_count = self.party.len() + self.reserve.len();
-                let previous_party_count = self.party.len();
-                self.try_post_battle_join(self.gate_boss().join_eid, result);
-                if self.party.len() + self.reserve.len() > previous_count {
-                    let joined = if self.party.len() > previous_party_count {
-                        self.party.last_mut()
-                    } else {
-                        self.reserve.last_mut()
-                    };
-                    if let Some(monster) = joined.filter(|_| self.story.get(0xc935) == 0) {
-                        monster.nickname = "Hale".into();
-                    }
-                }
+                let nickname = (self.story.get(0xc935) == 0).then_some("Hale");
+                self.try_join_named(self.gate_boss().join_eid, nickname, result);
                 self.dungeon_depth = 1;
                 self.boss_encounter = false;
             }

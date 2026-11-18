@@ -21,13 +21,14 @@ fn ward_skills_are_supported_and_cast_by_the_party() {
     g.use_skill(skill("Barrier"), 0, false);
     assert!(g.party[0].wards.barrier);
     assert!(
-        g.battle_message.contains("WALL OF LIGHT"),
+        g.battle_message.contains("A VEIL OF LIGHT COVERS"),
         "{}",
         g.battle_message
     );
     g.scene = Scene::Battle;
     g.use_skill(skill("Barrier"), 0, false);
-    assert!(g.battle_message.contains("NOTHING HAPPENS"));
+    // `$52:$43F7`: a second Barrier changes nothing and says nothing more.
+    assert_eq!(g.battle_message, "SLIME CASTS BARRIER!");
     g.scene = Scene::Battle;
     g.use_skill(skill("TwinHits"), 0, false);
     assert!(g.party[0].wards.twin);
@@ -38,7 +39,12 @@ fn ward_skills_are_supported_and_cast_by_the_party() {
     g.scene = Scene::Battle;
     g.use_skill(skill("Ironize"), 0, false);
     assert_eq!(g.party[0].wards.iron, 3);
-    assert!(g.battle_message.contains("IRON LUMPS"));
+    // A lone member gets `$94`; MagicWall said nothing.
+    assert!(g.battle_message.contains("TURNS INTO AN IRON LUMP"));
+    g.party.push(g.party[0].clone());
+    g.scene = Scene::Battle;
+    g.use_skill(skill("Ironize"), 0, false);
+    assert!(g.battle_message.contains("GANG BECOME IRON LUMPS"));
 }
 
 #[test]

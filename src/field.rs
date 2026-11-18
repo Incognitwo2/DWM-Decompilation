@@ -226,6 +226,7 @@ impl Game {
         if npc.is_some() {
             if self.rom_room == Some(48) {
                 self.start_battle(Some(GATE_BOSS_ENCOUNTERS[0].fight_eid), true);
+                self.open_encounter(false);
                 self.save_game();
                 return;
             }
