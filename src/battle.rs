@@ -258,6 +258,12 @@ fn apply_ailment(
         result.push_str(" BUT IT IS ALREADY SLEEPING.");
         return false;
     }
+    // `$52:$497B`: PoisonGas refuses any poison, PoisonAir only its own
+    // (`$548D`); PoisonAir upgrades ordinary poison.
+    if *state == 3 && (s.name == "PoisonGas" || (s.name == "PoisonAir" && *turns == 1)) {
+        result.push_str(" BUT IT IS ALREADY POISONED.");
+        return false;
+    }
     // `$52:$6ADC`: a focused caster lands any status short of full immunity.
     let lands = if focus && rank != 3 {
         true
@@ -296,13 +302,18 @@ fn apply_ailment(
         if new_state == 2 { 1 } else { 2 },
         if new_state == 2 { 1 } else { 4 },
     );
-    // Sleep always starts at counter 3 (`DB02 |= $8C`); see `sleep_turn`.
-    *turns = if matches!(new_state, 3 | 10) {
-        0
-    } else if new_state == 1 {
-        3
-    } else {
-        duration as u8
+    // `$DB02` ailments never count down (the round end at `$50:$6ABC` leaves
+    // `$DB02` alone): paralysis, confusion and curse last until cured, and
+    // poison's counter field marks PoisonAir (`$DB02` bit 1). Sleep starts at
+    // counter 3 (`DB02 |= $8C`); see `sleep_turn`.
+    let paralysis = matches!(s.name, "Paralyze" | "PalsyAir");
+    *turns = match new_state {
+        1 => 3,
+        3 => u8::from(s.name == "PoisonAir"),
+        10 => 0,
+        2 if paralysis => 0,
+        4 | 9 => 0,
+        _ => duration as u8,
     };
     result.push_str(&format!(" {} TAKES HOLD.", upper(s.name)));
     true
@@ -1900,37 +1911,59 @@ impl Game {
         result.push_str(" YOUR PARTY RETREATS TO THE FARM.");
     }
     pub fn finish_battle_round(&mut self, result: &mut String) {
-        for slot in 0..self.opponent_count() {
-            self.select_opponent(slot);
-            if self.enemy_status_turns > 0 && self.enemy_status != 1 {
-                self.enemy_status_turns -= 1;
-                if self.enemy_status_turns == 0 {
-                    self.enemy_status = 0;
-                }
-            }
-            if self.enemy_status == 3 && self.enemy_hp > 0 {
-                let poison = (self.enemy().stats.hp / 16).max(1);
-                self.enemy_hp = (self.enemy_hp - poison).max(0);
-                result.push_str(&format!(" POISON HURTS {poison}."));
-            }
-        }
-        if let Some(slot) = self.living_opponents().first().copied() {
-            self.select_opponent(slot);
-        }
+        // `$50:$6B5E` walks slots 0-7: the party first, then the opponents.
         for m in &mut self.party {
             if m.hp == 0 {
                 continue;
             }
             if m.battle_status == 3 {
-                m.hp = (m.hp - (m.stats.hp / 16).max(1)).max(0);
-                result.push_str(&format!(" POISON HURTS {}.", upper(m.display_name())));
-            }
-            if m.status_turns > 0 && m.battle_status != 1 {
+                let word = self.rng.word();
+                let poison = rules::poison_damage(m.stats.hp, m.status_turns == 1, word);
+                m.hp = (m.hp - poison).max(0);
+                result.push_str(&format!(
+                    " POISON HURTS {} {poison}.",
+                    upper(m.display_name())
+                ));
+            } else if m.status_turns > 0 && m.battle_status != 1 {
                 m.status_turns -= 1;
-                if m.status_turns == 0 && m.battle_status != 3 {
+                if m.status_turns == 0 {
                     m.battle_status = 0;
                 }
             }
+        }
+        for slot in 0..self.opponent_count() {
+            self.select_opponent(slot);
+            if self.enemy_status == 3 {
+                if self.enemy_hp > 0 {
+                    let word = self.rng.word();
+                    let poison = rules::poison_damage(
+                        self.enemy().stats.hp,
+                        self.enemy_status_turns == 1,
+                        word,
+                    );
+                    self.enemy_hp = (self.enemy_hp - poison).max(0);
+                    result.push_str(&format!(" POISON HURTS {poison}."));
+                }
+            } else if self.enemy_status_turns > 0 && self.enemy_status != 1 {
+                self.enemy_status_turns -= 1;
+                if self.enemy_status_turns == 0 {
+                    self.enemy_status = 0;
+                }
+            }
+        }
+        if let Some(slot) = self.living_opponents().first().copied() {
+            self.select_opponent(slot);
+        }
+        // `$52:$76C8`: a party that is all fainted or paralyzed loses (`$BA`).
+        if self.party.iter().any(|m| m.hp > 0)
+            && self
+                .party
+                .iter()
+                .all(|m| m.hp == 0 || rules::is_paralysis(m.battle_status, m.status_turns))
+        {
+            result.push_str(" THE PARTY IS PARALYZED.");
+            self.retreat(result);
+            return;
         }
         if let Some(i) = self.party.iter().position(|m| m.hp > 0) {
             self.active_index = i;

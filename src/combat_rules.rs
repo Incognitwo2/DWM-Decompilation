@@ -748,3 +748,20 @@ pub fn sleep_turn(counter: u8, byte: u8) -> Option<u8> {
 pub fn hit_snaps_status(flags9: u8, enemy_target: bool, byte: u8) -> bool {
     flags9 & 8 != 0 && byte < if enemy_target { 0x40 } else { 0xaa }
 }
+/// `$50:$6B5E`: end-of-round poison. Normal poison (`$DB02` bit 0, `$E1`)
+/// deals max HP/16, PoisonAir's (bit 1, `$E2`) max HP/6, at least 1. A share
+/// of 10 (30) or more becomes 10 + word mod 6 (30 + word mod 11).
+pub fn poison_damage(max_hp: i32, heavy: bool, word: u16) -> i32 {
+    let (div, cap, spread) = if heavy { (6, 30, 11) } else { (16, 10, 6) };
+    let share = (max_hp.clamp(0, 0xffff) / div).max(1);
+    if share < cap {
+        share
+    } else {
+        cap + i32::from(word % spread)
+    }
+}
+/// Native state 2 with no counter is true paralysis (`$DB02` bit 6); state 2
+/// with a counter is a one-turn stun (LureDance, LegSweep, ...).
+pub fn is_paralysis(state: u8, turns: u8) -> bool {
+    state == 2 && turns == 0
+}

@@ -518,7 +518,7 @@ fn queued_rounds_resume_and_order_by_agility() {
     assert_eq!(resumed.round_acted, 0);
     assert_eq!(resumed.planned_actions[0].kind, ActionKind::None);
     dismiss(&mut resumed);
-    resumed.party[1].battle_status = 1;
+    resumed.party[1].battle_status = 2;
     resumed.party[1].status_turns = 3;
     resumed.use_skill(skill("Heal"), 0, false);
     resumed.use_skill(skill("Heal"), 0, false);

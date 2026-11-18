@@ -291,6 +291,7 @@ fn main() {
                 "{}",
                 u8::from(r::hit_snaps_status(v[0] as u8, v[1] != 0, v[2] as u8))
             ),
+            "--poison" => println!("{}", r::poison_damage(v[0], v[1] != 0, v[2] as u16)),
             "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
             "--twin" => println!(
                 "{}",

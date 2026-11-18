@@ -316,3 +316,84 @@ fn physical_hits_can_wake_sleepers_and_snap_confusion() {
     // Enemy targets wake below $40: roughly a quarter of landed hits.
     assert!(woke > 20 && slept_on > woke, "{woke} / {slept_on}");
 }
+
+#[test]
+fn ailments_last_until_cured_and_poison_uses_the_rom_formula() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    if g.party.len() < 2 {
+        g.party.push(g.party[0].clone());
+    }
+    // Confusion and curse never wear off at the round end.
+    g.enemy_status = 4;
+    g.enemy_status_turns = 0;
+    g.party[0].battle_status = 9;
+    g.party[0].status_turns = 0;
+    g.party[0].stats.hp = 999;
+    g.party[1].battle_status = 3;
+    g.party[1].status_turns = 1;
+    g.party[1].stats.hp = 600;
+    g.party[1].hp = 600;
+    for _ in 0..5 {
+        let mut text = String::new();
+        g.finish_battle_round(&mut text);
+    }
+    assert_eq!((g.enemy_status, g.party[0].battle_status), (4, 9));
+    // PoisonAir: max HP/6 = 100 caps to 30..=40 a round.
+    let lost = 600 - g.party[1].hp;
+    assert!((150..=200).contains(&lost), "{lost}");
+    assert_eq!((g.party[1].battle_status, g.party[1].status_turns), (3, 1));
+    // Ordinary poison on a small monster: max HP/16, at least 1.
+    g.enemy_status = 3;
+    g.enemy_status_turns = 0;
+    g.enemy_hp = 50;
+    let max = g.enemy().stats.hp;
+    let mut text = String::new();
+    g.finish_battle_round(&mut text);
+    let share = (max / 16).max(1);
+    let lost = 50 - g.enemy_hp;
+    if share < 10 {
+        assert_eq!(lost, share.min(50));
+    } else {
+        assert!((10..=15).contains(&lost), "{lost}");
+    }
+    // A landed Paralyze never counts down; a party all paralyzed loses.
+    g.party[0].battle_status = 2;
+    g.party[0].status_turns = 0;
+    g.party[1].battle_status = 2;
+    g.party[1].status_turns = 0;
+    g.party[1].hp = 600;
+    let mut text = String::new();
+    g.finish_battle_round(&mut text);
+    assert!(text.contains("PARALYZED"), "{text}");
+    assert!(!g.in_battle());
+}
+
+#[test]
+fn poison_air_upgrades_poison_and_poison_gas_refuses_it() {
+    let (mut g, _dir) = battle_game();
+    let target = ENEMIES
+        .iter()
+        .position(|r| {
+            r.stats.hp > 0 && species(r.species_id).resistances[skill_status("PoisonGas")] == 0
+        })
+        .unwrap();
+    g.start_battle(Some(target), false);
+    g.enemy_status = 3;
+    g.enemy_status_turns = 0;
+    let mut text = String::new();
+    assert!(!g.affect_enemy(skill("PoisonGas"), &mut text));
+    assert!(text.contains("ALREADY POISONED"));
+    g.rng = Rng::seeded(3);
+    let air = skill("PoisonAir");
+    let rank = species(g.enemy().species_id).resistances[SKILLS[air].status_id as usize - 1];
+    if rank < 3 {
+        while !g.affect_enemy(air, &mut text) {}
+        assert_eq!((g.enemy_status, g.enemy_status_turns), (3, 1));
+        assert!(!g.affect_enemy(air, &mut text));
+    }
+}
+
+fn skill_status(name: &str) -> usize {
+    SKILLS[skill(name)].status_id as usize - 1
+}

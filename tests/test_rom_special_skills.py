@@ -315,6 +315,19 @@ def original_snap(rom, flags9, slot, byte, db02):
     return int(not skipped)
 
 
+def original_poison(rom, max_hp, db02, word, slot=1):
+    """$50:$6B5E: the poison damage stored in `$DB56`."""
+    cpu = LeafCpu(rom, 0x50)
+    cpu.mem[0xDB88] = slot
+    cpu.mem[0xDB02 + 8 * slot] = db02
+    cpu.mem[0xDBB3 + 2 * slot], cpu.mem[0xDBB4 + 2 * slot] = max_hp & 255, max_hp >> 8
+    cpu.mem[0xC899], cpu.mem[0xC89A] = word & 255, word >> 8
+    for address in (0x7E1E, 0x6AA0, 0x0A7C):
+        cpu.stubs[address] = lambda _: None
+    cpu.run(0x6B5E, budget=20000)
+    return cpu.word(0xDB56)
+
+
 class RomSpecialSkillChecks(unittest.TestCase):
     def setUp(self):
         self.probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
@@ -438,6 +451,18 @@ class RomSpecialSkillChecks(unittest.TestCase):
                  for b in range(0, 256, 3) for db02 in (0x80, 0x10, 0x90)]
         expected = [original_snap(self.rom, *c) for c in cases]
         self.assertEqual(self.run_probe('--snap', [(f, int(slot >= 4), b) for f, slot, b, _ in cases]), expected)
+
+    def test_poison_damage_matches_original_bytes(self):
+        rng = random.Random(0x6B5E)
+        hps = [0, 1, 5, 15, 16, 17, 100, 159, 160, 161, 179, 180, 181, 500, 999, 0xFFFF]
+        hps += [rng.randrange(1000) for _ in range(150)]
+        cases, expected = [], []
+        for hp in hps:
+            for db02 in (1, 2, 3):
+                word = rng.randrange(0x10000)
+                cases.append((hp, int(db02 == 2), word))
+                expected.append(original_poison(self.rom, hp, db02, word))
+        self.assertEqual(self.run_probe('--poison', cases), expected)
 
     def test_special_handlers_are_wired_as_documented(self):
         bank = 0x52 * 0x4000

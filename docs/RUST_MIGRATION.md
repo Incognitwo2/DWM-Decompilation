@@ -72,7 +72,7 @@ verify that text changes the framebuffer, recreate native resources, and pass
 keyboard/repeat/quit events through SDL. A migration-time comparison also found
 the Rust battle framebuffer byte-identical to the former C++ renderer.
 
-The original-byte arithmetic suite covers 172,363 cases. It validates bounded
+The original-byte arithmetic suite covers 172,861 cases. It validates bounded
 routines with external helper stubs; it does not establish complete game fidelity.
 
 The existing AGENTS.md predates this migration and was retained unchanged as

@@ -400,7 +400,7 @@ damage handler. Native combat now deals damage before attempting the ailment
 on a surviving target. `$52:$6749/$6825` uses byte thresholds 191/127/63/0,
 with an alternate amplified-target ladder; both rows match 2,048 cases. The
 ordinary native row is active. Boss Paralyze vetoes only its secondary effect.
-Native ailment coexistence, duration/recovery, complete boss-protection flags,
+Native ailment coexistence, the timing of the paralysis defeat check, complete boss-protection flags,
 original RNG sequencing, and the full charge/guard/post-calc pipeline still differ.
 
 ## Joined-monster creation
@@ -554,6 +554,28 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   clears sleep or confusion (`$DB02 & $90`, then `& $63`) when `$C899` is
   below `$40` for an enemy target outside link play, or `$AA` otherwise
   (`$DB` wakes, `$DC` comes to its senses). Link play is not modelled.
+- **Durations:**
+  - The round end (`$50:$6ABC`) ages `$DB04`/`$DB06`–`$DB09` but never
+    touches `$DB02`.
+  - So paralysis (bit 6), confusion (bit 4), curse (bit 5) and poison
+    (bits 0/1) last until cured: NumbOff (`$45A7`, `& $33`), DeChaos (`$45D8`),
+    Antidote (`$458F`), a waking hit (`$5F29`, sleep and confusion only), or
+    the end of the battle.
+  - The turn start (`$53:$4546`) skips a paralyzed monster without a roll
+    (message `$13`). A cursed one loses its turn when `$C899` < `$40`.
+  - Natively these states now have no counter. One-turn stuns from
+    LureDance, LegSweep and the like keep their counter.
+- **Paralysis defeat** (`$52:$76C8`): a party whose members are all fainted or
+  paralyzed loses (`$BA`). Natively this is checked at the round end. Enemy
+  paralysis counts only in link play.
+- **Poison** (`$50:$6B5E`), slots 0–7 in order, party first:
+  - Ordinary poison (bit 0, `$E1`) deals max HP/16, at least 1. A share of 10
+    or more becomes 10 + (`$C899:$C89A` mod 6).
+  - PoisonAir (bit 1 only, `$E2`) deals max HP/6, and from 30 up it becomes
+    30 + (word mod 11).
+  - PoisonGas refuses any poisoned target. PoisonAir refuses only its own
+    poison, so it can upgrade ordinary poison (`$52:$497B`).
+  - Natively the status counter marks PoisonAir.
 
 Implemented from static reading, without an executed oracle yet:
 
