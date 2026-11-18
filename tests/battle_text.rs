@@ -740,3 +740,74 @@ fn party_multi_hits_spread_across_a_formation() {
     }
     assert!(moved);
 }
+
+#[test]
+fn wild_monsters_ignore_orders_and_wildness_is_kept() {
+    use dwm_port::combat_rules::*;
+    // `$14:$4237`: a recruit's WLD is level × 5 − cleared classes × 10.
+    let (mut g, _dir) = battle_game();
+    g.recruitment_score = 0x400;
+    let eid = (0..ENEMIES.len())
+        .find(|&i| {
+            ENEMIES[i].joinability as u8 == 0 && ENEMIES[i].level >= 5 && ENEMIES[i].stats.hp > 0
+        })
+        .unwrap();
+    g.story.set(0xcab4, 1);
+    open_join(&mut g, eid);
+    let join = g.pending_join.as_ref().expect("a tier-0 monster joins");
+    assert_eq!(
+        i32::from(join.monster.wild),
+        (join.monster.level * 5 - 10).clamp(0, 255)
+    );
+    assert!(join.monster.wild > 0);
+
+    // `$7A5D`: WLD `$F0` and up always ignores the order; `$7F5F` picks the
+    // own action from the tendencies.
+    for (tendencies, expect) in [
+        ([0xff, 0, 0, 0], "ATTACKS"),
+        ([0, 0xff, 0, 0], "DEFENDS"),
+        ([0, 0, 0, 0], "DAYDREAMING"),
+    ] {
+        let (mut g, _dir) = battle_game();
+        g.resolving_round = false;
+        g.party[0].wild = 0xf0;
+        g.party[0].tendencies = tendencies;
+        g.party[0].mp = 99;
+        g.enemy_hp = 999;
+        g.scene = Scene::Battle;
+        g.submit_battle_action(PlannedAction {
+            kind: ActionKind::Skill,
+            id: skill("Blaze"),
+            target: 0,
+        });
+        assert!(
+            g.battle_message.contains("IS NOT LISTENING TO YOU"),
+            "{}",
+            g.battle_message
+        );
+        assert!(g.battle_message.contains(expect), "{}", g.battle_message);
+        assert!(!g.battle_message.contains("BLAZE"), "{}", g.battle_message);
+    }
+
+    // A tame monster always obeys, and WLD survives a save.
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.party[0].wild = 0x14;
+    g.party[0].tendencies = [0; 4];
+    g.scene = Scene::Battle;
+    for seed in 0..20 {
+        g.rng = Rng::seeded(seed);
+        assert!(!disobeys(0x14, [0; 4], TACTIC_COMMAND, g.rng.byte()));
+    }
+    g.party[0].wild = 77;
+    g.save_game();
+    let text = g.encode_save();
+    assert!(text.contains("WILD 77"), "{text}");
+    let mut loaded = Game::default();
+    loaded.decode_save(&text).unwrap();
+    assert_eq!(loaded.party[0].wild, 77);
+    let old = text.replace("WILD 77", "");
+    let mut loaded = Game::default();
+    loaded.decode_save(&old).unwrap();
+    assert_eq!(loaded.party[0].wild, 0);
+}

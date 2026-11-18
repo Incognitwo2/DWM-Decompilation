@@ -465,10 +465,15 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.return_scene = Scene::Battle;
     g.use_field_item(0, 0);
     assert_eq!(g.recruitment_score, 1024);
-    g.bag = vec![19];
+    // `$03:$7015`: outside battle, meat lowers the monster's WLD by its power.
+    g.bag = vec![19, 23];
+    g.party[0].wild = 30;
     g.return_scene = Scene::Farm;
     g.use_field_item(0, 0);
-    assert_eq!(g.bag.len(), 1);
+    assert_eq!(g.party[0].wild, 25);
+    g.return_scene = Scene::Farm;
+    g.use_field_item(g.bag.iter().position(|&i| i == 23).unwrap(), 0);
+    assert_eq!(g.party[0].wild, 0);
 }
 #[test]
 fn battle_stats_and_accuracy_are_independent_persistent_effects() {

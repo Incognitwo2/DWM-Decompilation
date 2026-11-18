@@ -931,3 +931,84 @@ pub fn farm_experience(total: u32) -> u32 {
 }
 /// `$50:$625B`: experience saturates at 9,999,999 (`$98967F`).
 pub const EXPERIENCE_CAP: i64 = 9_999_999;
+/// `$57:$7997`: the obedience bonus, 27 entries per tactic (CHARGE, MIXED,
+/// CAUTIOUS, COMMAND), indexed by the physical, support and status buckets.
+const OBEDIENCE: [u8; 108] = [
+    25, 25, 25, 20, 20, 25, 25, 25, 25, 20, 15, 10, 20, 20, 20, 20, 15, 20, 5, 15, 10, 20, 10, 10,
+    20, 5, 5, 20, 10, 5, 20, 5, 10, 15, 10, 5, 25, 20, 25, 25, 15, 20, 20, 20, 10, 25, 15, 10, 20,
+    10, 20, 25, 15, 5, 20, 5, 5, 20, 5, 10, 5, 15, 5, 25, 20, 25, 25, 20, 20, 20, 10, 10, 25, 20,
+    10, 15, 10, 10, 15, 25, 5, 20, 5, 5, 5, 5, 10, 5, 5, 5, 25, 15, 10, 25, 20, 10, 5, 5, 5, 25,
+    20, 15, 20, 20, 25, 20, 25, 5,
+];
+/// The COMMAND tactic (`$DD03` = 3), which the port's per-monster orders use.
+pub const TACTIC_COMMAND: usize = 3;
+/// `$57:$6EDE-$6EEE` → `$7A5D`: whether a monster with wildness `wild`
+/// (`$DC23`) ignores its order. `byte` is the refreshed `$C899` (`$7F2C`).
+pub fn disobeys(wild: u8, tendencies: [u8; 4], tactic: usize, byte: u8) -> bool {
+    if wild < 0x15 {
+        return false;
+    }
+    if wild >= 0xf0 {
+        return true;
+    }
+    let tenth = |v: u8| v / 10;
+    // `$78D4`: the ordered group's tendency / 10 (none under COMMAND).
+    let ordered = match tactic {
+        TACTIC_COMMAND => 0,
+        1 => tenth(tendencies[TENDENCY_STATUS]),
+        2 => tenth(tendencies[TENDENCY_SUPPORT]),
+        _ => tenth(tendencies[TENDENCY_PHYSICAL]),
+    };
+    // `$7905`: evasion / 10.
+    let evasion = tenth(tendencies[TENDENCY_EVASION]);
+    // `$791A`: three-level buckets of physical, support and status.
+    let bucket = |v: u8, steps: [u8; 3]| match v {
+        0xc0.. => steps[0],
+        0x40.. => steps[1],
+        _ => steps[2],
+    };
+    let index = bucket(tendencies[TENDENCY_PHYSICAL], [0, 9, 0x12])
+        + bucket(tendencies[TENDENCY_SUPPORT], [0, 3, 6])
+        + bucket(tendencies[TENDENCY_STATUS], [0, 1, 2]);
+    let bonus = OBEDIENCE[usize::from(index) + tactic.min(3) * 27];
+    // `$7A03`/`$7A16`: wildness / 4 plus a roll below its bucket.
+    let span = match wild {
+        0..0x20 => 5,
+        0x20..0x40 => 7,
+        0x40..0x60 => 9,
+        0x60..0x90 => 11,
+        0x90..0xc0 => 13,
+        _ => 15,
+    };
+    let mut roll = byte & 0x3f;
+    if roll >= span {
+        loop {
+            roll -= span;
+            if roll == 0 {
+                roll = span;
+                break;
+            }
+            if roll < span {
+                break;
+            }
+        }
+    }
+    let will = (wild / 4).wrapping_add(roll);
+    let obedience = ordered.wrapping_add(evasion).wrapping_add(bonus);
+    obedience < will
+}
+/// `$57:$7F5F`: what a disobedient monster does instead: Daze (`$98`) when no
+/// physical, status or support tendency reaches `$3F`; Attack when physical
+/// does and is not below the other two; otherwise Defence (`$8D`).
+pub fn disobedient_action(tendencies: [u8; 4]) -> usize {
+    let physical = tendencies[TENDENCY_PHYSICAL];
+    let status = tendencies[TENDENCY_STATUS];
+    let support = tendencies[TENDENCY_SUPPORT];
+    if physical < 0x3f && status < 0x3f && support < 0x3f {
+        0x98
+    } else if physical >= 0x3f && physical >= status && physical >= support {
+        0x3a
+    } else {
+        0x8d
+    }
+}

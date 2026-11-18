@@ -157,6 +157,19 @@ fn main() {
                 "{}",
                 u8::from(r::physical_rider_lands(v[0] as u8, v[1] as u8, v[2] != 0))
             ),
+            "--disobey" => println!(
+                "{}",
+                u8::from(r::disobeys(
+                    v[0] as u8,
+                    [v[1] as u8, v[2] as u8, v[3] as u8, v[4] as u8],
+                    v[5] as usize,
+                    v[6] as u8
+                ))
+            ),
+            "--disobedient-action" => println!(
+                "{}",
+                r::disobedient_action([v[0] as u8, v[1] as u8, v[2] as u8, v[3] as u8])
+            ),
             "--evil-slash" => println!("{}", u8::from(r::evil_slash_lands(v[0] != 0, v[1] as u8))),
             "--physical-skill" => println!(
                 "{} {}",

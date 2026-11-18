@@ -312,6 +312,42 @@ Still unverified or approximate:
 - Gift monsters, including the starter, copy their row without the creation roll.
 - Native RNG order differs from the ROM.
 
+## Wildness and disobedience
+
+WLD is roster `+$60` (`$CB21`, a word capped at `$FF` by ROM0 `$236C`/`$2379`).
+The status screen shows it (`$07:$458C`) and battle setup copies it to `$DC23`
+(`$51:$45CE`), with the write-back at `$51:$4B84`.
+
+- **Creation** (`$14:$4237`–`$426F`): level × 5 − cleared arena classes
+  (`$CAB4`) × 10, clamped to 0..255. Breeding zeroes it (`$16:$474A`).
+- **Field meat** (`$03:$7015`/`$7025`/`$7040`) lowers it by the item's power
+  (BeefJerky 5, PorkChop 10, Rib 20, BadMeat 5, Sirloin 100). BadMeat also sets
+  roster `$CB0B` bit 2. In battle, meat fed to your own monster lowers it by the
+  record's `+$0B` word (`$52:$5984`), or by 5 for BadMeat (`$59E0`).
+- **The roll** (`$57:$6EDE` → `$7A5D`): below `$15` the monster always obeys;
+  from `$F0` it never does. Otherwise it disobeys when
+  `ordered/10 + evasion/10 + table` is below `WLD/4 + roll`:
+  - `ordered` is the tendency of the tactic's group (`$78D4`: CHARGE
+    physical, MIXED status, CAUTIOUS support, COMMAND none).
+  - `table` is `$57:$7997`, 27 entries per tactic, indexed by the physical,
+    support and status buckets (`$791A`).
+  - `roll` is `$C899 & $3F` reduced below 5/7/9/11/13/15 by WLD bucket
+    (`$7A16`; an exact multiple gives the bucket).
+- **The own action** (`$7F5F`): Daze (`$98`) when no physical, status or support
+  tendency reaches `$3F`; Attack when physical does and is not below the other
+  two; otherwise Defence (`$8D`). `$6F1F` shows `$B4` ("is not listening to
+  you!") for a monster that can act.
+
+The roll and the own-action pick match 7,608 + 432 original-byte cases
+(`tests/test_rom_obedience.py`). The port rolls at the monster's turn for its
+own orders (Fight and skills, not the hero's items or Run) under the COMMAND
+tactic, the one its per-monster orders correspond to. Saves keep WLD in an
+optional `WILD` trailer; older saves load 0.
+
+Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, feeding meat to your
+own monster in battle (the port throws meat at the opponents), BadMeat's roster
+flag, and wildness for gift monsters and the starter (left at 0).
+
 ## Guards and the BladeD counter
 
 `$52:$4C81` runs Defence `$8D`, StrongD `$8E` and BladeD `$90`. It writes guard type

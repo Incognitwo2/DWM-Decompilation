@@ -257,6 +257,9 @@ pub struct PartyMonster {
     /// Record `+$25..+$28` tendencies in battle-array order: physical, status,
     /// support and evasion (`$DC44/$DC4C/$DC54/$DC5C`). `$80` is neutral.
     pub tendencies: [u8; 4],
+    /// WLD, roster `+$60` (`$CB21`), copied to `$DC23` in battle: the
+    /// disobedience input of `$57:$7A5D`. 0 for bred and gift monsters.
+    pub wild: u8,
     /// Battle-long protective states.
     pub wards: Wards,
 }
@@ -289,6 +292,7 @@ impl Default for PartyMonster {
             max_level: 0,
             female: false,
             tendencies: [0x80; 4],
+            wild: 0,
             wards: Wards::default(),
         }
     }
@@ -766,6 +770,10 @@ impl Game {
         monster.max_level =
             (species(monster.species).level_cap + self.rng.range(0, 255) % 5 - 2).clamp(2, 99);
         monster.female = self.roll_female(monster.species);
+        // `$14:$4237-$426F`: WLD = level × 5 − cleared classes (`$CAB4`) × 10,
+        // clamped to 0..=255.
+        let cleared = i32::from(self.story.get(0xcab4));
+        monster.wild = (monster.level * 5 - cleared * 10).clamp(0, 255) as u8;
         monster.learn_eligible_skills();
         self.caught_species[monster.species] = true;
         Some(monster)

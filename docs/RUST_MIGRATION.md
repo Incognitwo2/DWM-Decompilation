@@ -40,7 +40,9 @@ Save format 12 remains available for legacy mode; readers now accept versions
 and permits the opening’s empty party. Version 15 adds an explicit story-mode
 flag for legacy journeys visiting higher gates, retaining their gate/depth data
 without starting the intro. Story journeys continue using version 14. Writes use a sibling
-`.tmp` file, sync it, and rename it. A failed read leaves the running state intact.
+`.tmp` file, sync it, and rename it. Newer state rides in optional trailers
+that older saves simply lack (tendencies, wards, ailments, names, a pending join,
+the opening round and `WILD` wildness), so every earlier save still loads. A failed read leaves the running state intact.
 The default save path is still relative to the working directory. `--save PATH`
 lets tests or separate playthroughs select a different file.
 

@@ -361,8 +361,11 @@ the join prompt use these templates, including the ROM's party/opponent
 variants, as do encounter openings, battle items and feeding. Encounters also
 roll the ROM's 1/32 first-strike and ambush chances. Experience follows the ROM
 split (standing members share the total, farm monsters get a sixteenth), and a
-monster that gets up after a battle waits for A (yes) or B (no). See
-`docs/ROM_RESEARCH.md` for the remaining approximations.
+monster that gets up after a battle waits for A (yes) or B (no). Recruits get
+the ROM's wildness (WLD, shown on the INFO screen); a wild monster may ignore its
+order ("is not listening to you!") and attack, defend or daydream instead, and
+feeding it meat outside battle tames it. See `docs/ROM_RESEARCH.md` for the
+remaining approximations.
 
 ## Inventory data and behavior
 

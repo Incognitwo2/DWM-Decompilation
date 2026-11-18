@@ -938,7 +938,11 @@ impl Canvas<'_> {
             self.ui_text(
                 16,
                 y + 16,
-                format!("A{:>3} D{:>3} +{}", m.stats.attack, m.stats.defense, m.plus),
+                // WLD (`$07:$458C`) after ATK/DEF and the plus value.
+                format!(
+                    "A{:>3} D{:>3} +{} W{}",
+                    m.stats.attack, m.stats.defense, m.plus, m.wild
+                ),
             );
             if i == g.party_choice {
                 self.ui_text(8, y, ">");

@@ -1523,6 +1523,15 @@ impl Game {
                 // saturating at 0 and `$FF`: QuestBk/HorrorBK the physical
                 // byte (`+$64`), BeNiceBK/CheaterBK support (`+$65`),
                 // SmartBK/ComedyBK status (`+$67`).
+                // `$03:$7015`/`$7025`/`$7040`: meat fed outside battle lowers
+                // WLD by its power through ROM0 `$2379` (floor 0). BadMeat's
+                // extra roster flag (`$CB0B` bit 2) is not ported.
+                19..=23 if !battle => {
+                    let power = item.power.clamp(0, 255) as u8;
+                    let wild = &mut self.party[target].wild;
+                    *wild = wild.saturating_sub(power);
+                    applied = true;
+                }
                 31..=36 if !battle => {
                     use crate::combat_rules::{
                         TENDENCY_PHYSICAL, TENDENCY_STATUS, TENDENCY_SUPPORT,
@@ -2165,6 +2174,45 @@ impl Game {
                 {
                     self.battle_message = result;
                 } else {
+                    // `$57:$6EDE-$6EF1`: a monster's own order (not the
+                    // hero's item or run) can be ignored. It shows `$B4` and
+                    // takes `$7F5F`'s action: Attack, Defence or Daze.
+                    let mut action = action;
+                    let mut ignored = String::new();
+                    if matches!(action.kind, ActionKind::Fight | ActionKind::Skill) {
+                        let byte = self.rng.byte();
+                        let m = &self.party[actor];
+                        if rules::disobeys(m.wild, m.tendencies, rules::TACTIC_COMMAND, byte) {
+                            let name = upper(m.display_name());
+                            ignored = rom_text(0xb4, &name, "", "");
+                            action = match rules::disobedient_action(m.tendencies) {
+                                0x3a => PlannedAction {
+                                    kind: ActionKind::Fight,
+                                    id: 255,
+                                    target: self.current_opponent(),
+                                },
+                                0x8d => PlannedAction {
+                                    kind: ActionKind::Skill,
+                                    id: 0x8d,
+                                    target: actor,
+                                },
+                                _ => {
+                                    ignored.push(' ');
+                                    ignored.push_str(&rom_text(ANNOUNCEMENTS[0x98], &name, "", ""));
+                                    PlannedAction::default()
+                                }
+                            };
+                        }
+                    }
+                    let animation_skill = if ignored.is_empty() {
+                        animation_skill
+                    } else {
+                        match action.kind {
+                            ActionKind::Fight => Some(0x3a),
+                            ActionKind::Skill => Some(action.id),
+                            _ => None,
+                        }
+                    };
                     self.acting_flags = round_flags[actor];
                     let announcement = tendency_announcement(
                         round_flags[actor],
@@ -2172,6 +2220,7 @@ impl Game {
                         &upper(self.party[actor].display_name()),
                     );
                     match action.kind {
+                        ActionKind::None => self.battle_message.clear(),
                         ActionKind::Skill => self.use_skill(action.id, action.target, false),
                         ActionKind::Item => {
                             if let Some(slot) = self.bag.iter().position(|&id| id == action.id) {
@@ -2192,6 +2241,11 @@ impl Game {
                     self.acting_flags = 0;
                     if !announcement.is_empty() {
                         self.battle_message = format!("{announcement} {}", self.battle_message);
+                    }
+                    if !ignored.is_empty() {
+                        self.battle_message = format!("{ignored} {}", self.battle_message)
+                            .trim()
+                            .to_string();
                     }
                 }
                 self.queue_hit_animations(animation_skill, summary.len(), &party_hp, &foe_hp);

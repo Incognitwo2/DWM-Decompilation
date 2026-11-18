@@ -319,6 +319,20 @@ impl Game {
         if battle && self.first_round != 2 {
             writeln!(s, "OPENING {}", self.first_round).unwrap();
         }
+        // Optional WLD trailer (roster `+$60`): party, farm, then a pending
+        // newcomer. Saves without it load 0 (always obedient).
+        let pending = self.pending_join.as_ref().map(|j| j.monster.wild);
+        let roster: Vec<_> = self.party.iter().chain(&self.reserve).collect();
+        if roster.iter().any(|m| m.wild != 0) || pending.is_some_and(|w| w != 0) {
+            s.push_str("WILD");
+            for m in &roster {
+                write!(s, " {}", m.wild).unwrap();
+            }
+            if let Some(wild) = pending {
+                write!(s, " {wild}").unwrap();
+            }
+            s.push('\n');
+        }
         s
     }
     pub fn save_game(&self) {
@@ -736,6 +750,15 @@ impl Game {
         if r.0.clone().next() == Some("OPENING") {
             r.get::<String>()?;
             self.first_round = r.bounded(0, 1)? as u8;
+        }
+        if r.0.clone().next() == Some("WILD") {
+            r.get::<String>()?;
+            for monster in &mut roster {
+                monster.wild = r.bounded(0, 255)? as u8;
+            }
+            if let Some(join) = &mut self.pending_join {
+                join.monster.wild = r.bounded(0, 255)? as u8;
+            }
         }
         if self.story.get(0xf7f2) == 0
             && self
