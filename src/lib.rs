@@ -31,5 +31,6 @@ pub mod gates;
 
 pub mod arena;
 pub mod formation;
+pub mod skill_effects;
 
 pub mod cinema;

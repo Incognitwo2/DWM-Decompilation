@@ -1,0 +1,242 @@
+mod common;
+use common::*;
+use dwm_port::{battle, data::*, game::*, rng::Rng, skill_effects as fx};
+
+fn battle_game() -> (Game, TestDir) {
+    let (mut g, dir) = new_game();
+    g.enter_dungeon();
+    g.start_battle(Some(2), false);
+    g.enemy_hp = 999;
+    g.party[0].stats.hp = 999;
+    g.party[0].hp = 999;
+    g.party[0].stats.mp = 999;
+    g.party[0].mp = 999;
+    g.resolving_round = true;
+    (g, dir)
+}
+
+fn tough_formation(g: &mut Game) {
+    let rows: Vec<_> = ENEMIES
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.stats.hp >= 100)
+        .map(|(i, _)| i)
+        .take(3)
+        .collect();
+    g.start_formation(&rows);
+}
+
+#[test]
+fn every_special_skill_resolves_for_both_sides() {
+    for id in (0..218).filter(|&id| fx::is_special(id) || matches!(id, 0x3d | 0x3f | 0xd6..=0xd8)) {
+        assert!(battle::battle_skill_supported(id), "{id:#x}");
+        for seed in 0..12 {
+            let (mut g, _dir) = battle_game();
+            g.rng = Rng::seeded(seed);
+            g.use_skill(id, 0, false);
+            assert!(!g.battle_message.is_empty(), "{id:#x}");
+            let (mut g, _dir) = battle_game();
+            tough_formation(&mut g);
+            g.enemy_mp = 999;
+            g.rng = Rng::seeded(seed);
+            let mut text = String::new();
+            g.enemy_turn(&mut text, false, Some(Some(id)));
+            assert!(text.contains(&upper(SKILLS[id].name)), "{id:#x}: {text}");
+        }
+    }
+}
+
+#[test]
+fn self_states_persist_and_round_trip_through_saves() {
+    let (mut g, _dir) = battle_game();
+    for (id, state) in [
+        (0x41, ST_CHARGE),
+        (0x8c, ST_DODGE),
+        (0x77, ST_SIDE_STEP),
+        (0x1b, ST_TAKE_MAGIC),
+    ] {
+        g.use_skill(id, 0, false);
+        assert!(g.party[0].wards.has(state), "{id:#x}");
+    }
+    g.resolving_round = false;
+    g.enemy_wards.states = ST_EERIE | ST_MOUTH_SHUT;
+    g.enemy_wards.cover = 2;
+    g.enemy_hp = 5;
+    g.scene = Scene::Battle;
+    let text = g.encode_save();
+    assert!(text.contains("STATES"), "{text}");
+    let mut loaded = Game::default();
+    loaded.decode_save(&text).unwrap();
+    assert_eq!(loaded.enemy_wards, g.enemy_wards);
+    assert_eq!(loaded.party[0].wards.states, g.party[0].wards.states);
+    assert!(
+        Game::default()
+            .decode_save(&text.replace("STATES 40960 2", "STATES 40960 9"))
+            .is_err()
+    );
+}
+
+#[test]
+fn ramming_scales_with_target_hp_and_recoils() {
+    let (mut g, _dir) = battle_game();
+    g.enemy_hp = 100;
+    g.party[0].hp = 50;
+    g.use_skill(0x3c, 0, false);
+    let rank = species(g.enemy().species_id).resistances[14];
+    let expected = dwm_port::combat_rules::resist_scale(81, rank, 0);
+    assert_eq!(g.enemy_hp, (100 - expected).max(0), "{}", g.battle_message);
+    assert_eq!(g.party[0].hp, 50 - 41);
+}
+
+#[test]
+fn kamikaze_leaves_the_actor_at_one_hp_or_faints() {
+    let (mut g, _dir) = battle_game();
+    g.party[0].hp = 40;
+    g.use_skill(0x3e, 0, false);
+    assert_eq!(g.party[0].hp, 1);
+    g.scene = Scene::Battle;
+    g.enemy_hp = 999;
+    g.use_skill(0x3e, 0, false);
+    assert_eq!(g.party[0].hp, 0);
+}
+
+#[test]
+fn reflection_sends_spells_back_to_the_caster() {
+    let blaze = skill("Blaze");
+    let (mut g, _dir) = battle_game();
+    g.enemy_wards.states = ST_BOUNCE;
+    g.enemy_hp = 999;
+    g.use_skill(blaze, 0, false);
+    assert_eq!(g.enemy_hp, 999, "{}", g.battle_message);
+    assert!(g.party[0].hp < 999 && g.battle_message.contains("REFLECTED"));
+    assert!(g.enemy_wards.has(ST_BOUNCE), "Bounce is permanent");
+    g.enemy_wards.states = ST_MAGIC_BACK;
+    g.scene = Scene::Battle;
+    g.use_skill(blaze, 0, false);
+    assert!(!g.enemy_wards.has(ST_MAGIC_BACK), "MagicBack is one-shot");
+}
+
+#[test]
+fn suck_all_and_tail_wind_answer_breaths() {
+    let fire = skill("FireAir");
+    let (mut g, _dir) = battle_game();
+    g.enemy_mp = 99;
+    g.party[0].wards.states = ST_TAIL_WIND;
+    let mut text = String::new();
+    g.enemy_turn(&mut text, false, Some(Some(fire)));
+    assert_eq!(g.party[0].hp, 999, "{text}");
+    assert!(g.enemy_hp < 999 && !g.party[0].wards.has(ST_TAIL_WIND));
+    g.party[0].wards.states = ST_SUCK_ALL;
+    g.enemy_hp = 999;
+    let mut text = String::new();
+    g.enemy_turn(&mut text, false, Some(Some(fire)));
+    assert!(text.contains("ABSORBS"), "{text}");
+    assert_eq!((g.party[0].hp, g.enemy_hp), (999, 999));
+}
+
+#[test]
+fn cover_redirects_enemy_strikes_to_the_protector() {
+    let (mut g, _dir) = battle_game();
+    if g.party.len() < 2 {
+        g.party.push(g.party[0].clone());
+    }
+    g.party[1].stats.hp = 999;
+    g.party[1].hp = 999;
+    g.party[1].wards.cover = 1;
+    let mut covered = 0;
+    for seed in 0..40 {
+        g.rng = Rng::seeded(seed);
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(None));
+        covered += usize::from(text.contains("PROTECTS"));
+    }
+    assert!(covered > 0);
+    assert_eq!(g.party[1].hp, 999, "the covered ally is never struck");
+}
+
+#[test]
+fn demagic_breaks_wards_and_surge_cures() {
+    let (mut g, _dir) = battle_game();
+    g.enemy_wards = Wards {
+        barrier: true,
+        magic_wall: true,
+        iron: 0,
+        states: ST_BOUNCE | ST_EERIE | ST_DODGE,
+        ..Wards::default()
+    };
+    g.enemy_status = 5;
+    g.use_skill(0x80, 0, false);
+    assert!(!g.enemy_wards.barrier && !g.enemy_wards.magic_wall);
+    assert_eq!(
+        g.enemy_wards.states, ST_DODGE,
+        "Dodge survives the $DB08 & $3D mask"
+    );
+    assert_eq!(g.enemy_status, 0);
+    g.scene = Scene::Battle;
+    g.party[0].battle_status = 3;
+    g.party[0].battle_defense = 1;
+    g.use_skill(0x81, 0, false);
+    assert_eq!(g.party[0].battle_status, 0);
+    assert_eq!(g.party[0].battle_defense, g.party[0].stats.defense);
+}
+
+#[test]
+fn farewell_spends_all_mp_and_revives() {
+    let (mut g, _dir) = battle_game();
+    if g.party.len() < 2 {
+        g.party.push(g.party[0].clone());
+    }
+    g.party[1].hp = 0;
+    g.use_skill(0x32, 0, false);
+    assert_eq!(g.party[0].mp, 0);
+    assert_eq!(g.party[1].hp, g.party[1].stats.hp, "{}", g.battle_message);
+}
+
+#[test]
+fn mouth_shut_blocks_breaths() {
+    let (mut g, _dir) = battle_game();
+    g.party[0].wards.states = ST_MOUTH_SHUT;
+    g.use_skill(skill("FireAir"), 0, false);
+    assert!(
+        g.battle_message.contains("MOUTH IS BOUND"),
+        "{}",
+        g.battle_message
+    );
+    assert_eq!(g.enemy_hp, 999);
+}
+
+#[test]
+fn calls_summon_into_a_free_enemy_slot_once() {
+    let (mut g, _dir) = battle_game();
+    g.enemy_mp = 99;
+    let mut joined = false;
+    for seed in 0..20 {
+        g.start_battle(Some(2), false);
+        g.enemy_mp = 99;
+        g.rng = Rng::seeded(seed);
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(Some(0x84)));
+        if text.contains("JOINED") {
+            joined = true;
+            assert_eq!(g.opponent_count(), 2);
+            let mut again = String::new();
+            g.select_opponent(0);
+            g.enemy_mp = 99;
+            g.enemy_turn(&mut again, false, Some(Some(0x84)));
+            assert!(again.contains("ISN'T HEARD"), "{again}");
+            break;
+        }
+    }
+    assert!(joined);
+}
+
+#[test]
+fn enemy_run_ends_a_lone_battle_without_rewards() {
+    let (mut g, _dir) = battle_game();
+    let exp = g.party[0].experience;
+    let mut text = String::new();
+    g.enemy_turn(&mut text, false, Some(Some(0xdb)));
+    assert!(text.contains("RUNS AWAY"), "{text}");
+    assert_eq!(g.return_scene, Scene::Dungeon);
+    assert_eq!(g.party[0].experience, exp);
+}

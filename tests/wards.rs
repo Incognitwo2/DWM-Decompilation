@@ -147,6 +147,7 @@ fn magic_wall_resists_status_and_wards_survive_saves() {
         magic_wall: false,
         twin: true,
         iron: 2,
+        ..Wards::default()
     };
     g.party[0].wards.magic_wall = true;
     g.enemy_hp = 1;

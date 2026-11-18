@@ -1,0 +1,1105 @@
+//! Battle skills outside the generic damage/status/heal paths: self states,
+//! reflection, redirection, revival, MP theft, summons, Chance and the boss
+//! specials it can pick. Both sides share one implementation through `Who`.
+//! ROM evidence and the remaining approximations are listed in
+//! `docs/ROM_RESEARCH.md` ("Special skills").
+#![forbid(unsafe_code)]
+use crate::{combat_rules as rules, data::*, game::*};
+
+/// A battler: a party index or an opposing formation slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    Party(usize),
+    Enemy(usize),
+}
+use Who::{Enemy, Party};
+
+/// Skills resolved by [`Game::special_skill`] instead of the generic paths.
+pub fn is_special(id: usize) -> bool {
+    matches!(
+        id,
+        0x14 | 0x1a
+            | 0x1b
+            | 0x27
+            | 0x28
+            | 0x29
+            | 0x32
+            | 0x39
+            | 0x3c
+            | 0x3e
+            | 0x41
+            | 0x43
+            | 0x52
+            | 0x53
+            | 0x54
+            | 0x57
+            | 0x66
+            | 0x70
+            | 0x74..=0x77
+            | 0x7a
+            | 0x7f..=0x8c
+            | 0x8f
+            | 0x91
+            | 0x92
+            | 0x95
+            | 0x96
+            | 0xa2..=0xaf
+            | 0xd5
+            | 0xdb
+    )
+}
+/// Breaths (`$DCFD` bit 4) that TailWind and SuckAll answer (`$53:$5458`).
+pub fn is_breath(id: usize) -> bool {
+    SKILLS[id].flags7 & 0x10 != 0 && id != 0x43 && id != 0x8f
+}
+/// DanceShut (`$DB03` bit 6) and MouthShut (bit 7) block dances and breaths
+/// (`$53:$48AF-$48DE`, messages `$21`/`$20`).
+pub fn shut_text(w: Wards, id: usize) -> Option<&'static str> {
+    let s = SKILLS[id];
+    if w.has(ST_DANCE_SHUT) && s.flags7 & 0x20 != 0 {
+        Some(" CANNOT DANCE.")
+    } else if w.has(ST_MOUTH_SHUT) && s.flags7 & 0x10 != 0 {
+        Some(" ITS MOUTH IS BOUND SHUT.")
+    } else {
+        None
+    }
+}
+const CALLS: [&str; 4] = ["Tatsu", "Diago", "Samsi", "Bazoo"];
+const DRAGON_FOLLOW_UPS: [usize; 4] = [0x3a, 0x5e, 0x62, 0x80];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reaction {
+    None,
+    Reflected,
+    Absorbed,
+}
+
+impl Game {
+    pub fn special_battle(&self) -> bool {
+        self.boss_encounter || self.arena_battle()
+    }
+    // ----- battler accessors ------------------------------------------------
+    pub fn who_hp(&self, w: Who) -> i32 {
+        match w {
+            Party(i) => self.party[i].hp,
+            Enemy(s) => self.opponent(s).hp,
+        }
+    }
+    pub fn set_who_hp(&mut self, w: Who, hp: i32) {
+        let hp = hp.clamp(0, self.who_max_hp(w).max(self.who_hp(w)));
+        match w {
+            Party(i) => self.party[i].hp = hp,
+            Enemy(s) => {
+                self.select_opponent(s);
+                self.enemy_hp = hp;
+            }
+        }
+    }
+    fn who_max_hp(&self, w: Who) -> i32 {
+        match w {
+            Party(i) => self.party[i].stats.hp,
+            Enemy(s) => ENEMIES[self.opponent(s).id].stats.hp.max(1),
+        }
+    }
+    fn who_mp(&self, w: Who) -> i32 {
+        match w {
+            Party(i) => self.party[i].mp,
+            Enemy(s) => self.opponent(s).mp,
+        }
+    }
+    fn who_max_mp(&self, w: Who) -> i32 {
+        match w {
+            Party(i) => self.party[i].stats.mp,
+            Enemy(s) => ENEMIES[self.opponent(s).id].stats.mp,
+        }
+    }
+    fn set_who_mp(&mut self, w: Who, mp: i32) {
+        let mp = mp.clamp(0, self.who_max_mp(w).max(0));
+        match w {
+            Party(i) => self.party[i].mp = mp,
+            Enemy(s) => {
+                self.select_opponent(s);
+                self.enemy_mp = mp;
+            }
+        }
+    }
+    fn who_level(&self, w: Who) -> i32 {
+        match w {
+            Party(i) => self.party[i].level,
+            Enemy(s) => ENEMIES[self.opponent(s).id].level,
+        }
+    }
+    pub fn who_species(&self, w: Who) -> usize {
+        match w {
+            Party(i) => self.party[i].species,
+            Enemy(s) => ENEMIES[self.opponent(s).id].species_id,
+        }
+    }
+    pub fn who_name(&self, w: Who) -> String {
+        match w {
+            Party(i) => upper(self.party[i].display_name()),
+            Enemy(_) => upper(species(self.who_species(w)).name),
+        }
+    }
+    pub fn who_wards(&self, w: Who) -> Wards {
+        match w {
+            Party(i) => self.party[i].wards,
+            Enemy(s) => self.opponent(s).wards,
+        }
+    }
+    pub fn set_who_wards(&mut self, w: Who, wards: Wards) {
+        match w {
+            Party(i) => self.party[i].wards = wards,
+            Enemy(s) => {
+                self.select_opponent(s);
+                self.enemy_wards = wards;
+            }
+        }
+    }
+    fn update_wards(&mut self, w: Who, f: impl FnOnce(&mut Wards)) {
+        let mut wards = self.who_wards(w);
+        f(&mut wards);
+        self.set_who_wards(w, wards);
+    }
+    fn who_status(&self, w: Who) -> u8 {
+        match w {
+            Party(i) => self.party[i].battle_status,
+            Enemy(s) => self.opponent(s).status,
+        }
+    }
+    fn set_who_status(&mut self, w: Who, status: u8, turns: u8) {
+        match w {
+            Party(i) => {
+                self.party[i].battle_status = status;
+                self.party[i].status_turns = turns;
+            }
+            Enemy(s) => {
+                self.select_opponent(s);
+                self.enemy_status = status;
+                self.enemy_status_turns = turns;
+            }
+        }
+    }
+    fn who_base(&self, w: Who) -> Stats {
+        match w {
+            Party(i) => self.party[i].stats,
+            Enemy(s) => ENEMIES[self.opponent(s).id].stats,
+        }
+    }
+    fn who_defense_agility(&self, w: Who) -> (i32, i32) {
+        match w {
+            Party(i) => (self.party[i].defense(), self.party[i].agility()),
+            Enemy(s) => {
+                let o = self.opponent(s);
+                let base = ENEMIES[o.id].stats;
+                (
+                    if o.battle_defense < 0 {
+                        base.defense
+                    } else {
+                        o.battle_defense
+                    },
+                    if o.battle_agility < 0 {
+                        base.agility
+                    } else {
+                        o.battle_agility
+                    },
+                )
+            }
+        }
+    }
+    fn set_who_defense_agility(&mut self, w: Who, defense: i32, agility: i32) {
+        match w {
+            Party(i) => {
+                self.party[i].battle_defense = defense;
+                self.party[i].battle_agility = agility;
+            }
+            Enemy(s) => {
+                self.select_opponent(s);
+                self.enemy_battle_defense = defense;
+                self.enemy_battle_agility = agility;
+            }
+        }
+    }
+    /// `$DB05` bits 6 (MagicWall) and 7 (EerieLite) for the resistance ladders.
+    pub fn who_db05(&self, w: Who) -> u8 {
+        let wards = self.who_wards(w);
+        u8::from(wards.magic_wall) << 6 | u8::from(wards.has(ST_EERIE)) << 7
+    }
+    fn rank(&self, w: Who, status_id: u8) -> u8 {
+        if (1..=27).contains(&status_id) {
+            species(self.who_species(w)).resistances[status_id as usize - 1].min(3)
+        } else {
+            0
+        }
+    }
+    /// Living battlers on `w`'s side, including `w`.
+    pub fn allies_of(&self, w: Who) -> Vec<Who> {
+        match w {
+            Party(_) => (0..self.party.len())
+                .filter(|&i| self.party[i].hp > 0)
+                .map(Party)
+                .collect(),
+            Enemy(_) => self.living_opponents().into_iter().map(Enemy).collect(),
+        }
+    }
+    fn all_of(&self, w: Who) -> Vec<Who> {
+        match w {
+            Party(_) => (0..self.party.len()).map(Party).collect(),
+            Enemy(_) => (0..self.opponent_count()).map(Enemy).collect(),
+        }
+    }
+    pub fn foes_of(&self, w: Who) -> Vec<Who> {
+        self.allies_of(match w {
+            Party(_) => Enemy(0),
+            Enemy(_) => Party(0),
+        })
+    }
+    fn opposed(a: Who, b: Who) -> bool {
+        matches!((a, b), (Party(_), Enemy(_)) | (Enemy(_), Party(_)))
+    }
+    fn power(&mut self, actor: Who, id: usize) -> i32 {
+        let s = SKILLS[id];
+        match actor {
+            Party(_) => s.party_min + self.rng.range(0, s.party_range.max(0)),
+            Enemy(_) => s.enemy_min + self.rng.range(0, s.enemy_range.max(0)),
+        }
+    }
+    fn damage(&mut self, target: Who, amount: i32, result: &mut String) {
+        let hp = self.who_hp(target);
+        self.set_who_hp(target, hp - amount.max(0));
+        result.push_str(&format!(
+            " {} TAKES {} DAMAGE.",
+            self.who_name(target),
+            amount.max(0)
+        ));
+        if self.who_hp(target) == 0 {
+            result.push_str(&format!(" {} IS DEFEATED.", self.who_name(target)));
+        }
+    }
+    fn iron_stops(&self, actor: Who, target: Who, id: usize, result: &mut String) -> bool {
+        if Self::opposed(actor, target)
+            && rules::iron_blocks(self.who_wards(target).iron, id, SKILLS[id].flags8, true)
+        {
+            result.push_str(&format!(
+                " {} IS AN IRON LUMP. NO EFFECT.",
+                self.who_name(target)
+            ));
+            return true;
+        }
+        false
+    }
+
+    // ----- shared strikes -----------------------------------------------------
+    /// A physical strike of `id` from `actor` on `target`, through the side's
+    /// usual hit routine; same-side strikes (Dodge redirects) use plain damage.
+    pub fn who_strike(&mut self, actor: Who, target: Who, id: usize, result: &mut String) {
+        let hit = match (actor, target) {
+            (Party(a), Enemy(s)) => {
+                self.select_opponent(s);
+                let hit = self.party_physical_hit(a, id);
+                result.push_str(&self.party_counter_text(a, hit));
+                hit
+            }
+            (Enemy(s), Party(t)) => {
+                self.select_opponent(s);
+                let hit = self.enemy_physical_hit(t, id);
+                result.push_str(&self.enemy_counter_text(t, hit));
+                hit
+            }
+            _ => {
+                let attack = self.who_base(actor).attack;
+                let (defense, _) = self.who_defense_agility(target);
+                let word = self.rng.word();
+                PhysicalHit {
+                    damage: rules::physical_damage(attack, defense, word, false),
+                    ..PhysicalHit::default()
+                }
+            }
+        };
+        if self.who_hp(actor) == 0 {
+            return;
+        }
+        if hit.critical {
+            result.push_str(" A CRITICAL HIT!");
+        }
+        if hit.iron {
+            result.push_str(&format!(
+                " {} IS AN IRON LUMP. NO EFFECT.",
+                self.who_name(target)
+            ));
+        } else if hit.damage == 0 {
+            result.push_str(&format!(" MISSED {}!", self.who_name(target)));
+        } else {
+            self.damage(target, hit.damage, result);
+        }
+    }
+    /// Spell/breath damage of `id` cast by `actor` (reflections, BeDragon).
+    fn cast_damage(&mut self, actor: Who, target: Who, id: usize, result: &mut String) {
+        if self.iron_stops(actor, target, id, result) {
+            return;
+        }
+        let s = SKILLS[id];
+        let raw = self.power(actor, id);
+        let mut amount = raw * crate::battle::resistance_factor(self.who_species(target), s) / 100;
+        let wards = self.who_wards(target);
+        amount = rules::barrier_damage(amount.max(0), wards.barrier, id);
+        amount = rules::guarded_damage(amount, wards.guard, s.flags7, false);
+        self.damage(target, amount, result);
+    }
+    /// Status or stat skill of `id` landing on `target`.
+    fn who_affect(&mut self, target: Who, id: usize, result: &mut String) {
+        match target {
+            Party(i) => {
+                self.affect_party(i, id, result);
+                if self.party[i].battle_status == 10 {
+                    self.party[i].hp = 0;
+                }
+            }
+            Enemy(s) => {
+                self.select_opponent(s);
+                self.affect_enemy(id, result);
+                if self.enemy_status == 10 {
+                    self.enemy_hp = 0;
+                }
+            }
+        }
+    }
+    /// Apply an offensive skill to one target with its usual effect.
+    fn who_use_on(&mut self, actor: Who, target: Who, id: usize, result: &mut String) {
+        let s = SKILLS[id];
+        if is_special(id) {
+            self.special_skill(id, actor, target, result);
+        } else if s.category >> 4 == 1
+            && s.party_min == 0
+            && s.enemy_min == 0
+            && s.damage_class != 3
+        {
+            self.who_strike(actor, target, id, result);
+        } else if s.party_min > 0 || s.enemy_min > 0 {
+            self.cast_damage(actor, target, id, result);
+        } else {
+            self.who_affect(target, id, result);
+        }
+    }
+
+    // ----- reactions ------------------------------------------------------------
+    /// Cover/Guardian (`$DB08` bit 4, message `$80`) and Dodge (`$53:$5091`)
+    /// for a physical strike. Returns the battler that actually takes it.
+    pub fn redirect_strike(
+        &mut self,
+        attacker: Who,
+        target: Who,
+        id: usize,
+        result: &mut String,
+    ) -> Who {
+        if SKILLS[id].flags7 & 0x80 == 0 || !Self::opposed(attacker, target) {
+            return target;
+        }
+        let mut target = target;
+        let cover = self.who_wards(target).cover;
+        if cover != 0 {
+            let coverer = match target {
+                Party(_) => Party(usize::from(cover - 1)),
+                Enemy(_) => Enemy(usize::from(cover - 1)),
+            };
+            if coverer != target && self.allies_of(target).contains(&coverer) {
+                result.push_str(&format!(
+                    " {} PROTECTS {}!",
+                    self.who_name(coverer),
+                    self.who_name(target)
+                ));
+                target = coverer;
+            }
+        }
+        if !self.who_wards(target).has(ST_DODGE) {
+            return target;
+        }
+        let byte = self.rng.byte();
+        let name = self.who_name(target);
+        if byte < 0x33 {
+            result.push_str(&format!(" {name} CANNOT DODGE IN TIME!"));
+            return target;
+        }
+        let neighbours: Vec<_> = self
+            .allies_of(target)
+            .into_iter()
+            .filter(|&w| w != target)
+            .collect();
+        let back = self.allies_of(attacker);
+        let pool = if byte < 0xcc || neighbours.is_empty() {
+            back
+        } else {
+            neighbours
+        };
+        if pool.is_empty() {
+            return target;
+        }
+        result.push_str(&format!(" {name} DODGES THE ATTACK!"));
+        pool[self.rng.index(pool.len())]
+    }
+    /// SuckAll, TailWind, MagicBack/Bounce and TakeMagic for a skill aimed at
+    /// `target` (`$53:$547D`, `$53:$55CA`, `$53:$5458`).
+    pub fn skill_reaction(
+        &mut self,
+        caster: Who,
+        target: Who,
+        id: usize,
+        result: &mut String,
+    ) -> Reaction {
+        if self.reacting || !Self::opposed(caster, target) {
+            return Reaction::None;
+        }
+        let s = SKILLS[id];
+        if is_breath(id)
+            && let Some(sucker) = self
+                .allies_of(target)
+                .into_iter()
+                .find(|&w| self.who_wards(w).has(ST_SUCK_ALL))
+        {
+            result.push_str(&format!(" {} ABSORBS THE ATTACK!", self.who_name(sucker)));
+            return Reaction::Absorbed;
+        }
+        let wards = self.who_wards(target);
+        if is_breath(id) && wards.has(ST_TAIL_WIND) {
+            self.update_wards(target, |w| w.states &= !ST_TAIL_WIND);
+            result.push_str(&format!(
+                " THE WIND AROUND {} REFLECTS THE ATTACK!",
+                self.who_name(target)
+            ));
+            self.reflect_onto(caster, id, result);
+            return Reaction::Reflected;
+        }
+        if s.flags8 & 1 != 0 && wards.states & (ST_MAGIC_BACK | ST_BOUNCE) != 0 {
+            self.update_wards(target, |w| w.states &= !ST_MAGIC_BACK);
+            result.push_str(" THE SPELL IS REFLECTED BY A WALL OF LIGHT!");
+            self.reflect_onto(caster, id, result);
+            return Reaction::Reflected;
+        }
+        if s.flags9 & 1 != 0 && wards.has(ST_TAKE_MAGIC) {
+            let before = self.who_mp(target);
+            self.set_who_mp(target, before + s.record_mp_cost);
+            let gained = self.who_mp(target) - before;
+            result.push_str(&format!(" {} SUCKS IN {gained} MP!", self.who_name(target)));
+        }
+        Reaction::None
+    }
+    fn reflect_onto(&mut self, caster: Who, id: usize, result: &mut String) {
+        self.reacting = true;
+        let s = SKILLS[id];
+        if s.party_min > 0 || s.enemy_min > 0 {
+            // The reflected spell keeps its caster's power row.
+            let raw = self.power(caster, id);
+            let amount = raw * crate::battle::resistance_factor(self.who_species(caster), s) / 100;
+            self.damage(caster, amount.max(0), result);
+        } else {
+            self.who_affect(caster, id, result);
+        }
+        self.reacting = false;
+    }
+    /// Imitate (`$52:$7DD7`, message `$D3`): answer an imitable skill in kind.
+    pub fn imitate_back(&mut self, imitator: Who, attacker: Who, id: usize, result: &mut String) {
+        if self.reacting
+            || !Self::opposed(imitator, attacker)
+            || SKILLS[id].flags9 & 0x10 == 0
+            || self.who_hp(imitator) == 0
+            || self.who_hp(attacker) == 0
+            || !self.who_wards(imitator).has(ST_IMITATE)
+        {
+            return;
+        }
+        self.reacting = true;
+        result.push_str(&format!(" {} GETS EVEN!", self.who_name(imitator)));
+        self.who_use_on(imitator, attacker, id, result);
+        self.reacting = false;
+    }
+    /// LifeSong's second turn (`$DB07` bit 5, group 4 `$7A80`): 50% to
+    /// revive one fallen ally at half HP, else message `$CB`.
+    pub fn finish_song(&mut self, actor: Who, result: &mut String) -> bool {
+        if !self.who_wards(actor).has(ST_SINGING) {
+            return false;
+        }
+        self.update_wards(actor, |w| w.states &= !ST_SINGING);
+        result.push_str(&format!(
+            "{} FINISHES THE SONG OF LIFE.",
+            self.who_name(actor)
+        ));
+        let fallen: Vec<_> = self
+            .all_of(actor)
+            .into_iter()
+            .filter(|&w| self.who_hp(w) == 0)
+            .collect();
+        if self.rng.byte() >= 0x80 && !fallen.is_empty() {
+            let w = fallen[self.rng.index(fallen.len())];
+            self.revive(w, false, result);
+        } else {
+            result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+        }
+        true
+    }
+    fn revive(&mut self, w: Who, full: bool, result: &mut String) {
+        let max = self.who_max_hp(w);
+        if let Party(i) = w {
+            self.party[i].hp = if full { max } else { (max / 2).max(1) };
+        } else {
+            self.set_who_hp(w, if full { max } else { (max / 2).max(1) });
+        }
+        self.set_who_status(w, 0, 0);
+        result.push_str(&format!(" {} IS REVIVED!", self.who_name(w)));
+    }
+    /// DeMagic (`$53:$60B3`): clear the masked state bits of one battler.
+    fn dispel(&mut self, w: Who, result: &mut String, quiet: bool) {
+        let wards = self.who_wards(w);
+        if wards.has(ST_TRANSFORMED) {
+            let base = self.who_base(w);
+            self.set_who_defense_agility(w, base.defense, base.agility);
+            if !quiet {
+                result.push_str(&format!(" {} RETURNS TO ITS TRUE FORM!", self.who_name(w)));
+            }
+        }
+        if wards.barrier && !quiet {
+            result.push_str(" THE WALL OF LIGHT DISAPPEARS!");
+        }
+        self.update_wards(w, |x| {
+            x.barrier = false;
+            x.magic_wall = false;
+            x.twin = false;
+            x.iron = 0;
+            x.states &= !(ST_TAKE_MAGIC
+                | ST_BOUNCE
+                | ST_MAGIC_BACK
+                | ST_EERIE
+                | ST_DANCE_SHUT
+                | ST_MOUTH_SHUT
+                | ST_SIDE_STEP
+                | ST_SUCK_ALL
+                | ST_TRANSFORMED
+                | ST_POWER);
+        });
+        if self.who_status(w) == 5 {
+            self.set_who_status(w, 0, 0);
+        }
+        if !quiet {
+            result.push_str(&format!(" THE SPELL ON {} IS BROKEN!", self.who_name(w)));
+        }
+    }
+    fn set_state(&mut self, w: Who, state: u32, text: &str, result: &mut String) {
+        self.update_wards(w, |x| x.states |= state);
+        result.push_str(&format!(" {}{text}", self.who_name(w)));
+    }
+    /// The 6749/6710 status ladders used by the debuff specials.
+    fn debuff_lands(&mut self, target: Who, id: usize) -> bool {
+        let rank = self.rank(target, SKILLS[id].status_id);
+        let resistant = id < 0x7c && !matches!(id, 0x74 | 0x75 | 0x76 | 0x1a);
+        let byte = self.rng.byte();
+        rules::ailment_lands(resistant, rank, byte, self.who_db05(target))
+    }
+
+    // ----- the skills ---------------------------------------------------------------
+    /// Resolve a special skill. `target` is the chosen ally for ally-mode
+    /// skills, otherwise the chosen foe. The original current opponent is
+    /// restored afterwards.
+    pub fn special_skill(&mut self, id: usize, actor: Who, target: Who, result: &mut String) {
+        let current = self.current_opponent();
+        self.special_inner(id, actor, target, result);
+        let back = match actor {
+            Enemy(s) => s,
+            Party(_) => current,
+        };
+        self.select_opponent(back);
+        if self.enemy_hp == 0
+            && let Some(&next) = self.living_opponents().first()
+            && matches!(actor, Party(_))
+        {
+            self.select_opponent(next);
+        }
+    }
+    fn special_inner(&mut self, id: usize, actor: Who, target: Who, result: &mut String) {
+        let s = SKILLS[id];
+        let a = self.who_name(actor);
+        let foes = self.foes_of(actor);
+        let single_foe = |g: &mut Game| -> Option<Who> {
+            if g.who_hp(target) > 0 && Self::opposed(actor, target) {
+                Some(target)
+            } else {
+                let f = g.foes_of(actor);
+                (!f.is_empty()).then(|| f[g.rng.index(f.len())])
+            }
+        };
+        match id {
+            0x41 => self.set_state(actor, ST_CHARGE, " IS NOW LOADED WITH POWER!", result),
+            0x43 => self.set_state(actor, ST_SUCK_AIR, " SUCKS IN A DEEP BREATH.", result),
+            0x54 => self.set_state(actor, ST_FOCUS, " FOCUSES ITS MIND.", result),
+            0x77 => self.set_state(actor, ST_SIDE_STEP, " IS READY TO SIDESTEP.", result),
+            0x7f => self.set_state(actor, ST_IMITATE, " WATCHES CLOSELY TO IMITATE.", result),
+            0x8c => self.set_state(actor, ST_DODGE, " IS READY TO DODGE.", result),
+            0x8f => self.set_state(actor, ST_SUCK_ALL, " IS READY TO SUCK IN BREATHS.", result),
+            0x1b => self.set_state(actor, ST_TAKE_MAGIC, " STARTS TO GLOW FAINTLY!", result),
+            0x27 => {
+                result.push_str(&format!(" A WALL OF LIGHT RISES BEFORE {a}!"));
+                self.update_wards(actor, |w| w.states |= ST_MAGIC_BACK);
+            }
+            0x28 => {
+                result.push_str(&format!(" A WALL OF LIGHT SURROUNDS {a}!"));
+                self.update_wards(actor, |w| w.states |= ST_BOUNCE);
+            }
+            0x8a | 0x8b => {
+                let who = if id == 0x8a {
+                    vec![actor]
+                } else {
+                    self.allies_of(actor)
+                };
+                for w in who {
+                    self.set_state(w, ST_TAIL_WIND, " IS WRAPPED IN A SWIRLING WIND.", result);
+                }
+            }
+            0x95 => self.set_state(actor, ST_SINGING, " STARTS THE SONG OF LIFE.", result),
+            0xa6 => {
+                for w in self.allies_of(actor) {
+                    self.set_state(w, ST_POWER, " IS NOW LOADED WITH POWER!", result);
+                }
+            }
+            0x88 | 0x89 => {
+                let slot = match actor {
+                    Party(i) | Enemy(i) => i as u8 + 1,
+                };
+                let covered = if id == 0x88 {
+                    if Self::opposed(actor, target) || target == actor || self.who_hp(target) == 0 {
+                        vec![]
+                    } else {
+                        vec![target]
+                    }
+                } else {
+                    self.allies_of(actor)
+                        .into_iter()
+                        .filter(|&w| w != actor)
+                        .collect()
+                };
+                if covered.is_empty() {
+                    result.push_str(" BUT NOTHING HAPPENS!");
+                }
+                for w in covered {
+                    self.update_wards(w, |x| x.cover = slot);
+                    result.push_str(&format!(" {a} PROTECTS {}!", self.who_name(w)));
+                }
+            }
+            0x3c | 0x3e => {
+                let Some(t) = single_foe(self) else { return };
+                if self.iron_stops(actor, t, id, result) {
+                    return;
+                }
+                let rank = self.rank(t, s.status_id);
+                let db05 = self.who_db05(t);
+                if id == 0x3c {
+                    let amount =
+                        rules::resist_scale(rules::ramming_damage(self.who_hp(t)), rank, db05);
+                    self.damage(t, amount, result);
+                    let recoil = rules::ramming_damage(self.who_hp(actor));
+                    let hp = self.who_hp(actor);
+                    self.set_who_hp(actor, hp - recoil);
+                    result.push_str(&format!(" {a} TAKES {recoil} RECOIL DAMAGE."));
+                } else {
+                    let byte = self.rng.byte();
+                    if rules::kamikaze_lands(rank, byte, db05) {
+                        let amount = rules::kamikaze_damage(
+                            self.who_hp(t),
+                            self.who_hp(actor),
+                            self.special_battle(),
+                        );
+                        result.push_str(&format!(" {} RECEIVES A FATAL BLOW!", self.who_name(t)));
+                        self.damage(t, amount, result);
+                    } else {
+                        result.push_str(&format!(" IT HAS NO EFFECT ON {}!", self.who_name(t)));
+                    }
+                    let hp = self.who_hp(actor);
+                    self.set_who_hp(actor, if hp <= 1 { 0 } else { 1 });
+                }
+                if self.who_hp(actor) == 0 {
+                    result.push_str(&format!(" {a} IS OUT OF HP AND FAINTS!"));
+                }
+            }
+            0x57 => {
+                for (index, t) in foes.into_iter().enumerate() {
+                    if self.who_hp(actor) == 0 {
+                        break;
+                    }
+                    self.sweep_index = index as u8;
+                    self.who_strike(actor, t, id, result);
+                }
+                self.sweep_index = 0;
+            }
+            0x52 | 0x53 => {
+                if self.rng.byte() & 1 == 0 {
+                    result.push_str(" BUT THE CALL IS NOT HEARD!");
+                    return;
+                }
+                result.push_str(" ALLIES APPEAR FROM NOWHERE!");
+                let enemy = matches!(actor, Enemy(_));
+                let mut index: u8 = 0x0f + if enemy { (id - 0x51) as u8 } else { 0 };
+                loop {
+                    let pool = self.foes_of(actor);
+                    if pool.is_empty() {
+                        break;
+                    }
+                    let t = pool[self.rng.index(pool.len())];
+                    if !self.iron_stops(actor, t, id, result) {
+                        let amount = rules::help_strike_damage(self.who_level(actor), enemy);
+                        let amount =
+                            rules::guarded_damage(amount, self.who_wards(t).guard, s.flags7, false);
+                        self.damage(t, amount, result);
+                    }
+                    index += 1;
+                    if index >= 0x17 || index & 7 == self.rng.byte() & 7 {
+                        break;
+                    }
+                }
+                result.push_str(" ALLIES HAVE GONE!");
+            }
+            0xd5 | 0xaa => {
+                result.push_str(&format!(" {a} CHANGES INTO A BIG DRAGON!"));
+                if id == 0xaa {
+                    return;
+                }
+                let follow = DRAGON_FOLLOW_UPS[self.rng.index(4)];
+                result.push_str(&format!(" {a} USES {}.", upper(SKILLS[follow].name)));
+                if follow == 0x3a || follow == 0x80 {
+                    if let Some(t) = single_foe(self) {
+                        self.who_use_on(actor, t, follow, result);
+                    }
+                } else {
+                    for t in foes {
+                        if self.skill_reaction(actor, t, follow, result) == Reaction::Absorbed {
+                            break;
+                        }
+                        self.cast_damage(actor, t, follow, result);
+                    }
+                }
+            }
+            0x29 => {
+                let Some(t) = single_foe(self) else { return };
+                let (defense, agility) = self.who_defense_agility(t);
+                self.set_who_defense_agility(actor, defense, agility);
+                self.update_wards(actor, |w| w.states |= ST_TRANSFORMED);
+                result.push_str(&format!(" {a} TURNS INTO {}!", self.who_name(t)));
+            }
+            0x70 | 0x7a => {
+                let Some(t) = single_foe(self) else { return };
+                if self.iron_stops(actor, t, id, result) {
+                    return;
+                }
+                if !self.debuff_lands(t, id) {
+                    result.push_str(" BUT IT HAD NO EFFECT.");
+                    return;
+                }
+                // `$DB05` bits 5/3: the next own turn is lost (`$53:$45B2-$45C6`).
+                self.set_who_status(t, 2, 1);
+                let n = self.who_name(t);
+                if id == 0x70 {
+                    result.push_str(&format!(" {n} SEEMS TO BE FEELING GOOD!"));
+                } else {
+                    let (_, agility) = self.who_defense_agility(t);
+                    self.set_who_defense_agility(t, 1, agility);
+                    result.push_str(&format!(" {n} GETS GOOSE BUMPS! {n}'S DEFENSE DROPS TO 1."));
+                }
+            }
+            0x74 => {
+                for t in foes {
+                    if self.iron_stops(actor, t, id, result) {
+                        continue;
+                    }
+                    if self.debuff_lands(t, id) {
+                        self.set_state(t, ST_EERIE, " IS NOW VULNERABLE TO MAGIC SPELLS!", result);
+                    } else {
+                        result.push_str(&format!(" IT HAS NO EFFECT ON {}!", self.who_name(t)));
+                    }
+                }
+            }
+            0x1a | 0x75 | 0x76 => {
+                let Some(t) = single_foe(self) else { return };
+                if self.iron_stops(actor, t, id, result) {
+                    return;
+                }
+                let mp = self.who_mp(t);
+                if mp == 0 || !self.debuff_lands(t, id) {
+                    result.push_str(" BUT IT HAD NO EFFECT.");
+                    return;
+                }
+                let loss = rules::mp_theft(self.who_level(actor), mp);
+                self.set_who_mp(t, mp - loss);
+                let n = self.who_name(t);
+                if id == 0x75 {
+                    result.push_str(&format!(" {n} LOST {loss} MP."));
+                } else {
+                    let before = self.who_mp(actor);
+                    self.set_who_mp(actor, before + loss);
+                    result.push_str(&format!(" {n}'S MP IS DRAINED BY {a}!"));
+                }
+            }
+            0x91 | 0x92 => {
+                let targets = if id == 0x91 {
+                    foes
+                } else {
+                    single_foe(self).into_iter().collect()
+                };
+                for t in targets {
+                    if self.iron_stops(actor, t, id, result) {
+                        continue;
+                    }
+                    if self.debuff_lands(t, id) {
+                        if id == 0x91 {
+                            self.set_state(t, ST_DANCE_SHUT, "'S DANCING IS STOPPED!", result);
+                        } else {
+                            self.set_state(t, ST_MOUTH_SHUT, "'S MOUTH IS BOUND SHUT!", result);
+                        }
+                    } else if id == 0x92 {
+                        result.push_str(&format!(" BUT {} DODGES EASILY!", self.who_name(t)));
+                    } else {
+                        result.push_str(&format!(" IT HAS NO EFFECT ON {}!", self.who_name(t)));
+                    }
+                }
+            }
+            0x82 => {
+                let Some(t) = single_foe(self) else { return };
+                if self.iron_stops(actor, t, id, result) {
+                    return;
+                }
+                let (defense, agility) = self.who_defense_agility(t);
+                if defense <= 1 || self.who_wards(t).has(ST_ULTRA_DOWN) || !self.debuff_lands(t, id)
+                {
+                    result.push_str(" BUT IT HAD NO EFFECT.");
+                    return;
+                }
+                let cut = (self.who_base(t).defense / 2).min(defense - 1);
+                self.set_who_defense_agility(t, defense - cut, agility);
+                self.update_wards(t, |w| w.states |= ST_ULTRA_DOWN);
+                result.push_str(&format!(" {} LOSES {cut} DEFENSE!", self.who_name(t)));
+            }
+            0x80 => {
+                if let Some(t) = single_foe(self) {
+                    self.dispel(t, result, false);
+                }
+            }
+            0x83 | 0xa5 => {
+                result.push_str(&format!(" A THICK FOG OOZES FROM {a}!"));
+                let mut all = self.allies_of(actor);
+                all.extend(foes);
+                for w in all {
+                    self.dispel(w, result, true);
+                }
+            }
+            0x81 => {
+                for w in self.allies_of(actor) {
+                    let base = self.who_base(w);
+                    let (defense, agility) = self.who_defense_agility(w);
+                    self.set_who_defense_agility(
+                        w,
+                        defense.max(base.defense),
+                        agility.max(base.agility),
+                    );
+                    self.set_who_status(w, 0, 0);
+                    if let Party(i) = w {
+                        self.party[i].accuracy_marks = 0;
+                    } else if let Enemy(s) = w {
+                        self.select_opponent(s);
+                        self.enemy_accuracy_marks = 0;
+                    }
+                    result.push_str(&format!(" {} IS COMPLETELY CURED!", self.who_name(w)));
+                }
+            }
+            0x14 => {
+                for t in foes {
+                    if self.iron_stops(actor, t, id, result) {
+                        continue;
+                    }
+                    let rank = self.rank(t, s.status_id);
+                    if !rules::sacrifice_lands(rank, self.rng.byte()) {
+                        result.push_str(&format!(" HAS NO EFFECT ON {}!", self.who_name(t)));
+                    } else if self.rng.byte() < 0x7f {
+                        result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                        self.set_who_hp(t, 0);
+                    } else {
+                        let hp = self.who_hp(t);
+                        self.damage(t, hp - hp / 100, result);
+                    }
+                }
+                self.set_who_hp(actor, 0);
+                result.push_str(&format!(" {a} IS OUT OF HP AND FAINTS!"));
+            }
+            0x32 | 0x96 => {
+                if id == 0x96 && self.rng.byte() >= 0x7f {
+                    result.push_str(" BUT NOTHING HAPPENS!");
+                    return;
+                }
+                for w in self.all_of(actor) {
+                    if self.who_hp(w) == 0 {
+                        self.revive(w, true, result);
+                    } else if w != actor || id == 0x32 {
+                        let max = self.who_max_hp(w);
+                        self.set_who_hp(w, max);
+                        result.push_str(&format!(" {}'S WOUNDS HEAL!", self.who_name(w)));
+                    }
+                }
+            }
+            0x84..=0x87 => {
+                if self
+                    .all_of(actor)
+                    .into_iter()
+                    .any(|w| self.who_wards(w).has(ST_CALLED))
+                {
+                    result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+                    return;
+                }
+                self.update_wards(actor, |w| w.states |= ST_CALLED);
+                if self.rng.byte() >= 0xc0 {
+                    result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+                    return;
+                }
+                let name = CALLS[id - 0x84];
+                let row = ENEMIES
+                    .iter()
+                    .position(|r| r.stats.hp > 0 && species(r.species_id).name == name);
+                let Some(row) = row else {
+                    result.push_str(" BUT THE PRAYER ISN'T HEARD!");
+                    return;
+                };
+                result.push_str(&format!(" WOW! {} JOINED THE BATTLE!", upper(name)));
+                match actor {
+                    Enemy(_) if self.add_opponent(row) => {}
+                    _ => {
+                        // Native approximation: a called ally strikes every foe once.
+                        let attack = ENEMIES[row].stats.attack;
+                        for t in self.foes_of(actor) {
+                            let (defense, _) = self.who_defense_agility(t);
+                            let word = self.rng.word();
+                            let amount = rules::physical_damage(attack, defense, word, false);
+                            self.damage(t, amount, result);
+                        }
+                        result.push_str(&format!(" {} DISAPPEARS!", upper(name)));
+                    }
+                }
+            }
+            0x66 => {
+                for t in foes {
+                    if self.skill_reaction(actor, t, id, result) != Reaction::None {
+                        continue;
+                    }
+                    if self.iron_stops(actor, t, id, result) {
+                        continue;
+                    }
+                    let word = self.rng.word();
+                    let raw = rules::mega_magic_damage(self.spent_mp, self.who_level(actor), word);
+                    let amount =
+                        rules::resist_scale(raw, self.rank(t, s.status_id), self.who_db05(t));
+                    self.damage(t, amount, result);
+                }
+            }
+            0x39 => {
+                result.push_str(" [CHANCE CHANCE CHANCE CHANCE...]");
+                let special = self.special_battle();
+                let enemy = matches!(actor, Enemy(_));
+                let pick = (0..64)
+                    .find_map(|_| {
+                        rules::chance_outcome(self.rng.byte(), special, enemy, |i| SKILLS[i].flags9)
+                    })
+                    .unwrap_or(0xa9);
+                let t = if matches!(SKILLS[pick].target_mode, 0x21 | 0x22 | 0x41) {
+                    actor
+                } else {
+                    single_foe(self).unwrap_or(actor)
+                };
+                self.special_inner(pick, actor, t, result);
+            }
+            0xa9 => result.push_str(" THE VOICE ECHOES ALL AROUND!"),
+            0xa2 => {
+                result.push_str(" A GIGANTIC DEVIL EMERGES! DEVIL ATTACK!");
+                if let Some(t) = single_foe(self) {
+                    result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                    self.set_who_hp(t, 0);
+                }
+            }
+            0xa4 => {
+                for t in foes {
+                    result.push_str(&format!(" {} FALLS TO PIECES!", self.who_name(t)));
+                    self.set_who_hp(t, 0);
+                }
+            }
+            0xa3 => {
+                for w in self.allies_of(actor) {
+                    let max = self.who_max_hp(w);
+                    self.set_who_hp(w, max);
+                    result.push_str(&format!(" {}'S WOUNDS HEAL!", self.who_name(w)));
+                }
+            }
+            0xa7 => {
+                for t in foes {
+                    if self.who_status(t) == 1 {
+                        result.push_str(&format!(" {} IS ALREADY SLEEPING!", self.who_name(t)));
+                    } else {
+                        self.set_who_status(t, 1, 3);
+                        result.push_str(&format!(" {} FALLS ASLEEP!", self.who_name(t)));
+                    }
+                }
+            }
+            0xa8 => {
+                for t in foes {
+                    if self.who_mp(t) > 0 {
+                        self.set_who_mp(t, 0);
+                        result.push_str(&format!(" {} IS OUT OF MP!", self.who_name(t)));
+                    }
+                }
+            }
+            0xab => {
+                result.push_str(" A GIGANTIC DEVIL EMERGES! DEVIL ATTACK!");
+                for t in foes {
+                    self.who_strike(actor, t, id, result);
+                }
+            }
+            0xac => {
+                for t in foes {
+                    result.push_str(&format!(" COLD WINDS STRIKE {}!", self.who_name(t)));
+                    self.set_who_status(t, 2, 1);
+                    result.push_str(&format!(" {} IS FROZEN!", self.who_name(t)));
+                }
+            }
+            0xad => {
+                for w in self.all_of(actor) {
+                    if self.who_hp(w) == 0 {
+                        self.revive(w, true, result);
+                    }
+                }
+            }
+            0xae => {
+                for w in self.allies_of(actor) {
+                    let max = self.who_max_mp(w);
+                    self.set_who_mp(w, max);
+                    result.push_str(&format!(" {} RECOVERS MP!", self.who_name(w)));
+                }
+            }
+            0xaf => {
+                result.push_str(" SHOOTING STARS FALL EVERYWHERE!");
+                for t in foes {
+                    let hp = self.who_hp(t);
+                    if hp > 1 {
+                        self.damage(t, hp - 1, result);
+                    }
+                }
+            }
+            0xdb => self.enemy_runs(actor, result),
+            _ => {}
+        }
+    }
+    /// Enemy RUN (`$DB`): a lone opponent ends the battle without rewards;
+    /// in a formation it leaves and gives no experience.
+    fn enemy_runs(&mut self, actor: Who, result: &mut String) {
+        let Enemy(slot) = actor else {
+            return;
+        };
+        result.push_str(&format!(" {} RUNS AWAY!", self.who_name(actor)));
+        let others = self.living_opponents().into_iter().any(|s| s != slot);
+        self.update_wards(actor, |w| w.states |= ST_FLED);
+        self.set_who_hp(actor, 0);
+        if !others && !self.special_battle() {
+            self.scene = Scene::Message;
+            self.return_scene = Scene::Dungeon;
+        }
+    }
+}

@@ -459,3 +459,118 @@ pub fn ailment_lands(resistant: bool, rank: u8, byte: u8, db05: u8) -> bool {
         rank < 3 && byte < [0xbf, 0x7f, 0x3f][rank as usize]
     }
 }
+/// `$52:$6756`: resistance scaling of handler damage by rank. `$DB05` bit 6
+/// (MagicWall) selects `$684F`, bit 7 (EerieLite) `$6862`, otherwise `$683C`.
+pub fn resist_scale(damage: i32, rank: u8, db05: u8) -> i32 {
+    let x = damage.clamp(0, 0xffff) as u32;
+    let r = |n: u32| (n & 0xffff) as i32;
+    // `$1DE6` returns a 24-bit product; `$1E1E` keeps a 16-bit quotient.
+    let pct = |n: u32, p: u32| r(n * p / 100);
+    let three_quarter = |n: u32| r(n / 2 + n / 4);
+    let tenths = |n: u32, t: u32| (n * t / 10) & 0xffff;
+    match (db05 & 0x40 != 0, db05 & 0x80 != 0, rank.min(3)) {
+        (true, _, 0) | (false, false, 0) => r(x),
+        (true, _, 1) => three_quarter(x),
+        (true, _, 2) => r(tenths(x, 8) / 2),
+        (false, true, 0) => r(x + x / 4 + x / 16),
+        (false, true, 1) => r(x + x / 8 + x / 32),
+        (false, true, 2) => three_quarter(x),
+        (false, true, _) => r(tenths(x, 6) / 2),
+        (false, false, 1) => pct(x, 85),
+        (false, false, 2) => r(x / 2),
+        _ => 0,
+    }
+}
+/// `$52:$6733`: Kamikaze's success ladder (`$680F`, `$6825`, `$6802`).
+pub fn kamikaze_lands(rank: u8, byte: u8, db05: u8) -> bool {
+    let limits: [u16; 4] = if db05 & 0x40 != 0 {
+        [0xbf, 0x7f, 0x3f, 0]
+    } else if db05 & 0x80 != 0 {
+        [0x100, 0x100, 0xbf, 0]
+    } else {
+        [0x100, 0xbf, 0x66, 0]
+    };
+    u16::from(byte) < limits[rank.min(3) as usize]
+}
+/// `$52:$69B7` then `inc`: Ramming damage and its recoil use HP * 8 / 10 + 1.
+pub fn ramming_damage(hp: i32) -> i32 {
+    (((hp.clamp(0, 0xffff) as u32 * 8 / 10) & 0xffff) + 1) as i32
+}
+/// `$52:$6232`: Kamikaze takes the target to 1 HP in ordinary battles;
+/// fixed, boss and link battles (`$DB73 != 0`) use (actor HP - 1) / 2.
+pub fn kamikaze_damage(target_hp: i32, actor_hp: i32, special: bool) -> i32 {
+    if special {
+        ((actor_hp - 1) / 2).max(1)
+    } else {
+        (target_hp - 1).max(1)
+    }
+}
+/// `$52:$6304` family: Smashlime, Sheldodge and Branching gain `$6979`
+/// (x + x / 2) against Slime, Bug and Plant monsters respectively.
+pub fn family_bonus(damage: i32) -> i32 {
+    let x = damage.clamp(0, 0xffff);
+    (x + x / 2) & 0xffff
+}
+/// RainSlash: the `$DD69` target index cuts later victims to 80/60/40%.
+pub fn rain_slash_damage(damage: i32, index: u8) -> i32 {
+    let x = damage.clamp(0, 0xffff) as u32;
+    let tenths = |t: u32| ((x * t / 10) & 0xffff) as i32;
+    match index {
+        0 => x as i32,
+        1 => tenths(8),
+        2 => tenths(6),
+        _ => tenths(8) / 2,
+    }
+}
+/// `$52:$653E`: MegaMagic damage is 2 MP + 2 level, spread by
+/// +/- (`$C89A:$C899` % base) with base = sum * 0.8 / 8 (`$69E1`, `$6B3F`);
+/// the low random bit picks the sign. A zero base leaves the sum as is.
+pub fn mega_magic_damage(mp: i32, level: i32, word: u16) -> i32 {
+    let sum = ((mp.clamp(0, 0xffff) * 2 + level.clamp(0, 255) * 2) & 0xffff) as u32;
+    let base = ((sum * 8 / 10) & 0xffff) / 2 / 4;
+    if base == 0 {
+        return sum as i32;
+    }
+    let spread = u32::from(word) % base;
+    (if word & 1 != 0 {
+        sum.wrapping_sub(spread)
+    } else {
+        sum + spread
+    } & 0xffff) as i32
+}
+/// CallHelp/YellHelp strikes: level * 2 for the party, level * 1.5 for enemies.
+pub fn help_strike_damage(level: i32, enemy: bool) -> i32 {
+    if enemy { level + level / 2 } else { level * 2 }
+}
+/// `$52:$5D7A`: OddDance/RobMagic/RobDance take min(level / 4 + 5, MP).
+pub fn mp_theft(level: i32, target_mp: i32) -> i32 {
+    (level / 4 + 5).min(target_mp).max(0)
+}
+/// `$53:$670E`: Sacrifice spares rank 3, and rank 2 resists unless byte < $C0.
+pub fn sacrifice_lands(rank: u8, byte: u8) -> bool {
+    match rank {
+        0 | 1 => true,
+        2 => byte < 0xc0,
+        _ => false,
+    }
+}
+/// Chance (`$52:$4E8A` family): 0 echoes, 1 heals everyone, otherwise a
+/// `$A0 + n` boss special. Fixed battles reroll the specials without
+/// record byte 9 bit 1; enemies also reroll CALLHOROR and Smashed.
+pub fn chance_outcome(
+    n: u8,
+    special_battle: bool,
+    enemy: bool,
+    flags9: impl Fn(usize) -> u8,
+) -> Option<usize> {
+    let id = match n & 0x0f {
+        0 => 0xa9,
+        1 => 0xa3,
+        n => 0xa0 + usize::from(n),
+    };
+    if (special_battle && flags9(id) & 2 == 0) || (enemy && matches!(id, 0xa2 | 0xa4)) {
+        None
+    } else {
+        Some(id)
+    }
+}

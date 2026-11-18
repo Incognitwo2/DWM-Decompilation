@@ -222,12 +222,22 @@ impl Game {
             s.push('\n');
         }
         let neutral = Wards::default();
-        if battle && (self.enemy_wards != neutral || roster.iter().any(|m| m.wards != neutral)) {
+        let all = || std::iter::once(self.enemy_wards).chain(roster.iter().map(|m| m.wards));
+        let plain = |w: Wards| Wards::from_values(w.values());
+        if battle && all().any(|w| plain(w) != neutral) {
             s.push_str("WARDS");
-            for wards in std::iter::once(self.enemy_wards).chain(roster.iter().map(|m| m.wards)) {
+            for wards in all() {
                 for value in wards.values() {
                     write!(s, " {value}").unwrap();
                 }
+            }
+            s.push('\n');
+        }
+        // Optional skill states (`ST_*`) and cover slots; older saves omit it.
+        if battle && all().any(|w| w.states != 0 || w.cover != 0) {
+            s.push_str("STATES");
+            for wards in all() {
+                write!(s, " {} {}", wards.states, wards.cover).unwrap();
             }
             s.push('\n');
         }
@@ -562,6 +572,18 @@ impl Game {
             self.enemy_wards = read(&mut r)?;
             for monster in &mut roster {
                 monster.wards = read(&mut r)?;
+            }
+        }
+        if r.0.clone().next() == Some("STATES") {
+            r.get::<String>()?;
+            let read = |r: &mut Reader, w: &mut Wards| -> Result<(), String> {
+                w.states = r.bounded(0, ST_ALL as i32)? as u32;
+                w.cover = r.bounded(0, 6)? as u8;
+                Ok(())
+            };
+            read(&mut r, &mut self.enemy_wards)?;
+            for monster in &mut roster {
+                read(&mut r, &mut monster.wards)?;
             }
         }
         if self.story.get(0xf7f2) == 0

@@ -226,6 +226,18 @@ fn main() {
                     v[3] as u8
                 ))
             ),
+            "--resist" => println!("{}", r::resist_scale(v[0], v[1] as u8, v[2] as u8)),
+            "--kamikaze" => println!(
+                "{}",
+                u8::from(r::kamikaze_lands(v[0] as u8, v[1] as u8, v[2] as u8))
+            ),
+            "--ramming" => println!(
+                "{}",
+                r::resist_scale(r::ramming_damage(v[0]), v[1] as u8, v[2] as u8)
+            ),
+            "--rain" => println!("{}", r::rain_slash_damage(v[0], v[1] as u8)),
+            "--family" => println!("{}", r::family_bonus(v[0])),
+            "--mega" => println!("{}", r::mega_magic_damage(v[0], v[1], v[2] as u16)),
             "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
             "--twin" => println!(
                 "{}",

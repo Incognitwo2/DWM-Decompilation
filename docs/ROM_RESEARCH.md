@@ -457,13 +457,118 @@ threshold for ranks 0, 1 and 2 (rank 3 always fails):
 | `$6825` | `$BF` | `$7F` | `$3F` |
 
 `$6710` uses `$680F` with bit 6, `$6802` with bit 7, and `$67EC` otherwise. `$6749`
-uses `$67EC` with bit 7 and `$6825` otherwise, so it ignores MagicWall. The
-writer of `$DB05` bit 7 has not been identified, and the port treats it as clear.
+uses `$67EC` with bit 7 and `$6825` otherwise, so it ignores MagicWall. EerieLite
+(`$74`) writes `$DB05` bit 7, and the port feeds it to both ladders.
 Ailments outside these checks keep the native 75/50/25% approximation of `$6825`.
 
 `tests/test_rom_wards.py` executes `$56E1`, `$6B25`, `$5539`, `$5916`, `$6710` and
 `$6749` against the native rules. Natively, wards live in `Wards` on each party
 monster and in opponent snapshot values 11–15. They reset at battle start.
+
+## Special skills
+
+`src/skill_effects.rs` resolves the remaining battle skills with one routine per
+skill for both sides (`Who::Party`/`Who::Enemy`). New per-battler states live in
+`Wards::states` (`ST_*`) and `Wards::cover`. Opponent snapshot value 12 packs
+barrier/wall/twin and the cover slot, and values 13–14 hold the state bitset.
+
+Verified against the original bytes (`tests/test_rom_special_skills.py`):
+
+- `$52:$6756` resistance scaling of handler damage by status rank, with
+  `$DB05` bit 6 → `$684F`, bit 7 → `$6862`, otherwise `$683C`:
+
+  | ladder | rank 0 | rank 1 | rank 2 | rank 3 |
+  |---|---|---|---|---|
+  | `$683C` | ×1 | ×0.85 | ×0.5 | 0 |
+  | `$684F` (MagicWall) | ×1 | ×0.75 | ×0.4 | 0 |
+  | `$6862` (EerieLite) | ×1.3125 | ×1.15625 | ×0.75 | ×0.3 |
+
+  `$1DE6` returns a 24-bit product, and `$1E1E` keeps a 16-bit quotient.
+- Ramming (`$6214`): target HP × 8/10 + 1, scaled by the status-15 ladder.
+  Recoil takes the same amount from the actor's HP.
+- Kamikaze gate `$6733` (`$680F`/`$6825`/`$6802`). On success the target drops to
+  1 HP, or takes (actor HP − 1)/2 when `$DB73` ≠ 0 (fixed, boss or link
+  battles; natively `boss_encounter || arena`). The actor is left at 1 HP, or
+  faints if it was already at 1.
+- RainSlash cuts later targets with `$69B7`/`$69D2`/`$69E1` (80/60/40%).
+  Smashlime, Sheldodge and Branching apply `$6979` (×1.5) against the Slime, Bug
+  and Plant families.
+- MegaMagic (`$653E`): sum = 2·MP + 2·level, base = sum × 0.8 / 8. Damage is
+  sum ± (`$C89A:$C899` mod base), with the low random bit as the sign; a zero
+  base leaves the sum. It spends all MP (`mp 999`), and so does Farewell.
+- Boss handler addresses for Chance's outcomes (`$A2`–`$AF`) and the
+  Smashlime entry are checked statically.
+
+Implemented from static reading, without an executed oracle yet:
+
+- **No combat consumer:** ChargeUP (`$DB06` bits 0–1), SuckAir (bits 4–5) and
+  Focus (bit 7) set their states, but only AI weights in bank `$57` read them.
+  ALLCHANGE's `$DB03` bit 3 is likewise inert.
+- **Physical modifiers:**
+  - Beserker doubles its own damage and marks the actor (`$DB08` bit 2).
+    Unguarded physical hits on a marked monster double, except Ramming and
+    Kamikaze.
+  - Massacre always takes the critical path.
+- **Strike redirection:**
+  - SideStep sets the existing 50% dodge in `attack_lands`.
+  - Dodge (`$53:$5091`): byte < `$33` fails (`$7F`); `$33`–`$CB` sends the strike
+    to a random monster on the attacker's side; ≥ `$CC` sends it to the dodger's
+    neighbour.
+  - Cover/Guardian redirect physical strikes to the protector (`$80`).
+- **Reflection and absorption:**
+  - MagicBack (one-shot) and Bounce (permanent) reflect flags8-bit-0 spells.
+  - TailWind/StormWind reflect a breath once.
+  - SuckAll absorbs every breath aimed at its side.
+  - TakeMagic gains the skill's record MP cost (byte-9 bit 0 skills) without
+    cancelling the skill.
+  - Imitate answers byte-9-bit-4 skills in kind (`$D3`).
+- **Seals:** DanceShut/MouthShut block flags7 bit 5 or bit 4 skills.
+- **Debuffs:**
+  - Ahhh, SickLick and FREEZY cost the target its next turn (`$DB05`
+    bits 5/3/0 → `$53:$45B2`). SickLick also sets DEF to 1.
+  - EerieLite sets `$DB05` bit 7.
+  - UltraDown takes half of base DEF once (`$DB08` bit 7).
+  - OddDance/RobMagic/RobDance move min(level/4 + 5, MP).
+- **Dispels and cures:**
+  - DeMagic clears the `$60B3` masks: twin, seals, TakeMagic, Bounce, Barrier,
+    MagicBack, MagicWall, EerieLite, iron, SideStep, SuckAll and Transform
+    (which restores DEF/AGL), plus StopSpell. Beserker, Imitate, Cover and
+    Dodge survive.
+  - ThickFog and FILTHZONE dispel every battler.
+  - Surge fully cures allies and restores lowered DEF/AGL.
+- **Self-sacrifice and revival:**
+  - Sacrifice (`$670E`): iron and rank 3 are immune, and rank 2 lands below
+    `$C0`. Below `$7F` the target falls to pieces; otherwise it takes
+    HP − HP/100. The actor faints.
+  - Farewell and LifeDance (50%) restore every ally and revive the fallen.
+  - LifeSong revives one fallen ally at half HP on the singer's next turn (50%).
+- **Calls:** `$84`–`$87` work once per side and succeed below `$C0`. An enemy
+  call adds the named monster to a free formation slot.
+- **CallHelp/YellHelp:** 50% success. Helper strikes deal level × 2 (party) or
+  × 1.5 (enemy) until `$DD69` reaches `$17` or matches the random low bits.
+- **Chance:** 0 → ECHO, 1 → HealUsAll, otherwise `$A0 + n`. Fixed battles reroll
+  outcomes without record byte 9 bit 1, and enemies reroll `$A2`/`$A4`.
+  - CALLHOROR and Smashed set HP to 0, METEOR leaves 1 HP, MP0 empties MP.
+  - BIGSLEEP sleeps foes (`$8C`), RESTOREMP refills allies, ALLREVIVE uses the
+    revive handler.
+  - CALLEVIL strikes every foe.
+- **Other:**
+  - BeDragon follows `$91` with a random Attack, Scorching, IceStorm or DeMagic
+    (`$7AB5`).
+  - Transform copies the target's DEF and AGL (the values `$64BA` restores).
+  - Enemy RUN (`$DB`) ends a lone ordinary battle without rewards; in a
+    formation the runner gives no experience.
+
+Native approximations:
+
+- A party Call has no free roster slot, so the called monster strikes every foe
+  once and leaves.
+- Status landing for EerieLite, MouthShut, DanceShut, UltraDown and the MP
+  thieves uses the `$6710`/`$6749` ladders, because their own checks (`$5C51`,
+  `$5D25`, `$6692`, `$669E`) are unread.
+- MegaMagic uses the MP held before the cast; when the ROM deducts the cost is
+  unverified.
+- Message wording for states without a decoded message is native.
 
 ## Validation
 

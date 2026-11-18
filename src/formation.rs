@@ -32,9 +32,12 @@ impl Opponent {
             self.battle_agility,
             i32::from(self.accuracy),
             i32::from(self.wards.guard),
-            i32::from(self.wards.barrier),
-            i32::from(self.wards.magic_wall),
-            i32::from(self.wards.twin),
+            i32::from(self.wards.barrier)
+                | i32::from(self.wards.magic_wall) << 1
+                | i32::from(self.wards.twin) << 2
+                | i32::from(self.wards.cover) << 4,
+            (self.wards.states & 0xffff) as u16 as i16 as i32,
+            (self.wards.states >> 16) as i32,
             i32::from(self.wards.iron),
         ]
     }
@@ -94,7 +97,14 @@ impl Game {
             battle_defense: v[8],
             battle_agility: v[9],
             accuracy: v[10] as u8,
-            wards: Wards::from_values([v[11], v[12], v[13], v[14], v[15]].map(|n| n as u8)),
+            // Value 12 packs barrier/wall/twin (bits 0-2) and the cover slot.
+            wards: Wards {
+                cover: (v[12] >> 4) as u8 & 7,
+                states: (u32::from(v[13] as u16) | (v[14] as u32) << 16) & ST_ALL,
+                ..Wards::from_values(
+                    [v[11], v[12] & 1, v[12] >> 1 & 1, v[12] >> 2 & 1, v[15]].map(|n| n as u8),
+                )
+            },
         }
     }
     pub fn select_opponent(&mut self, slot: usize) {
@@ -130,6 +140,40 @@ impl Game {
                 .write(&mut snapshot, self.current_opponent());
         }
         snapshot
+    }
+    /// Calls (`$51:$4D16`): a summoned monster takes the next free slot.
+    pub fn add_opponent(&mut self, row: usize) -> bool {
+        let count = if self.story.get(0xf700) == 0 {
+            1
+        } else {
+            self.opponent_count()
+        };
+        if count >= 3 || row >= ENEMIES.len() {
+            return false;
+        }
+        let current = self.current_opponent();
+        if self.story.get(0xf700) == 0 {
+            self.story.set(0xf700, 1);
+        }
+        self.captured_opponent().write(&mut self.story, current);
+        let e = ENEMIES[row];
+        Opponent {
+            id: row,
+            hp: e.stats.hp.max(1),
+            mp: e.stats.mp,
+            status: 0,
+            turns: 0,
+            attack: 0,
+            defense: 0,
+            agility: 0,
+            battle_defense: e.stats.defense,
+            battle_agility: e.stats.agility,
+            accuracy: 0,
+            wards: Wards::default(),
+        }
+        .write(&mut self.story, count);
+        self.story.set(0xf700, count as u8 + 1);
+        true
     }
     pub fn start_formation(&mut self, enemies: &[usize]) {
         if enemies.is_empty() || enemies.len() > 3 || enemies.iter().any(|&id| id >= ENEMIES.len())

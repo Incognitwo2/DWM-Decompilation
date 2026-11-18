@@ -60,8 +60,37 @@ pub struct Wards {
     pub twin: bool,
     /// `$DB07` bits 6-7 (Ironize): remaining own turns as an iron lump.
     pub iron: u8,
+    /// Other per-battle skill states (`ST_*`), saved on the `STATES` line.
+    pub states: u32,
+    /// Cover/Guardian: the protecting slot plus one (party index or enemy slot).
+    pub cover: u8,
 }
+pub const ST_CHARGE: u32 = 1 << 0; // $DB06 bits 0-1 (ChargeUP)
+pub const ST_SUCK_AIR: u32 = 1 << 1; // $DB06 bits 4-5 (SuckAir)
+pub const ST_FOCUS: u32 = 1 << 2; // $DB06 bit 7 (Focus)
+pub const ST_BESERK: u32 = 1 << 3; // $DB08 bit 2
+pub const ST_DODGE: u32 = 1 << 4; // $DB08 bit 5
+pub const ST_SIDE_STEP: u32 = 1 << 5; // $DB07 bits 2-3
+pub const ST_IMITATE: u32 = 1 << 6; // $DB08 bit 3
+pub const ST_TAIL_WIND: u32 = 1 << 7; // $DB04 bit 6
+pub const ST_SUCK_ALL: u32 = 1 << 8; // $DB08 bit 1 + side bit 6
+pub const ST_TAKE_MAGIC: u32 = 1 << 9; // $DB04 bit 0
+pub const ST_MAGIC_BACK: u32 = 1 << 10; // $DB04 bit 5
+pub const ST_BOUNCE: u32 = 1 << 11; // $DB04 bit 1
+pub const ST_TRANSFORMED: u32 = 1 << 12; // $DB08 bits 6-7
+pub const ST_EERIE: u32 = 1 << 13; // $DB05 bit 7
+pub const ST_DANCE_SHUT: u32 = 1 << 14; // $DB03 bit 6
+pub const ST_MOUTH_SHUT: u32 = 1 << 15; // $DB03 bit 7
+pub const ST_ULTRA_DOWN: u32 = 1 << 16; // $DB08 bit 7
+pub const ST_SINGING: u32 = 1 << 17; // $DB07 bit 5 (LifeSong)
+pub const ST_CALLED: u32 = 1 << 18; // side bit 2: a Call was used
+pub const ST_POWER: u32 = 1 << 19; // $DB03 bit 3 (ALLCHANGE)
+pub const ST_FLED: u32 = 1 << 20; // an opponent that ran away
+pub const ST_ALL: u32 = (1 << 21) - 1;
 impl Wards {
+    pub fn has(self, state: u32) -> bool {
+        self.states & state != 0
+    }
     pub fn values(self) -> [u8; 5] {
         [
             self.guard,
@@ -78,6 +107,7 @@ impl Wards {
             magic_wall: v[2] != 0,
             twin: v[3] != 0,
             iron: v[4].min(3),
+            ..Self::default()
         }
     }
 }
@@ -352,6 +382,12 @@ pub struct Game {
     pub enemy_wards: Wards,
     /// Multi-hit pass index (`$DD6E`); only pass 0 can be countered.
     pub strike_pass: usize,
+    /// RainSlash target index (`$DD69`) for the per-target damage cut.
+    pub sweep_index: u8,
+    /// MP spent by the executing skill (all MP for Farewell/MegaMagic).
+    pub spent_mp: i32,
+    /// Set while an Imitate echo or reflection resolves, so it cannot chain.
+    pub reacting: bool,
     pub resolving_round: bool,
     pub last_round_order: Vec<usize>,
     pub recruitment_score: u16,
@@ -425,6 +461,9 @@ impl Default for Game {
             party_round_flags: [0; 3],
             enemy_wards: Wards::default(),
             strike_pass: 0,
+            sweep_index: 0,
+            spent_mp: 0,
+            reacting: false,
             resolving_round: false,
             last_round_order: vec![],
             recruitment_score: 10,
@@ -575,7 +614,9 @@ impl Game {
             return;
         }
         let total: i32 = (0..self.opponent_count())
-            .map(|i| ENEMIES[self.opponent(i).id].experience)
+            .map(|i| self.opponent(i))
+            .filter(|o| !o.wards.has(ST_FLED))
+            .map(|o| ENEMIES[o.id].experience)
             .sum();
         let share = total / self.party.len().max(1) as i32;
         // `$51:$4B1E–$4B2E`: the battle write-back raises each surviving

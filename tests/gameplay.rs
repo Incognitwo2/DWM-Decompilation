@@ -652,7 +652,11 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
     }
     assert!(battle_skill_supported(skill("SquallHit")));
     assert!(battle_skill_supported(skill("PsycheUp")));
-    assert!(!battle_skill_supported(skill("Transform")));
+    assert!(battle_skill_supported(skill("Transform")));
+    assert!(
+        !battle_skill_supported(skill("Daze")),
+        "internal actions stay out of menus"
+    );
 }
 #[test]
 fn critical_hits_bypass_defense_and_evil_slash_targets_helpless_foes() {

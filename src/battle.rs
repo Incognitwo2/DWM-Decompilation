@@ -21,6 +21,9 @@ pub fn battle_skill_supported(id: usize) -> bool {
         return false;
     }
     let s = SKILLS[id];
+    if crate::skill_effects::is_special(id) || matches!(id, 0x3d | 0x3f | 0xd6..=0xd8) {
+        return true;
+    }
     if s.mp_cost >= 999 {
         return false;
     }
@@ -142,6 +145,15 @@ pub fn battle_skill_supported(id: usize) -> bool {
                 | "WarCry"
         )
 }
+/// MP an enemy pays for `id`; `mp 999` skills take everything left.
+fn enemy_skill_cost(id: usize, mp: i32) -> Option<i32> {
+    let cost = SKILLS[id].mp_cost;
+    if cost >= 999 {
+        (mp > 0).then_some(mp)
+    } else {
+        (cost <= mp).then_some(cost)
+    }
+}
 pub fn available_skills(m: &PartyMonster) -> Vec<usize> {
     let mut result = vec![];
     for id in m.learned_skills {
@@ -218,7 +230,7 @@ fn apply_ailment(
     id: usize,
     target: usize,
     focus: bool,
-    wall: bool,
+    db05: u8,
     rng: &mut Rng,
     result: &mut String,
 ) -> bool {
@@ -233,8 +245,8 @@ fn apply_ailment(
     } else if is_physical_rider(id) {
         rules::physical_rider_lands(rank, rng.byte(), false)
     } else if let Some(resistant) = rules::ailment_ladder(id) {
-        // `$DB05` bit 6 is MagicWall; bit 7 is not modelled.
-        rules::ailment_lands(resistant, rank, rng.byte(), if wall { 0x40 } else { 0 })
+        // `$DB05` bit 6 is MagicWall, bit 7 EerieLite.
+        rules::ailment_lands(resistant, rank, rng.byte(), db05)
     } else {
         rng.range(1, 100) <= [75, 50, 25, 0][rank as usize]
     };
@@ -329,6 +341,10 @@ struct Guarding {
     twin: bool,
     /// Target's Ironize count.
     iron: u8,
+    /// Target used SideStep (`$DB07` bits 2-3): 50% dodge in `attack_lands`.
+    side_step: bool,
+    /// Target used Beserker (`$DB08` bit 2): unguarded physical hits double.
+    berserk: bool,
 }
 /// Messages `$99`, `$9B` and `$93`.
 fn ward_text(ward: WardSkill, name: &str) -> String {
@@ -347,7 +363,7 @@ fn iron_worn_text(name: &str) -> String {
 fn iron_text(name: &str) -> String {
     format!(" {name} TURNS TO IRON AND BECOMES INVULNERABLE.")
 }
-fn resistance_factor(target: usize, s: Skill) -> i32 {
+pub(crate) fn resistance_factor(target: usize, s: Skill) -> i32 {
     if s.status_id == 0 || s.status_id > 26 {
         return 100;
     }
@@ -416,7 +432,7 @@ impl Game {
                 id,
                 ENEMIES[self.enemy_id].species_id,
                 focus,
-                wall,
+                u8::from(wall) << 6 | u8::from(self.enemy_wards.has(ST_EERIE)) << 7,
                 &mut self.rng,
                 result,
             )
@@ -447,7 +463,7 @@ impl Game {
                 id,
                 m.species,
                 focus,
-                wall,
+                u8::from(wall) << 6 | u8::from(m.wards.has(ST_EERIE)) << 7,
                 &mut self.rng,
                 result,
             )
@@ -500,6 +516,16 @@ impl Game {
             matched,
             info.metal_body,
         );
+        // `$52:$6304/$6349/$633B` + `$6AC0`: family bonus via `$6979`.
+        if (0xd6..=0xd8).contains(&id) && info.family == ["Slime", "Bug", "Plant"][id - 0xd6] {
+            ordinary = rules::family_bonus(ordinary);
+        }
+        match id {
+            // Beserker (`$52:$6220`) doubles its own normal damage.
+            0x3d => ordinary = (ordinary.clamp(0, 0xffff) * 2) & 0xffff,
+            0x57 => ordinary = rules::rain_slash_damage(ordinary, self.sweep_index),
+            _ => {}
+        }
         let mut counter = None;
         if rules::blade_counter_applies(guarding.guard, s.flags7, guarding.first) {
             let byte = self.rng.byte();
@@ -516,7 +542,14 @@ impl Game {
         let helpless = matches!(status, 1 | 2 | 4 | 10);
         let word = self.rng.word();
         if !rules::attack_lands(
-            s.flags7, s.flags8, marks, agility, !helpless, false, false, word,
+            s.flags7,
+            s.flags8,
+            marks,
+            agility,
+            !helpless,
+            guarding.side_step,
+            false,
+            word,
         ) {
             return PhysicalHit {
                 counter,
@@ -532,6 +565,10 @@ impl Game {
                     ..PhysicalHit::default()
                 };
             }
+            (damage, critical) = (rules::critical_damage(attack, word, false), true);
+        } else if id == 0x3f {
+            // Massacre sets the critical flag (`$DB04` bit 7) outright.
+            let word = self.rng.word();
             (damage, critical) = (rules::critical_damage(attack, word, false), true);
         } else if rules::twin_hits_applies(guarding.twin, s.flags8) {
             damage = rules::twin_hits_damage(damage);
@@ -555,6 +592,15 @@ impl Game {
         // `$53:$5971/$5998` both continue to the battle-cry multiplier at `$59C3`.
         if flags & rules::ROUND_BATTLE_CRY != 0 {
             damage = rules::battle_cry_damage(damage);
+        }
+        // A Beserker target takes double unguarded physical damage, except
+        // from Ramming and Kamikaze (`$53:$59EC` guard type 0).
+        if guarding.berserk
+            && guarding.guard == 0
+            && s.flags7 & 0x80 != 0
+            && !matches!(id, 0x3c | 0x3e)
+        {
+            damage = (damage.clamp(0, 0xffff) * 2) & 0xffff;
         }
         PhysicalHit {
             damage: rules::guarded_damage(damage, guarding.guard, s.flags7, guarding.fear),
@@ -664,8 +710,11 @@ impl Game {
             first: self.strike_pass == 0,
             twin: a.wards.twin,
             iron: self.enemy_wards.iron,
+            side_step: self.enemy_wards.has(ST_SIDE_STEP),
+            berserk: self.enemy_wards.has(ST_BESERK),
             ..Guarding::default()
         };
+
         let mut hit = self.physical_hit(
             a.species,
             a.stats.attack,
@@ -680,6 +729,9 @@ impl Game {
             self.acting_flags,
             guarding,
         );
+        if id == 0x3d {
+            self.party[actor].wards.states |= ST_BESERK;
+        }
         if let Some(back) = hit.counter.filter(|&n| n > 0) {
             let m = &mut self.party[actor];
             m.hp = (m.hp - back).max(0);
@@ -699,7 +751,12 @@ impl Game {
             first: self.strike_pass == 0,
             twin: self.enemy_wards.twin,
             iron: d.wards.iron,
+            side_step: d.wards.has(ST_SIDE_STEP),
+            berserk: d.wards.has(ST_BESERK),
         };
+        if id == 0x3d {
+            self.enemy_wards.states |= ST_BESERK;
+        }
         let mut hit = self.physical_hit(
             self.enemy().species_id,
             self.enemy().stats.attack,
@@ -772,12 +829,26 @@ impl Game {
         }
         let actor = self.active_index;
         let s = SKILLS[id];
-        if self.party[actor].mp < s.mp_cost
+        // Farewell and MegaMagic (`mp 999`) spend all remaining MP.
+        let cost = if s.mp_cost >= 999 {
+            self.party[actor].mp.max(1)
+        } else {
+            s.mp_cost
+        };
+        let shut = if in_field {
+            None
+        } else {
+            crate::skill_effects::shut_text(self.party[actor].wards, id)
+        };
+        if self.party[actor].mp < cost
             || spell_blocked(self.party[actor].battle_status, s)
             || (in_field && self.party[actor].battle_status == 5)
+            || shut.is_some()
         {
-            self.battle_message = if self.party[actor].mp < s.mp_cost {
+            self.battle_message = if self.party[actor].mp < cost {
                 "NOT ENOUGH MP.".into()
+            } else if let Some(text) = shut {
+                format!("{}{text}", upper(self.party[actor].display_name()))
             } else {
                 "CANNOT CAST SPELLS.".into()
             };
@@ -791,8 +862,9 @@ impl Game {
             return;
         }
         // `$53:$4A10`: a celestial-light cast skips the MP deduction.
+        self.spent_mp = cost;
         if self.acting_flags & rules::ROUND_CELESTIAL == 0 {
-            self.party[actor].mp -= s.mp_cost;
+            self.party[actor].mp -= cost;
         }
         let amount = s.party_min + self.rng.range(0, s.party_range.max(0));
         let physical = s.category >> 4 == 1 && s.party_min == 0;
@@ -804,6 +876,14 @@ impl Game {
         );
         if let Some(ward) = ward_skill(id) {
             self.party_cast_ward(ward, target, &mut result);
+        } else if !in_field && crate::skill_effects::is_special(id) {
+            use crate::skill_effects::Who;
+            let t = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
+                Who::Party(target)
+            } else {
+                Who::Enemy(self.current_opponent())
+            };
+            self.special_skill(id, Who::Party(actor), t, &mut result);
         } else if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
             let first = if s.target_mode == 0x22 {
                 0
@@ -886,11 +966,19 @@ impl Game {
                 result.push_str(" BUT IT HAD NO EFFECT.");
             }
         } else {
-            let targets = if s.target_mode == 0x12 {
+            let mut targets = if s.target_mode == 0x12 {
                 self.living_opponents()
             } else {
                 vec![self.current_opponent()]
             };
+            // SuckAll draws every breath aimed at its side (`$53:$547D`).
+            if crate::skill_effects::is_breath(id)
+                && let Some(&sucker) = targets
+                    .iter()
+                    .find(|&&slot| self.opponent(slot).wards.has(ST_SUCK_ALL))
+            {
+                targets = vec![sucker];
+            }
             for (index, slot) in targets.into_iter().enumerate() {
                 self.select_opponent(slot);
                 let amount = if index == 0 {
@@ -916,11 +1004,41 @@ impl Game {
         self.save_game();
     }
     fn apply_offensive_skill(&mut self, id: usize, actor: usize, amount: i32, result: &mut String) {
+        use crate::skill_effects::{Reaction, Who};
         let s = SKILLS[id];
         if rules::iron_blocks(self.enemy_wards.iron, id, s.flags8, true) {
             result.push_str(&iron_text(&upper(species(self.enemy().species_id).name)));
             return;
         }
+        let slot = self.current_opponent();
+        if s.flags7 & 0x80 != 0 && s.category >> 4 == 1 && s.party_min == 0 {
+            match self.redirect_strike(Who::Party(actor), Who::Enemy(slot), id, result) {
+                Who::Enemy(other) => self.select_opponent(other),
+                ally => {
+                    self.who_strike(Who::Party(actor), ally, id, result);
+                    self.select_opponent(slot);
+                    return;
+                }
+            }
+        } else if self.skill_reaction(Who::Party(actor), Who::Enemy(slot), id, result)
+            != Reaction::None
+        {
+            self.select_opponent(slot);
+            return;
+        }
+        let victim = self.current_opponent();
+        self.apply_offensive_effect(id, actor, amount, result);
+        self.imitate_back(Who::Enemy(victim), Who::Party(actor), id, result);
+        self.select_opponent(victim);
+    }
+    fn apply_offensive_effect(
+        &mut self,
+        id: usize,
+        actor: usize,
+        amount: i32,
+        result: &mut String,
+    ) {
+        let s = SKILLS[id];
         if s.damage_class == 3 && s.party_min == 0 && !is_physical_rider(id) {
             self.affect_enemy(id, result);
             if self.enemy_status == 10 {
@@ -1135,7 +1253,8 @@ impl Game {
             .into_iter()
             .filter(|&id| {
                 battle_skill_supported(id)
-                    && SKILLS[id].mp_cost <= self.enemy_mp
+                    && enemy_skill_cost(id, self.enemy_mp).is_some()
+                    && crate::skill_effects::shut_text(self.enemy_wards, id).is_none()
                     && !spell_blocked(self.enemy_status, SKILLS[id])
                     && SKILLS[id].ai_weight > 0
             })
@@ -1287,7 +1406,11 @@ impl Game {
                 }
                 let mut result = String::new();
                 let (party_hp, foe_hp) = self.battle_hp_snapshot();
-                self.enemy_turn(&mut result, false, Some(enemy_skills[slot]));
+                if self.finish_song(crate::skill_effects::Who::Enemy(slot), &mut result) {
+                    self.select_opponent(slot);
+                } else {
+                    self.enemy_turn(&mut result, false, Some(enemy_skills[slot]));
+                }
                 self.queue_hit_animations(
                     Some(enemy_skills[slot].unwrap_or(0x3a)),
                     summary.len(),
@@ -1332,7 +1455,9 @@ impl Game {
                     ActionKind::Skill => Some(action.id),
                     _ => None,
                 };
-                if action.kind != ActionKind::Item && self.actor_cannot_act(&mut result) {
+                if self.finish_song(crate::skill_effects::Who::Party(actor), &mut result)
+                    || (action.kind != ActionKind::Item && self.actor_cannot_act(&mut result))
+                {
                     self.battle_message = result;
                 } else {
                     self.acting_flags = round_flags[actor];
@@ -1448,17 +1573,33 @@ impl Game {
             } else {
                 self.choose_enemy_skill()
             };
-            if let Some(id) =
-                selected.filter(|&id| id < SKILLS.len() && SKILLS[id].mp_cost <= self.enemy_mp)
+            use crate::skill_effects::{Reaction, Who};
+            let me = Who::Enemy(self.current_opponent());
+            if let Some(id) = selected
+                .filter(|&id| id < SKILLS.len() && enemy_skill_cost(id, self.enemy_mp).is_some())
             {
                 let s = SKILLS[id];
                 if spell_blocked(self.enemy_status, s) {
                     result.push_str(" CANNOT CAST SPELLS.");
+                } else if let Some(text) = crate::skill_effects::shut_text(self.enemy_wards, id) {
+                    result.push_str(&format!(" {name}{text}"));
                 } else {
-                    self.enemy_mp -= s.mp_cost;
+                    let cost = enemy_skill_cost(id, self.enemy_mp).unwrap_or(0);
+                    self.spent_mp = cost;
+                    self.enemy_mp -= cost;
                     result.push_str(&format!("  {name} USES {}.", upper(s.name)));
                     if let Some(ward) = ward_skill(id) {
                         self.enemy_cast_ward(ward, result);
+                    } else if crate::skill_effects::is_special(id) {
+                        let t = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
+                            me
+                        } else {
+                            Who::Party(target)
+                        };
+                        self.special_skill(id, me, t, result);
+                        if self.scene == Scene::Message && self.return_scene == Scene::Dungeon {
+                            return;
+                        }
                     } else if s.category >> 4 == 1
                         && !(s.damage_class == 3 && s.enemy_min == 0 && !is_physical_rider(id))
                     {
@@ -1469,6 +1610,11 @@ impl Game {
                                 vec![target]
                             };
                             for victim in targets {
+                                match self.skill_reaction(me, Who::Party(victim), id, result) {
+                                    Reaction::Absorbed => break,
+                                    Reaction::Reflected => continue,
+                                    Reaction::None => {}
+                                }
                                 let raw = s.enemy_min + self.rng.range(0, s.enemy_range);
                                 let fear = self.party_round_flags.get(victim).copied().unwrap_or(0)
                                     & rules::ROUND_FEAR_GUARD
@@ -1498,6 +1644,7 @@ impl Game {
                                 );
                                 self.party[victim].hp = (self.party[victim].hp - damage).max(0);
                                 result.push_str(&format!(" {damage} DAMAGE."));
+                                self.imitate_back(Who::Party(victim), me, id, result);
                             }
                         } else {
                             let passes = match id {
@@ -1518,6 +1665,20 @@ impl Game {
                                 }
                                 if id == 0x51 || self.party[victim].hp == 0 {
                                     victim = targets[self.rng.index(targets.len())];
+                                }
+                                match self.redirect_strike(me, Who::Party(victim), id, result) {
+                                    Who::Party(other) => victim = other,
+                                    other => {
+                                        self.who_strike(me, other, id, result);
+                                        if let Who::Enemy(slot) = me {
+                                            self.select_opponent(slot);
+                                        }
+                                        if self.enemy_hp == 0 {
+                                            self.complete_win(result);
+                                            return;
+                                        }
+                                        continue;
+                                    }
                                 }
                                 self.strike_pass = pass;
                                 let hit = self.enemy_physical_hit(victim, id);
@@ -1554,10 +1715,16 @@ impl Game {
                             vec![target]
                         };
                         for victim in targets {
+                            match self.skill_reaction(me, Who::Party(victim), id, result) {
+                                Reaction::Absorbed => break,
+                                Reaction::Reflected => continue,
+                                Reaction::None => {}
+                            }
                             self.affect_party(victim, id, result);
                             if self.party[victim].battle_status == 10 {
                                 self.party[victim].hp = 0;
                             }
+                            self.imitate_back(Who::Party(victim), me, id, result);
                         }
                     } else if s.category >> 4 == 2 && matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
                         if is_stat_skill(id) {
@@ -1580,10 +1747,16 @@ impl Game {
                             vec![target]
                         };
                         for victim in targets {
+                            match self.skill_reaction(me, Who::Party(victim), id, result) {
+                                Reaction::Absorbed => break,
+                                Reaction::Reflected => continue,
+                                Reaction::None => {}
+                            }
                             self.affect_party(victim, id, result);
                             if self.party[victim].battle_status == 10 {
                                 self.party[victim].hp = 0;
                             }
+                            self.imitate_back(Who::Party(victim), me, id, result);
                         }
                     } else if let Some(guard) = rules::guard_type(id) {
                         self.enemy_wards.guard = guard;
@@ -1618,20 +1791,32 @@ impl Game {
                     }
                 }
             } else {
-                let hit = self.enemy_physical_hit(target, 0x3a);
-                result.push_str(&self.enemy_counter_text(target, hit));
-                if self.enemy_hp == 0 {
-                    self.complete_win(result);
-                    return;
-                }
-                self.party[target].hp = (self.party[target].hp - hit.damage).max(0);
-                if hit.critical {
-                    result.push_str(" A CRITICAL HIT!");
-                }
-                if hit.damage > 0 {
-                    result.push_str(&format!("  {name} HITS FOR {}.", hit.damage));
-                } else {
-                    result.push_str(" THE ATTACK MISSES.");
+                'hit: {
+                    let target = match self.redirect_strike(me, Who::Party(target), 0x3a, result) {
+                        Who::Party(other) => other,
+                        other => {
+                            self.who_strike(me, other, 0x3a, result);
+                            if let Who::Enemy(slot) = me {
+                                self.select_opponent(slot);
+                            }
+                            break 'hit;
+                        }
+                    };
+                    let hit = self.enemy_physical_hit(target, 0x3a);
+                    result.push_str(&self.enemy_counter_text(target, hit));
+                    if self.enemy_hp == 0 {
+                        self.complete_win(result);
+                        return;
+                    }
+                    self.party[target].hp = (self.party[target].hp - hit.damage).max(0);
+                    if hit.critical {
+                        result.push_str(" A CRITICAL HIT!");
+                    }
+                    if hit.damage > 0 {
+                        result.push_str(&format!("  {name} HITS FOR {}.", hit.damage));
+                    } else {
+                        result.push_str(" THE ATTACK MISSES.");
+                    }
                 }
             }
         }
@@ -1759,9 +1944,24 @@ impl Game {
                 return;
             }
             0 => {
+                use crate::skill_effects::Who;
+                let slot = self.current_opponent();
+                let mut redirect = String::new();
+                match self.redirect_strike(Who::Party(actor), Who::Enemy(slot), 0x3a, &mut redirect)
+                {
+                    Who::Enemy(other) => self.select_opponent(other),
+                    ally => {
+                        self.who_strike(Who::Party(actor), ally, 0x3a, &mut redirect);
+                        self.battle_message = redirect.trim_start().to_string();
+                        self.scene = Scene::Message;
+                        self.return_scene = Scene::Battle;
+                        return;
+                    }
+                }
+                result.push_str(redirect.trim_start());
                 let hit = self.party_physical_hit(actor, 0x3a);
                 self.enemy_hp = (self.enemy_hp - hit.damage).max(0);
-                result = self.party_counter_text(actor, hit).trim_start().to_string();
+                result.push_str(self.party_counter_text(actor, hit).trim_start());
                 if self.party[actor].hp == 0 {
                     self.battle_message = result;
                     self.scene = Scene::Message;

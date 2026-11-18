@@ -45,8 +45,10 @@ recruitment, leveling, MP-based skills, party commands, party switching, farm st
 recovery inside and outside battle, stat changes, enemy skill use, and local save/load. Scripted battles support up to three opponents, with independent HP, MP,
 ailments, modified stats and turns. Wild encounters still select one opponent. Basic physical damage now follows the
 ROM arithmetic, with agility-based evasion, species-dependent critical hits,
-elemental/family slashes, and independent multi-hit attacks;
-several special skills are still missing. Inventory
+elemental/family slashes, and independent multi-hit attacks.
+Every learnable and enemy battle skill now resolves, including reflection,
+redirection, revival, MP theft, summons, Chance and the boss specials it picks;
+`docs/ROM_RESEARCH.md` lists which details are approximations. Inventory
 support covers field recovery, seeds, escape tools, and healing/cure items in battle;
 battle meat feeding is supported. Bazaar shops now buy and sell using original
 stock lists, prices, resale rules, quantities, the 20-item bag limit, and the
@@ -286,7 +288,8 @@ port.
   AI weights, and target modes for supported skills. Save format 12 stores up to
   eight learned skills per monster and still reads the earlier formats. Physical
   damage modifiers, status duration/probability, enemy-row AI behavior, multi-enemy fights,
-  item skills, and special effects still need closer ROM matching.
+  item skills, and some special-skill details (listed in `docs/ROM_RESEARCH.md`)
+  still need closer ROM matching.
 - Breeding data comes from bank `$16`: 825 ordered special recipes at `$4B30`
   and 221 family-recipe slots at `$4974`. The native resolver checks special
   recipes first, then exact-species and family recipes, then falls back to the
@@ -315,7 +318,9 @@ port.
 Monster tendencies are saved in an optional trailing `TENDENCIES` line, written
 only when a roster monster differs from neutral `$80`. Older saves load as neutral.
 Mid-battle guards and wards (Barrier, MagicWall, TwinHits, Ironize) use a similar
-optional `WARDS` line, five values per opponent and roster monster.
+optional `WARDS` line, five values per opponent and roster monster. Other skill
+states (Dodge, SideStep, reflection, seals, Cover partners, ...) follow on an
+optional `STATES` line, a state bitset and cover slot per battler.
 Save format 13 adds the ROM room ID and maze cell/shape metadata, so the
 original floor graphics survive a reload. Format 12 preserves the generated floor, stairs, active party member,
 encounter counter, status effects, an unfinished battle/party round, the full
@@ -443,7 +448,9 @@ and charge/guard interactions remain unfinished.
 2,048 secondary-ailment rolls, 45,168 tendency passes, 1,020 battle-cry products,
 1,024 focus gates, 19,584 guard reductions, 6,144 BladeD counter gates,
 17,600 Ironize gates, 256 Ironize countdowns, 1,648 Barrier cases,
-1,696 TwinHits cases, and 10,240 status-ladder rolls.
+1,696 TwinHits cases, 10,240 status-ladder rolls, 3,160 resistance-ladder
+scalings, 4,096 Kamikaze gates, 816 Ramming damages, 242 RainSlash/family
+multipliers, and 216 MegaMagic rolls.
 Native tests also cover partial command saves, queued item consumption, immediate
 victory/defeat cancellation, and persistent battle effects.
 The test interpreter only supports the required CPU instructions and stubs RNG,
