@@ -292,6 +292,19 @@ fn main() {
                 u8::from(r::hit_snaps_status(v[0] as u8, v[1] != 0, v[2] as u8))
             ),
             "--poison" => println!("{}", r::poison_damage(v[0], v[1] != 0, v[2] as u16)),
+            "--curse" => {
+                // byte2 hp max_hp mp max_mp lead_hp -> message hp mp
+                let (hp, mp) = (v[1], v[3]);
+                let out = match r::curse_turn(0, v[0] as u8, hp, v[2], mp, v[4], v[5]) {
+                    r::CurseTurn::Quiet => unreachable!(),
+                    r::CurseTurn::Frozen => (0x1a, hp, mp),
+                    r::CurseTurn::Hp(None) => (0, hp, mp),
+                    r::CurseTurn::Hp(Some(n)) => (0x1b, hp - n, mp),
+                    r::CurseTurn::Mp(n) => (if n == 0 { 0 } else { 0x1c }, hp, mp - n),
+                    r::CurseTurn::Confused => (0x19, hp, mp),
+                };
+                println!("{} {} {}", out.0, out.1, out.2)
+            }
             "--barrier" => println!("{}", r::barrier_damage(v[0], v[1] != 0, v[2] as usize)),
             "--twin" => println!(
                 "{}",

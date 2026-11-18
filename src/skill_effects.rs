@@ -101,7 +101,7 @@ impl Game {
             Enemy(s) => ENEMIES[self.opponent(s).id].stats.hp.max(1),
         }
     }
-    fn who_mp(&self, w: Who) -> i32 {
+    pub(crate) fn who_mp(&self, w: Who) -> i32 {
         match w {
             Party(i) => self.party[i].mp,
             Enemy(s) => self.opponent(s).mp,
@@ -113,7 +113,7 @@ impl Game {
             Enemy(s) => ENEMIES[self.opponent(s).id].stats.mp,
         }
     }
-    fn set_who_mp(&mut self, w: Who, mp: i32) {
+    pub(crate) fn set_who_mp(&mut self, w: Who, mp: i32) {
         let mp = mp.clamp(0, self.who_max_mp(w).max(0));
         match w {
             Party(i) => self.party[i].mp = mp,
@@ -167,7 +167,7 @@ impl Game {
             Enemy(s) => self.opponent(s).status,
         }
     }
-    fn set_who_status(&mut self, w: Who, status: u8, turns: u8) {
+    pub(crate) fn set_who_status(&mut self, w: Who, status: u8, turns: u8) {
         match w {
             Party(i) => {
                 self.party[i].battle_status = status;

@@ -397,3 +397,85 @@ fn poison_air_upgrades_poison_and_poison_gas_refuses_it() {
 fn skill_status(name: &str) -> usize {
     SKILLS[skill(name)].status_id as usize - 1
 }
+
+#[test]
+fn stuns_skip_the_next_turn_even_across_the_round_end() {
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    // Stunned after acting: the round end keeps the stun for the next turn.
+    g.enemy_status = 2;
+    g.enemy_status_turns = 1;
+    let mut text = String::new();
+    g.finish_battle_round(&mut text);
+    assert_eq!((g.enemy_status, g.enemy_status_turns), (2, 1));
+    let hp = g.party[0].hp;
+    let mut text = String::new();
+    g.enemy_turn(&mut text, false, Some(None));
+    assert!(text.contains("CANNOT MOVE"), "{text}");
+    assert_eq!(g.party[0].hp, hp);
+    assert_eq!(g.enemy_status, 0, "the skipped turn spends the stun");
+    // Paralysis (no counter) survives the skipped turn; StopSpell never ages.
+    g.enemy_status = 2;
+    g.enemy_status_turns = 0;
+    g.enemy_turn(&mut text, false, Some(None));
+    assert_eq!(g.enemy_status, 2);
+    g.party[0].battle_status = 5;
+    g.party[0].status_turns = 0;
+    for _ in 0..4 {
+        g.finish_battle_round(&mut text);
+    }
+    assert_eq!(g.party[0].battle_status, 5);
+}
+
+#[test]
+fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
+    let (mut g, _dir) = battle_game();
+    let (mut seen, mut quiet) = ([false; 4], 0);
+    for seed in 0..400 {
+        g.rng = Rng::seeded(seed);
+        g.enemy_status = 9;
+        g.enemy_status_turns = 0;
+        g.enemy_hp = g.enemy().stats.hp;
+        g.enemy_mp = g.enemy().stats.mp;
+        g.party[0].hp = 999;
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(None));
+        if text.contains("BOUND BY THE CURSE") {
+            seen[0] = true;
+        } else if text.contains("HP FROM") {
+            seen[1] = true;
+            assert_eq!(
+                g.enemy_hp,
+                g.enemy().stats.hp - g.enemy().stats.hp / 6,
+                "{text}"
+            );
+        } else if text.contains("MP FROM")
+            || (text.contains("IS CURSED") && g.enemy().stats.mp / 6 == 0)
+        {
+            seen[2] = true;
+        } else if g.enemy_status == 4 {
+            seen[3] = true;
+        } else {
+            quiet += 1;
+            assert_eq!(g.enemy_status, 9, "{text}");
+        }
+    }
+    // $C899 < $40 fires a quarter of the time; $C89A splits it four ways.
+    assert!(seen.iter().all(|&s| s), "{seen:?}");
+    assert!((240..=360).contains(&quiet), "{quiet}");
+    // With the party lead fainted, the HP curse does nothing ($4CE5 quirk).
+    if g.party.len() < 2 {
+        g.party.push(g.party[0].clone());
+    }
+    let max = g.enemy().stats.hp;
+    for seed in 0..400 {
+        g.party[0].hp = 0;
+        g.party[1].hp = 999;
+        g.rng = Rng::seeded(seed);
+        g.enemy_status = 9;
+        g.enemy_hp = max;
+        let mut text = String::new();
+        g.enemy_turn(&mut text, false, Some(None));
+        assert!(!text.contains("HP FROM"), "{text}");
+    }
+}

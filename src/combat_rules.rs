@@ -765,3 +765,48 @@ pub fn poison_damage(max_hp: i32, heavy: bool, word: u16) -> i32 {
 pub fn is_paralysis(state: u8, turns: u8) -> bool {
     state == 2 && turns == 0
 }
+/// `$53:$4594`/`$4B39`: a stun (`$DB05` bits 0-5) is spent by the turn it
+/// skips; paralysis (no counter) is not.
+pub fn consume_stun(state: &mut u8, turns: &mut u8) {
+    if *state == 2 && *turns > 0 {
+        *state = 0;
+        *turns = 0;
+    }
+}
+/// What a curse does on the cursed monster's turn (`$53:$45CA`/`$4C50`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CurseTurn {
+    /// `$C899` >= `$40`: the curse stays quiet.
+    Quiet,
+    /// `$1A`: the turn is lost.
+    Frozen,
+    /// `$1B`: HP falls by max HP/6 (to no less than 0); the turn is lost.
+    /// The message shows even for a loss of 0. `$4CE5` tests slot 0's HP
+    /// (`$DBA3`, unindexed) instead of the cursed monster's, so with a fainted
+    /// party lead the turn is lost silently (`None`).
+    Hp(Option<i32>),
+    /// `$1C`: MP falls by max MP/6 (at most the MP left); the turn is lost.
+    /// A loss of 0 is silent.
+    Mp(i32),
+    /// `$19`: the monster becomes confused and acts confused this turn.
+    Confused,
+}
+pub fn curse_turn(
+    byte: u8,
+    byte2: u8,
+    hp: i32,
+    max_hp: i32,
+    mp: i32,
+    max_mp: i32,
+    lead_hp: i32,
+) -> CurseTurn {
+    if byte >= 0x40 {
+        return CurseTurn::Quiet;
+    }
+    match byte2 {
+        0..0x40 => CurseTurn::Frozen,
+        0x40..0x80 => CurseTurn::Hp((lead_hp != 0).then(|| (max_hp.clamp(0, 0xffff) / 6).min(hp))),
+        0x80..0xc0 => CurseTurn::Mp((max_mp.clamp(0, 0xffff) / 6).min(mp)),
+        _ => CurseTurn::Confused,
+    }
+}

@@ -316,12 +316,22 @@ fn battle_inventory_turns_and_ineligible_items() {
     g.use_field_item(0, 0);
     assert!(g.party[0].hp > 1);
     assert_eq!(g.bag, vec![13]);
-    assert_eq!(g.enemy_status_turns, 2);
+    assert_eq!(
+        (g.enemy_status, g.enemy_status_turns),
+        (0, 0),
+        "the stun is spent"
+    );
     dismiss(&mut g);
     g.return_scene = Scene::Battle;
+    g.enemy_status = 2;
+    g.enemy_status_turns = 1;
     g.use_field_item(0, 0);
     assert_eq!(g.bag, vec![13]);
-    assert_eq!(g.enemy_status_turns, 2);
+    assert_eq!(
+        (g.enemy_status, g.enemy_status_turns),
+        (2, 1),
+        "no round passed"
+    );
 }
 #[test]
 fn farm_storage_full_roster_and_boss_join() {
@@ -514,7 +524,7 @@ fn queued_rounds_resume_and_order_by_agility() {
     assert_eq!(resumed.planned_actions[0].kind, ActionKind::Fight);
     resumed.choose_battle();
     assert_eq!(resumed.last_round_order, vec![1, 4, 0]);
-    assert_eq!(resumed.enemy_status_turns, 4);
+    assert_eq!((resumed.enemy_status, resumed.enemy_status_turns), (0, 0));
     assert_eq!(resumed.round_acted, 0);
     assert_eq!(resumed.planned_actions[0].kind, ActionKind::None);
     dismiss(&mut resumed);
@@ -522,7 +532,10 @@ fn queued_rounds_resume_and_order_by_agility() {
     resumed.party[1].status_turns = 3;
     resumed.use_skill(skill("Heal"), 0, false);
     resumed.use_skill(skill("Heal"), 0, false);
-    assert_eq!(resumed.party[1].status_turns, 2);
+    assert_eq!(
+        resumed.party[1].battle_status, 0,
+        "the skipped turn spends the stun"
+    );
     assert!(resumed.battle_message.contains("CANNOT MOVE"));
 }
 #[test]

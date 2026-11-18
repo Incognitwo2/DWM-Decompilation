@@ -1,6 +1,6 @@
 //! Command collection, ordered rounds, and the supported ROM-derived battle effects.
 #![forbid(unsafe_code)]
-use crate::{combat_rules as rules, data::*, game::*, rng::Rng};
+use crate::{combat_rules as rules, data::*, game::*, rng::Rng, skill_effects::Who};
 /// DEF/AGL movers. Guard `$8D` shares the name "Defence" with spell `$1D`.
 pub fn is_stat_skill(id: usize) -> bool {
     id < SKILLS.len()
@@ -312,7 +312,10 @@ fn apply_ailment(
         3 => u8::from(s.name == "PoisonAir"),
         10 => 0,
         2 if paralysis => 0,
-        4 | 9 => 0,
+        // Stuns (`$DB05` bits) skip the target's next turn, whenever it comes.
+        2 => 1,
+        // StopSpell is `$DB03` bit 0, which the round end never ages either.
+        4 | 5 | 9 => 0,
         _ => duration as u8,
     };
     result.push_str(&format!(" {} TAKES HOLD.", upper(s.name)));
@@ -899,7 +902,6 @@ impl Game {
         if let Some(ward) = ward_skill(id) {
             self.party_cast_ward(ward, target, &mut result);
         } else if !in_field && crate::skill_effects::is_special(id) {
-            use crate::skill_effects::Who;
             let t = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
                 Who::Party(target)
             } else {
@@ -1026,7 +1028,7 @@ impl Game {
         self.save_game();
     }
     fn apply_offensive_skill(&mut self, id: usize, actor: usize, amount: i32, result: &mut String) {
-        use crate::skill_effects::{Reaction, Who};
+        use crate::skill_effects::Reaction;
         let s = SKILLS[id];
         if rules::iron_blocks(self.enemy_wards.iron, id, s.flags8, true) {
             result.push_str(&iron_text(&upper(species(self.enemy().species_id).name)));
@@ -1325,10 +1327,48 @@ impl Game {
             self.resolve_battle_round();
         }
     }
+    /// `$53:$45CA`/`$4C50`: the curse's turn-start roll. Returns the text when
+    /// the turn is lost. A curse that confuses (`$19`) turns the monster's
+    /// state to confusion, since the native model holds one ailment.
+    fn curse_strikes(&mut self, w: Who, name: &str) -> Option<String> {
+        let (byte, byte2) = (self.rng.byte(), self.rng.byte());
+        let (max_hp, max_mp) = match w {
+            Who::Party(i) => (self.party[i].stats.hp, self.party[i].stats.mp),
+            Who::Enemy(_) => (self.enemy().stats.hp, self.enemy().stats.mp),
+        };
+        let lead_hp = self.party.first().map_or(0, |m| m.hp);
+        let (hp, mp) = (self.who_hp(w), self.who_mp(w));
+        match rules::curse_turn(byte, byte2, hp, max_hp, mp, max_mp, lead_hp) {
+            rules::CurseTurn::Quiet => None,
+            rules::CurseTurn::Frozen => Some(format!("{name} IS BOUND BY THE CURSE.")),
+            rules::CurseTurn::Hp(None) | rules::CurseTurn::Mp(0) => {
+                Some(format!("{name} IS CURSED."))
+            }
+            rules::CurseTurn::Hp(Some(n)) => {
+                self.set_who_hp(w, hp - n);
+                Some(format!("THE CURSE SAPS {n} HP FROM {name}."))
+            }
+            rules::CurseTurn::Mp(n) => {
+                self.set_who_mp(w, mp - n);
+                Some(format!("THE CURSE SAPS {n} MP FROM {name}."))
+            }
+            rules::CurseTurn::Confused => {
+                self.set_who_status(w, 4, 0);
+                None
+            }
+        }
+    }
     pub fn actor_cannot_act(&mut self, result: &mut String) -> bool {
         let i = self.active_index;
         let state = self.party[i].battle_status;
         let name = upper(self.party[i].display_name());
+        if state == 9
+            && let Some(text) = self.curse_strikes(Who::Party(i), &name)
+        {
+            *result = text;
+            return true;
+        }
+        let state = self.party[i].battle_status;
         if state == 1 {
             let byte = self.rng.byte();
             let m = &mut self.party[i];
@@ -1340,7 +1380,9 @@ impl Game {
             );
             return true;
         }
-        if matches!(state, 1 | 2) || (state == 9 && self.rng.range(1, 100) <= 25) {
+        if matches!(state, 1 | 2) {
+            let m = &mut self.party[i];
+            rules::consume_stun(&mut m.battle_status, &mut m.status_turns);
             *result = format!("{name} CANNOT MOVE.");
             return true;
         }
@@ -1598,7 +1640,13 @@ impl Game {
             " ENEMY TARGETS {}.",
             upper(self.party[target].display_name())
         ));
-        if self.enemy_status == 1 {
+        let mut cursed = None;
+        if self.enemy_status == 9 {
+            cursed = self.curse_strikes(Who::Enemy(self.current_opponent()), &name);
+        }
+        if let Some(text) = cursed {
+            result.push_str(&format!(" {text}"));
+        } else if self.enemy_status == 1 {
             let byte = self.rng.byte();
             let outcome = rules::sleep_turn(self.enemy_status_turns, byte);
             let text = sleep_text(
@@ -1608,9 +1656,8 @@ impl Game {
                 &mut self.enemy_status_turns,
             );
             result.push_str(&format!(" {text}"));
-        } else if matches!(self.enemy_status, 1 | 2)
-            || (self.enemy_status == 9 && self.rng.range(1, 100) <= 25)
-        {
+        } else if matches!(self.enemy_status, 1 | 2) {
+            rules::consume_stun(&mut self.enemy_status, &mut self.enemy_status_turns);
             result.push_str(" THE ENEMY CANNOT MOVE.");
         } else if self.enemy_status == 4 && self.rng.range(1, 100) <= 50 {
             let damage = (foe.stats.attack / 2).max(1);
@@ -1622,7 +1669,7 @@ impl Game {
             } else {
                 self.choose_enemy_skill()
             };
-            use crate::skill_effects::{Reaction, Who};
+            use crate::skill_effects::Reaction;
             let me = Who::Enemy(self.current_opponent());
             if let Some(id) = selected
                 .filter(|&id| id < SKILLS.len() && enemy_skill_cost(id, self.enemy_mp).is_some())
@@ -1924,7 +1971,7 @@ impl Game {
                     " POISON HURTS {} {poison}.",
                     upper(m.display_name())
                 ));
-            } else if m.status_turns > 0 && m.battle_status != 1 {
+            } else if m.status_turns > 0 && !matches!(m.battle_status, 1 | 2) {
                 m.status_turns -= 1;
                 if m.status_turns == 0 {
                     m.battle_status = 0;
@@ -1944,7 +1991,7 @@ impl Game {
                     self.enemy_hp = (self.enemy_hp - poison).max(0);
                     result.push_str(&format!(" POISON HURTS {poison}."));
                 }
-            } else if self.enemy_status_turns > 0 && self.enemy_status != 1 {
+            } else if self.enemy_status_turns > 0 && !matches!(self.enemy_status, 1 | 2) {
                 self.enemy_status_turns -= 1;
                 if self.enemy_status_turns == 0 {
                     self.enemy_status = 0;
@@ -2018,7 +2065,6 @@ impl Game {
                 return;
             }
             0 => {
-                use crate::skill_effects::Who;
                 let slot = self.current_opponent();
                 let mut redirect = String::new();
                 match self.redirect_strike(Who::Party(actor), Who::Enemy(slot), 0x3a, &mut redirect)

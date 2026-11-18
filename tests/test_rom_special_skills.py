@@ -328,6 +328,24 @@ def original_poison(rom, max_hp, db02, word, slot=1):
     return cpu.word(0xDB56)
 
 
+def original_curse(rom, byte2, hp, max_hp, mp, max_mp, lead_hp, slot=5):
+    """$53:$4C50: (message, HP, MP) after a curse fires."""
+    cpu = LeafCpu(rom, 0x53)
+    cpu.mem[0xDBA3], cpu.mem[0xDBA4] = lead_hp & 255, lead_hp >> 8
+    cpu.mem[0xDB88] = slot
+    cpu.mem[0xC89A] = byte2
+    cpu.mem[0xC823] = 0
+    for base, value in ((0xDBA3, hp), (0xDBB3, max_hp), (0xDBC3, mp), (0xDBD3, max_mp)):
+        cpu.mem[base + 2 * slot], cpu.mem[base + 2 * slot + 1] = value & 255, value >> 8
+    for address in (0x44A0, 0x4FFD, 0x0010):
+        cpu.stubs[address] = lambda _: None
+    cpu.run(0x4C50, budget=20000)
+    message = cpu.mem[0xC823]
+    if message == 0x19:
+        assert cpu.mem[0xDB02 + 8 * slot] & 0x10
+    return f"{message} {cpu.word(0xDBA3 + 2 * slot)} {cpu.word(0xDBC3 + 2 * slot)}"
+
+
 class RomSpecialSkillChecks(unittest.TestCase):
     def setUp(self):
         self.probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
@@ -335,10 +353,10 @@ class RomSpecialSkillChecks(unittest.TestCase):
             self.skipTest('Run make check to build the native arithmetic probe')
         self.rom = (ROOT / 'Dragon_Warrior_Monsters.gbc').read_bytes()
 
-    def run_probe(self, mode, rows):
+    def run_probe(self, mode, rows, lines=False):
         run = subprocess.run([str(self.probe), mode], input=''.join(' '.join(map(str, r)) + '\n' for r in rows),
                              capture_output=True, text=True, check=True)
-        return list(map(int, run.stdout.split()))
+        return run.stdout.splitlines() if lines else list(map(int, run.stdout.split()))
 
     def damages(self, seed):
         return [0, 1, 2, 9, 10, 999, 0x7FFF, 0xFFFF] + random.Random(seed).sample(range(65536), 150)
@@ -463,6 +481,17 @@ class RomSpecialSkillChecks(unittest.TestCase):
                 cases.append((hp, int(db02 == 2), word))
                 expected.append(original_poison(self.rom, hp, db02, word))
         self.assertEqual(self.run_probe('--poison', cases), expected)
+
+    def test_curse_turn_matches_original_bytes(self):
+        rng = random.Random(0x4C50)
+        cases, expected = [], []
+        for _ in range(800):
+            max_hp, max_mp = rng.choice((0, 1, 5, 6, 7, 999, rng.randrange(1000))), rng.choice((0, 5, 6, 300, rng.randrange(1000)))
+            hp, mp = rng.randrange(max_hp + 1), rng.randrange(max_mp + 1)
+            byte2, lead_hp = rng.randrange(256), rng.choice((0, 1, 0x100, rng.randrange(1000)))
+            cases.append((byte2, hp, max_hp, mp, max_mp, lead_hp))
+            expected.append(original_curse(self.rom, byte2, hp, max_hp, mp, max_mp, lead_hp))
+        self.assertEqual(self.run_probe('--curse', cases, lines=True), expected)
 
     def test_special_handlers_are_wired_as_documented(self):
         bank = 0x52 * 0x4000

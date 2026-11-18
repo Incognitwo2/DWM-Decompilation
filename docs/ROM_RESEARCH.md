@@ -561,10 +561,27 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
     (bits 0/1) last until cured: NumbOff (`$45A7`, `& $33`), DeChaos (`$45D8`),
     Antidote (`$458F`), a waking hit (`$5F29`, sleep and confusion only), or
     the end of the battle.
+  - StopSpell (`$DB03` bit 0) and Surround (bit 1) are equally permanent.
   - The turn start (`$53:$4546`) skips a paralyzed monster without a roll
-    (message `$13`). A cursed one loses its turn when `$C899` < `$40`.
-  - Natively these states now have no counter. One-turn stuns from
-    LureDance, LegSweep and the like keep their counter.
+    (message `$13`).
+  - Natively these states now have no counter.
+- **Stuns:** LureDance (`$DB05` bit 1), LushLicks/SickLick (bit 3),
+  LegSweep/BigTrip (bit 2) and WarCry (bit 4) set `$DB05` bits that the round
+  end leaves alone. The target's next turn start (`$53:$4594`) skips it and
+  `$4B39` clears them. So a stun on a monster that already acted carries into
+  the next round. Each handler refuses a monster already carrying its bit
+  (`$548D`).
+- **Curse** (`$53:$45CA`, `$4C50`), on the cursed monster's turn:
+  - It fires when `$C899` < `$40`. `$C89A` then picks:
+    - below `$40`: the turn is lost (`$1A`);
+    - below `$80`: HP − max HP/6, floored at 0 (`$1B`);
+    - below `$C0`: MP − max MP/6, at most the MP left (`$1C`; silent when 0);
+    - otherwise: the monster becomes confused and acts confused (`$19`).
+  - The first three end the turn.
+  - Quirk: `$4CE5` tests `$DBA3` without the slot offset, i.e. the party
+    lead's HP. With a fainted lead the HP outcome silently does nothing.
+  - Natively a curse that confuses replaces the curse, because one ailment is
+    held at a time.
 - **Paralysis defeat** (`$52:$76C8`): a party whose members are all fainted or
   paralyzed loses (`$BA`). Natively this is checked at the round end. Enemy
   paralysis counts only in link play.
