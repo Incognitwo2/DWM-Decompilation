@@ -348,6 +348,32 @@ Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, feeding meat to your
 own monster in battle (the port throws meat at the opponents), BadMeat's roster
 flag, and wildness for gift monsters and the starter (left at 0).
 
+## Bank `$57` action AI (partly decoded)
+
+`$58:$541E` calls `$57:$6E0E` for each actor: a state machine on `$D9EE` with
+states `$6E2A`, `$7129`, `$73B9`, `$7529`, `$7439`, `$75A2`, `$7859` and `$7865`.
+State 0 runs the obedience roll above. `$7129` builds the action AI:
+
+- `$71B9` scores the physical, status and support groups into
+  `$DCFC`-`$DCFE` through `$72CE`: tendency/10 (`$78CE`) plus the carried
+  `$DB50`-`$DB52` value, plus `$C899:$C89A` mod a divisor. The divisor is 10,
+  except for ordinary opponents (slot ≥ 3, no link play), where it falls with the
+  tendency: 30 below 50, 25 below 100, 20 below 150, 10 above.
+- Party slots under COMMAND (`$C8DA` = `$81`, `$DD03` = 3) skip straight to
+  `$7859`. Physical scores +30 when the actor holds `$DB03 & $0C` or
+  `$DB05 & $33`, and support +30 when it knows a heal (`$2B`-`$2F`, `$93`,
+  `$94`). `$719B` takes 30 off support (floor 0) unless the actor is a
+  COMMAND party member.
+- For `$DD0B` class 2 (INT 179 and up), `$7267` also checks each ally's HP
+  against triple a threshold to prefer healing.
+- `$7322` ranks the three groups into `$DCFF`-`$DD01` (ties keep physical
+  first) and adds 30 to physical when support ranks first or second.
+- `$DD0B` 0 then goes to `$75A2`, otherwise to `$73B9`, which picks a skill
+  within the ranked group.
+
+The port still picks opponent skills by record weight (`choose_enemy_skill`),
+so the group scoring, ranking and per-group skill choice are not ported.
+
 ## Guards and the BladeD counter
 
 `$52:$4C81` runs Defence `$8D`, StrongD `$8E` and BladeD `$90`. It writes guard type
