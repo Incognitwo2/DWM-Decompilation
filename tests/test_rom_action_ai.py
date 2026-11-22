@@ -136,7 +136,8 @@ HANDLED = (0x03, 0x12, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1C, 0x1D, 0x20, 0x21, 0x2
            0x93, 0x94, 0x96, 0xDA, 0xDC, 0x2C, 0x2D, 0x2E, 0x30, 0x31, 0x33, 0x3B,
            0x3D, 0x3F, 0x40, 0x42, 0x44, 0x4F, 0x50, 0x51, 0x55, 0x57, 0x59, 0x66, 0x81,
            0x95, 0xD6, 0x00, 0x13, 0x24, 0x25, 0x41, 0x7A, 0x1C, 0x82, 0x18, 0x1E, 0x72,
-           0x77, 0x26, 0x43, 0x7F, 0x17, 0x28, 0x2F, 0x94, 0x45)
+           0x77, 0x26, 0x43, 0x7F, 0x17, 0x28, 0x2F, 0x94, 0x45, 0x20, 0x23, 0x29, 0x1A,
+           0x76, 0x80, 0x83)
 
 
 def random_skills(rng, skills_by_group):
@@ -161,7 +162,8 @@ def random_case(rng, skills_by_group):
     tendencies = tuple(rng.choice(edge) if rng.random() < 0.3 else rng.randrange(256)
                        for _ in range(4))
     rnd = rng.choice((0, 1, 1, 7))
-    sides = tuple(0 if rng.random() < 0.7 else 1 << rng.randrange(8) for _ in range(2))
+    sides = tuple(rng.choice((0, 0, 0, 0, 1 << rng.randrange(8), rng.randrange(256)))
+                  for _ in range(2))
     counts = (rng.randint(1, 3), rng.randint(1, 3))
     stale = 0 if rng.random() < 0.8 else rng.randrange(1, 12)
     slots = []
@@ -204,6 +206,10 @@ def random_case(rng, skills_by_group):
             foe[3] = (me[0] >> 1) + (me[4] >> 1)
         else:
             me[3] = (foe[1] >> 1) + (foe[4] >> 1)
+    if rng.random() < 0.05:
+        # Every opponent down: the averages divide by zero.
+        for c in range((slot & 4) ^ 4, ((slot & 4) ^ 4) + 4):
+            slots[c][0] = min(slots[c][0], 1)
     return (slot, tactic, klass, tendencies, rnd, sides, counts, stale, slots)
 
 
@@ -265,10 +271,13 @@ class RomActionAiChecks(unittest.TestCase):
                                  text=True, check=True).stdout.splitlines()
         lists = [[int(x) for x in line.split()] for line in listing]
         cases, rows, expected = [], [], []
-        for n in range(6000):
+        for n in range(10000):
             case = random_case(rng, by_group)
-            group = rng.randint(1, 3)
             skill = rng.choice(HANDLED) if n % 2 else rng.randrange(218)
+            # Mostly the skill's own group and a script-running class (1/2).
+            own = record(self.rom, skill, 1) >> 4
+            group = own if 1 <= own <= 3 and rng.random() < 0.8 else rng.randint(1, 3)
+            case = case[:2] + (rng.choice((0, 1, 2, 2)),) + case[3:]
             cases.append((case, group, skill))
             rows.append(flatten(case, []) + [group, skill])
             expected.append(original_scripts(self.rom, case, lists, group, skill))

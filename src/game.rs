@@ -710,7 +710,9 @@ impl Game {
         };
         // The same `$14:$4158` creation roll as a story gift; the legacy
         // sandbox keeps the species name instead of "Slib".
-        let starter = self.create_recruit(1).unwrap_or_else(|| PartyMonster::from_enemy(1));
+        let starter = self
+            .create_recruit(1)
+            .unwrap_or_else(|| PartyMonster::from_enemy(1));
         self.caught_species[starter.species] = true;
         self.party.push(starter);
         self.scene = Scene::Farm;

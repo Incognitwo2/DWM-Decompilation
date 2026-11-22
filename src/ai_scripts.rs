@@ -33,9 +33,15 @@ pub const GROUP_SCRIPTS: [&[u16]; 3] = [
 ];
 
 /// `$DD26` (bonus) and `$DD27` (penalty; `$FF` rejects, `$45E4`).
-/// `$DB61..$DB6A`, the heal family's scratch flags, outlive one skill's
-/// scripts: a later skill can read a flag an earlier one left behind.
-pub type Scratch = [u8; 10];
+/// Work RAM the handlers leave behind for later skills of the same decision:
+/// the heal family's `$DB61..$DB6A` flags and the `$DB58` word, which `$5660`
+/// reads without writing. Each decision starts from zero (natively; the ROM
+/// keeps whatever older code left there).
+#[derive(Clone, Copy, Default)]
+pub struct Scratch {
+    flags: [u8; 10],
+    db58: u16,
+}
 
 #[derive(Default)]
 struct Script {
@@ -56,12 +62,12 @@ impl Script {
         self.penalty = self.penalty.saturating_add(n);
     }
     fn set(&mut self, at: u16, value: u8) {
-        self.scratch[usize::from(at - 0xdb61)] = value;
+        self.scratch.flags[usize::from(at - 0xdb61)] = value;
     }
     /// Two adjacent flags summed (`$53B6`-`$5434`).
     fn pair(&self, at: u16) -> u8 {
         let i = usize::from(at - 0xdb61);
-        self.scratch[i].wrapping_add(self.scratch[i + 1])
+        self.scratch.flags[i].wrapping_add(self.scratch.flags[i + 1])
     }
 }
 
@@ -94,6 +100,25 @@ impl View<'_> {
                 let i = usize::from(at - 0xdb02);
                 self.input.slots[i / 8].state[i % 8]
             }
+            _ => 0,
+        }
+    }
+    /// The word at `base + 2·index` in the stat arrays `$DBA3..$DC13`
+    /// (HP, max HP, MP, max MP, ATK, DEF, AGL); an index past 7 runs into
+    /// the next array.
+    fn word(&self, base: u16, index: usize) -> u16 {
+        let offset = usize::from(base - 0xdba3) + 2 * index;
+        let Some(m) = self.input.slots.get(offset % 16 / 2) else {
+            return 0;
+        };
+        match offset / 16 {
+            0 => m.hp,
+            1 => m.max_hp,
+            2 => m.mp,
+            3 => m.max_mp,
+            4 => m.attack,
+            5 => m.defense,
+            6 => m.agility,
             _ => 0,
         }
     }
@@ -609,6 +634,7 @@ fn handler(v: &View, s: &mut Script, at: u16) {
                 };
                 let living = (own..own + 3).filter(|&c| v.alive(c)).count();
                 let average: u16 = if matches!(living, 1 | 2) { 0 } else { 0xffff };
+                s.scratch.db58 = quotient;
                 if average.wrapping_shl(1) < quotient {
                     s.plus(10);
                 }
@@ -631,6 +657,112 @@ fn handler(v: &View, s: &mut Script, at: u16) {
             }) {
                 s.plus(10);
             }
+        }
+        0x5660 if class2(input) && matches!(id, 0x20..=0x23) => {
+            // `$44F7` + `$1E0D`: a side's average AGL (`$FFFF` if all down).
+            let average = |base: usize| {
+                let living = (base..base + 3).filter(|&c| v.alive(c));
+                let sum = living
+                    .clone()
+                    .fold(0u16, |t, c| t.wrapping_add(input.slots[c].agility));
+                match living.count() as u16 {
+                    0 => 0xffff,
+                    n => sum / n,
+                }
+            };
+            let theirs = average(foe);
+            if (own..own + 3).any(|c| v.alive(c) && input.slots[c].agility < theirs) {
+                s.plus(10);
+            }
+            // Compared with `$DB58`, which this handler never sets.
+            if average(own) < s.scratch.db58 {
+                s.plus(10);
+            }
+        }
+        // `$5739` scales the actor's index twice, so it compares against the
+        // stats of "slot 2·actor" (later slots read into the next array).
+        // The max MP test skips its increment.
+        0x5739 if id == 0x29 && class2(input) => {
+            let e = 2 * me;
+            let max_hp = v.word(0xdbb3, e);
+            s.scratch.db58 = v.word(0xdbd3, e);
+            let (attack, defense) = (v.word(0xdbe3, e), v.word(0xdbf3, e));
+            let count: usize = (foe..foe + 3)
+                .filter(|&c| v.alive(c))
+                .map(|c| {
+                    let m = &input.slots[c];
+                    usize::from(m.max_hp >= max_hp)
+                        + usize::from(m.attack >= attack)
+                        + usize::from(m.defense >= defense)
+                })
+                .sum();
+            if count >= 3 {
+                s.plus(20);
+            }
+        }
+        0x57FC if class2(input) && matches!(id, 0x1a | 0x1b | 0x76) => {
+            // `$DB58` keeps the max MP word's address.
+            s.scratch.db58 = 0xdbd3 + 2 * me as u16;
+            let m = &input.slots[me];
+            if m.max_mp / 10 < m.mp {
+                s.plus(10);
+            }
+        }
+        // Counts the opponents' wards, plus the actor's side flags once per
+        // living opponent.
+        0x5842 if id == 0x80 && class2(input) => {
+            let side = v.ram(0xdb00 + (me as u16 >> 2 & 1));
+            let count: u32 = (foe..foe + 3)
+                .filter(|&c| v.alive(c))
+                .map(|c| {
+                    (v.state(c, 1) & 0x3f).count_ones()
+                        + (v.state(c, 2) & 0x7f).count_ones()
+                        + (v.state(c, 3) & 0xc0).count_ones()
+                        + u32::from(v.state(c, 5) & 0xc0 != 0)
+                        + u32::from(v.state(c, 5) & 0x0c != 0)
+                        + u32::from(v.state(c, 6) & 0x40 != 0)
+                        + (side & 0x2c).count_ones()
+                })
+                .sum();
+            if count >= 3 {
+                s.plus(20);
+            }
+        }
+        0x593D if id == 0x83 && class2(input) => {
+            let listed = |c: usize| input.slots[c].skills.into_iter().take_while(|&k| k != 0xff);
+            let living = (own..own + 3).filter(|&c| v.alive(c));
+            let spells: usize = living
+                .clone()
+                .map(|c| {
+                    listed(c)
+                        .filter(|&k| k < 0x3a || matches!(k, 0xd5 | 0xda | 0xdc))
+                        .count()
+                })
+                .sum();
+            if living.count() >= spells {
+                let strong = |k: u8| matches!(k, 0x02 | 0x05 | 0x08 | 0x0b | 0x0e | 0x11..=0x13);
+                let known: usize = (foe..foe + 3)
+                    .filter(|&c| v.alive(c))
+                    .map(|c| listed(c).filter(|&k| strong(k)).count())
+                    .sum();
+                if known >= 2 {
+                    s.plus(20);
+                }
+            }
+        }
+        // Every opponent slot, down or absent too; the end-of-list `$FF`
+        // also matches, so any list shorter than 8 qualifies.
+        0x59F7
+            if class2(input)
+                && matches!(id, 0x26 | 0x7f)
+                && (foe..foe + 3).any(|c| {
+                    input.slots[c]
+                        .skills
+                        .iter()
+                        .any(|&k| matches!(k, 0xff | 0x4f | 0x59 | 0x5b | 0x64 | 0x65 | 0xd9))
+                }) =>
+        {
+            s.plus(10)
         }
         _ => {}
     }
@@ -683,7 +815,8 @@ const PORTED: &[u16] = &[
     0x4969, 0x4983, 0x499D, 0x49B7, 0x4A5C, 0x4A94, 0x4ACC, 0x4AF6, 0x4B3D, 0x4B8C, 0x4BCC, 0x4C13,
     0x4D56, 0x4DF9, 0x4E18, 0x4E36, 0x4E76, 0x4EB9, 0x4EE4, 0x4F2E, 0x4F61, 0x4F94, 0x4FB3, 0x4FD2,
     0x502C, 0x50BC, 0x5113, 0x5149, 0x51DA, 0x52DC, 0x536A, 0x53B6, 0x53DD, 0x5411, 0x5434, 0x5454,
-    0x5493, 0x54BE, 0x54E4, 0x551B, 0x55C4, 0x55D6, 0x55F6,
+    0x5493, 0x54BE, 0x54E4, 0x551B, 0x55C4, 0x55D6, 0x55F6, 0x5660, 0x5739, 0x57FC, 0x5842, 0x593D,
+    0x59F7,
 ];
 
 /// `$7865`: group `group`'s scripts for skill `id`, as the final `$DD26`
