@@ -239,11 +239,11 @@ fn field_recovery_targets_and_pagination_preserve_encounter_state() {
     assert_eq!(g.encounter_counter, 333);
     g.party[0].mp = 0;
     let before = g.party[1].hp;
-    g.use_skill(heal, 1, true);
+    g.cast_field_skill(heal, 1);
     assert_eq!(g.party[1].hp, before);
     g.party[0].mp = 50;
     g.party[1].ailments = Ailments::from_legacy(3, 0);
-    g.use_skill(antidote, 1, true);
+    g.cast_field_skill(antidote, 1);
     assert_eq!(g.party[1].ailments.to_legacy().0, 0);
     g.battle_message = "X".repeat(300);
     g.scene = Scene::Message;

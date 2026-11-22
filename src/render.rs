@@ -1114,7 +1114,7 @@ impl Canvas<'_> {
         if g.in_target_menu {
             self.targets(g, false);
         } else {
-            let skills = g.field_skills();
+            let skills = g.field_skill_list();
             let first = g.skill_choice.saturating_sub(5);
             for (row, &id) in skills.iter().skip(first).take(6).enumerate() {
                 let y = 40 + row as i32 * 12;
@@ -1125,7 +1125,7 @@ impl Canvas<'_> {
                 }
             }
             if skills.is_empty() {
-                self.ui_text(8, 48, "No field skills.");
+                self.ui_text(8, 48, "No skills.");
             }
         }
         self.ui_text(8, 128, "ENTER USE X BACK");

@@ -348,9 +348,12 @@ were not stored; format 5 preserves its older compact map. Writes use a temporar
 file followed by rename, and closing the title
 screen with no loaded party leaves the existing save intact.
 
-The native recovery menu uses learned healing, revival, and cure skills with the
-extracted MP costs and healing ranges. Revival success behavior and field skill
-restrictions still need comparison with the ROM. Long battle results are paged;
+The recovery menu follows the ROM's field skill menu (`src/recovery.rs`). It
+lists every learned skill, but only Heal, HealMore, HealAll, HealUs, HealUsAll,
+Vivify, Revive, Antidote, CurseOff, StepGuard, MapMagic and Whistle work.
+A cast that would change nothing costs no MP. Vivify fails half the time; Revive
+always works. StepGuard only sets its flag until damage floors are ported.
+Long battle results are paged;
 confirm each page before continuing.
 
 The shared LZ decoder in `tools/rom_lz.py` follows ROM0's indexed stream reader

@@ -1338,3 +1338,12 @@ Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original byte
 - **Rare breed**: `$16:$44DA` would swap in a random unowned species (chance `$C899` < 3, or < 14) and count `$D9E6`, but nothing calls or far-calls it, and `$D9E6` is never read (`$44D0` only clears it). It is dead code.
 - **Not ported**: the exact menu labels.
 - Battles read a party target's own `+$68` ranks (`PartyMonster::resistance_ranks`). These cover ailments, debuffs and physical-skill riders, so inherited resistances take effect.
+
+## Field skills (bank `$07`, effects `$14:$7BAC`/`$7D12`)
+
+Ported in `src/recovery.rs`; texts are bank `$41` page `$0E` (`FIELD_TEXT`).
+- The grid shows all learned skills (`$CAEA`). `$07:$5667` accepts `$2B`–`$31`, `$33`, `$36`, `$37`, `$38` and `$7E`; anything else prints "Cannot use now." (`$0E0A`). NumbOff and DeChaos are not field skills.
+- A cast prints `$0E00` (Whistle `$0E09`), then "But not enough MP!" (`$0E02`) when MP is short. `$14:$7BAC` then sets `$DA5E` = `$FF` when nothing would change, which prints "But nothing happens!" (`$0E01`) and skips the MP deduction at `$07:$5B1E`.
+- Checks: single heals need a living target below full HP; HealUs/HealUsAll need one such member; Vivify/Revive need a fallen target (`+$4A` bit 7); Antidote/CurseOff need a living target with bit 2/bit 0; StepGuard fails when `$C93E` bit 0 is set; Whistle needs a maze floor (`$C969`). MapMagic's check at `$7CE5` is reached by `jp z` and opens with `ret z` before any flag changes, so it never fails and `$0E08` is unreachable.
+- Effects: Heal 30 + r % 11, HealMore 75 + r % 16, HealUs 90 + r % 31 per living member, HealAll/HealUsAll full (`$1DFB` divides, `$22A0` caps). Vivify fails with `$0E05` when `$C899` bit 0 is set, otherwise clears `+$4A` and restores max / 2. Revive always restores full HP. HealUs lines (`$07:$5B94`–`$5C34`) name living members below full HP before the heal. StepGuard sets `$C93E` bit 0 (skips the damage-tile check `$01:$5E34`, cleared on floor load `$01:$4234`). MapMagic fills `$C950`. Whistle far-calls `$01:$0B` for an encounter.
+- Native: Vivify's bit comes from the native RNG; a 1-HP maximum revives at 1 rather than 0; StepGuard has no damage floors to block yet; the caster is the active monster rather than a chosen one.

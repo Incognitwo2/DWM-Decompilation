@@ -395,7 +395,7 @@ impl Game {
                 return;
             }
             Scene::FieldSkills => {
-                let skills = self.field_skills();
+                let skills = self.field_skill_list();
                 if cancel(key) {
                     if self.in_target_menu {
                         self.in_target_menu = false;
@@ -415,7 +415,7 @@ impl Game {
                     } else if down(key) {
                         self.target_choice = (self.target_choice + 1) % self.party.len();
                     } else if confirm(key) {
-                        self.use_skill(skills[self.skill_choice], self.target_choice, true);
+                        self.cast_field_skill(skills[self.skill_choice], self.target_choice);
                     }
                 } else if up(key) {
                     self.skill_choice = previous(self.skill_choice, skills.len());
@@ -423,11 +423,14 @@ impl Game {
                     self.skill_choice = (self.skill_choice + 1) % skills.len();
                 } else if confirm(key) {
                     let id = skills[self.skill_choice];
-                    if SKILLS[id].target_mode == 0x21 && self.party.len() > 1 {
+                    if crate::recovery::FIELD_USABLE.contains(&id)
+                        && crate::recovery::needs_target(id)
+                        && self.party.len() > 1
+                    {
                         self.in_target_menu = true;
                         self.target_choice = self.active_index;
                     } else {
-                        self.use_skill(id, self.active_index, true);
+                        self.cast_field_skill(id, self.active_index);
                     }
                 }
                 return;
@@ -596,7 +599,7 @@ impl Game {
             return;
         }
         if matches!(self.scene, Scene::Farm | Scene::Dungeon) && key == b'h' as i32 {
-            if self.field_skills().is_empty() {
+            if self.field_skill_list().is_empty() {
                 self.status = "NO RECOVERY SKILLS. P CHANGES MONSTER.".into();
                 self.battle_message = "No field skills. Choose another monster with INFO.".into();
                 self.return_scene = self.scene;
