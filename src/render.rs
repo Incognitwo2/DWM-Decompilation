@@ -1118,51 +1118,72 @@ impl Canvas<'_> {
         self.ui_text(8, 128, "ENTER USE X BACK");
     }
     fn breeding(&mut self, g: &Game) {
-        self.menu_background(if g.breed_phase == 2 {
-            "OFFSPRING"
-        } else {
-            "BREED"
+        use crate::breeding::{MENU_ITEMS, phase};
+        self.menu_background(match g.breed_phase {
+            phase::PICK_EGG | phase::HATCH_OFFER | phase::TAKE_ALONG => "EGG",
+            phase::MENU => "SHRINE",
+            _ => "BREED",
         });
-        if g.breed_phase < 2 {
-            self.ui_text(
-                8,
-                24,
-                if g.breed_phase == 0 {
-                    "First parent?"
-                } else {
-                    "Second parent?"
-                },
-            );
-            for (i, m) in g.party.iter().enumerate() {
-                let y = 48 + i as i32 * 24;
-                self.ui_text(
-                    16,
-                    y,
-                    format!("{} +{}", truncate(m.display_name(), 11), m.plus),
-                );
-                self.ui_text(
-                    16,
-                    y + 8,
-                    format!("L{} {}", m.level, if m.female { "FEMALE" } else { "MALE" }),
-                );
-                if i == g.breed_cursor {
+        let reading = g.breed_page + 1 < g.breed_pages.len();
+        if !reading {
+            let choices = g.breed_choices();
+            let first = g.breed_cursor.saturating_sub(3);
+            for (row, &i) in choices.iter().enumerate().skip(first).take(4) {
+                let y = 24 + (row - first) as i32 * 16;
+                if g.breed_phase == phase::MENU {
+                    self.ui_text(16, y, MENU_ITEMS[i]);
+                } else if let Some(m) = g.roster_get(i) {
+                    let place = if i < g.party.len() { "" } else { "F " };
+                    self.ui_text(16, y, format!("{place}{}", truncate(m.display_name(), 11)));
+                    self.ui_text(
+                        16,
+                        y + 8,
+                        if m.egg {
+                            format!("+{}", m.plus)
+                        } else {
+                            format!(
+                                "L{} +{} {}",
+                                m.level,
+                                m.plus,
+                                if m.female { "F" } else { "M" }
+                            )
+                        },
+                    );
+                }
+                if row == g.breed_cursor {
                     self.ui_text(8, y, ">");
                 }
             }
-        } else if let (Some(a), Some(b), Some(result)) =
-            (g.breed_parent_a, g.breed_parent_b, g.breed_result)
-        {
-            self.ui_text(8, 32, truncate(g.party[a].display_name(), 16));
-            self.ui_text(
-                8,
-                48,
-                format!("+ {}", truncate(g.party[b].display_name(), 14)),
-            );
-            self.ui_text(8, 72, format!("> {}", truncate(species(result).name, 14)));
-            self.ui_text(8, 88, format!("L1 +{}", g.breed_plus));
-            self.ui_text(8, 112, "Parents leave.");
+            if g.breed_question() {
+                for (row, label) in ["YES", "NO"].iter().enumerate() {
+                    let y = 56 + row as i32 * 16;
+                    self.ui_text(120, y, label);
+                    if row == g.breed_cursor {
+                        self.ui_text(112, y, ">");
+                    }
+                }
+            }
+            if g.breed_phase == phase::RECORD
+                && let (Some(a), Some(b), Some(result)) = (
+                    g.breed_parent_a.and_then(|i| g.roster_get(i)),
+                    g.breed_parent_b.and_then(|i| g.roster_get(i)),
+                    g.breed_result,
+                )
+            {
+                self.ui_text(8, 24, truncate(a.display_name(), 12));
+                self.ui_text(8, 40, format!("+ {}", truncate(b.display_name(), 10)));
+                if g.caught_species.get(result).copied().unwrap_or(false) {
+                    self.ui_text(8, 64, format!("> {}", truncate(species(result).name, 10)));
+                }
+                self.ui_text(8, 80, format!("+{}", g.breed_plus));
+            }
         }
-        self.ui_text(8, 128, "ENTER OK X BACK");
+        self.window(0, 96, 20, 6);
+        if let Some(page) = g.breed_pages.get(g.breed_page) {
+            for (row, line) in page.lines().take(3).enumerate() {
+                self.ui_text(8, 104 + row as i32 * 12, truncate(line, 18));
+            }
+        }
     }
 }
 fn truncate(text: &str, n: usize) -> String {

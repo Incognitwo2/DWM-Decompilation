@@ -30,6 +30,7 @@ pub mod camera;
 pub mod gates;
 
 pub mod arena;
+pub mod breeding;
 pub mod formation;
 pub mod skill_effects;
 

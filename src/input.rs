@@ -318,7 +318,9 @@ impl Game {
                         }
                     } else {
                         let i = self.storage_choice - self.party.len();
-                        if self.party.len() < 3 {
+                        if self.reserve[i].egg {
+                            // Eggs stay at the farm until hatched.
+                        } else if self.party.len() < 3 {
                             self.party.push(self.reserve.remove(i));
                             if self.story.enabled && self.party.len() == 1 {
                                 self.story.set_flag(7, true);
@@ -431,50 +433,14 @@ impl Game {
                 return;
             }
             Scene::Breeding => {
-                if cancel(key) {
-                    if self.breed_phase == 0 {
-                        self.scene = Scene::Farm;
-                    } else {
-                        self.breed_phase -= 1;
-                        if self.breed_phase == 0 {
-                            self.breed_cursor = 0;
-                        } else if Some(self.breed_cursor) == self.breed_parent_a {
-                            self.breed_cursor = (self.breed_cursor + 1) % self.party.len();
-                        }
-                    }
-                    return;
-                }
-                if up(key) {
-                    self.breed_cursor = previous(self.breed_cursor, self.party.len());
-                    if self.breed_phase == 1 && Some(self.breed_cursor) == self.breed_parent_a {
-                        self.breed_cursor = previous(self.breed_cursor, self.party.len());
-                    }
+                let step = if up(key) {
+                    -1
                 } else if down(key) {
-                    self.breed_cursor = (self.breed_cursor + 1) % self.party.len();
-                    if self.breed_phase == 1 && Some(self.breed_cursor) == self.breed_parent_a {
-                        self.breed_cursor = (self.breed_cursor + 1) % self.party.len();
-                    }
-                } else if confirm(key) {
-                    match self.breed_phase {
-                        0 => {
-                            self.breed_parent_a = Some(self.breed_cursor);
-                            self.breed_phase = 1;
-                            self.breed_cursor =
-                                usize::from(self.breed_cursor == 0 && self.party.len() > 1);
-                        }
-                        1 => {
-                            self.breed_parent_b = Some(self.breed_cursor);
-                            let (id, plus) = self.resolve_breeding(
-                                self.party[self.breed_parent_a.unwrap()].species,
-                                self.party[self.breed_cursor].species,
-                            );
-                            self.breed_result = Some(id);
-                            self.breed_plus = plus;
-                            self.breed_phase = 2;
-                        }
-                        _ => self.complete_breeding(),
-                    }
-                }
+                    1
+                } else {
+                    0
+                };
+                self.breeding_key(confirm(key), cancel(key), step);
                 return;
             }
             Scene::Arena => {
@@ -635,17 +601,8 @@ impl Game {
             return;
         }
         if self.scene == Scene::Farm && !self.story.enabled && key == b'b' as i32 {
-            if self.party.len() < 2 {
-                self.status = "TWO MONSTERS ARE NEEDED TO BREED.".into();
-                self.battle_message = "Two monsters are needed to breed.".into();
-                self.return_scene = self.scene;
-                self.scene = Scene::Message;
-            } else {
-                self.scene = Scene::Breeding;
-                self.breed_phase = 0;
-                self.breed_cursor = 0;
-                self.status.clear();
-            }
+            self.open_breeding(Scene::Farm);
+            self.status.clear();
         } else if key == b'p' as i32 && matches!(self.scene, Scene::Farm | Scene::Dungeon) {
             self.return_scene = self.scene;
             self.party_choice = self.active_index;

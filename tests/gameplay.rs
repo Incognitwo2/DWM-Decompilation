@@ -807,24 +807,49 @@ fn learned_skills_breeding_and_growth_survive_migration() {
     g.recruit_monster(12, &mut String::new());
     g.party[1].level = 20;
     g.party[1].learned_skills[0] = skill("Antidote");
+    g.party[0].female = false;
+    g.party[1].female = true;
+    // A third member stays, so breeding does not empty the party (`$6F6`).
+    g.party.push(g.party[0].clone());
+    g.set_gold(1000);
     g.handle_key(b'b'.into());
     assert_eq!(g.scene, Scene::Breeding);
-    g.handle_key(13);
-    g.handle_key(13);
-    assert_eq!(g.breed_phase, 2);
+    let read = |g: &mut dwm_port::game::Game| {
+        while g.breed_page + 1 < g.breed_pages.len() {
+            g.handle_key(13);
+        }
+    };
+    g.handle_key(13); // BREED
+    g.handle_key(13); // first parent
+    g.handle_key(13); // second parent
+    read(&mut g);
+    assert_eq!(g.breed_phase, dwm_port::breeding::phase::RECORD);
     let expected = g.breed_result.unwrap();
     let plus = g.breed_plus;
-    g.handle_key(13);
-    assert_eq!(g.party.len(), 1);
-    let child = &g.party[0];
+    g.handle_key(13); // record the event: the egg goes to the farm
+    read(&mut g);
+    assert!(g.reserve.last().unwrap().egg);
+    g.handle_key(13); // hatch now
+    read(&mut g);
+    g.handle_key(13); // take it along
+    assert_eq!(g.party.len(), 2);
+    let child = &g.party[1];
+    assert!(!child.egg);
     assert_eq!(child.species, expected);
     assert_eq!(child.plus, plus);
     assert_eq!(child.level, 1);
     assert!(child.learned_skills.contains(&43));
-    assert!(child.learned_skills.contains(&skill("Antidote")));
+    // Antidote needs level 5 (`$06:$50E0`): it waits as a candidate.
+    assert!(!child.learned_skills.contains(&skill("Antidote")));
+    assert!(
+        child
+            .skill_candidates
+            .unwrap()
+            .contains(&(skill("Antidote") as u8))
+    );
     assert!(g.caught_species[expected]);
     assert_eq!(resume(&g).party, g.party);
-    let m = &mut g.party[0];
+    let m = &mut g.party[1];
     let initial = m.stats;
     m.max_level = 99;
     let message = m.grant_experience(1_000_000);

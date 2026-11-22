@@ -1,0 +1,255 @@
+mod common;
+use common::*;
+use dwm_port::{
+    breeding::{self, phase},
+    game::*,
+};
+
+fn parent(eid: usize, female: bool, level: i32) -> PartyMonster {
+    let mut m = PartyMonster::from_enemy(eid);
+    m.female = female;
+    m.level = level;
+    m
+}
+fn read(g: &mut Game) {
+    while g.breed_page + 1 < g.breed_pages.len() {
+        g.breeding_key(true, false, 0);
+    }
+}
+fn text(g: &Game) -> String {
+    g.breed_pages.join(" ").replace('\n', " ")
+}
+/// Moves the cursor to `index` in the current list and confirms.
+fn pick(g: &mut Game, index: usize) {
+    read(g);
+    while g.breed_cursor != index {
+        g.breeding_key(false, false, 1);
+    }
+    g.breeding_key(true, false, 0);
+}
+fn answer(g: &mut Game, yes: bool) {
+    pick(g, usize::from(!yes));
+}
+fn shrine() -> (Game, TestDir) {
+    let (mut g, dir) = new_game();
+    let filler = g.party[0].clone();
+    g.party = vec![parent(2, false, 20), parent(12, true, 15), filler];
+    g.reserve.clear();
+    g.open_breeding(Scene::Farm);
+    (g, dir)
+}
+
+#[test]
+fn shrine_lays_an_egg_and_hatches_it_for_a_fee() {
+    let (mut g, _dir) = shrine();
+    let (a, b) = (g.party[0].clone(), g.party[1].clone());
+    assert!(text(&g).contains("What can I do for you?"));
+    pick(&mut g, 0); // BREED
+    assert!(text(&g).contains("pedigree"));
+    pick(&mut g, 0);
+    assert!(text(&g).contains("breed with"));
+    pick(&mut g, 0); // the second entry is the mother once the father is hidden
+    read(&mut g);
+    assert_eq!(g.breed_phase, phase::RECORD);
+    let result = g.breed_result.unwrap();
+    let plus = breeding::offspring_plus(a.plus, b.plus, a.level, b.level);
+    assert_eq!(
+        g.breed_plus,
+        breeding::resolve(a.species, b.species, plus).1
+    );
+    answer(&mut g, true);
+    // The parents are gone and the egg waits at the farm.
+    assert_eq!(g.party.len(), 1);
+    let egg = g.reserve.last().unwrap().clone();
+    assert!(egg.egg);
+    assert_eq!(egg.display_name(), "Egg");
+    assert_eq!((egg.species, egg.level, egg.wild), (result, 1, 0));
+    assert_eq!(egg.parents, [a.species as u8, b.species as u8]);
+    for i in 0..6 {
+        assert_eq!(
+            egg.stats.values()[i],
+            breeding::inherited_stat(a.stats.values()[i], b.stats.values()[i], 0)
+        );
+    }
+    for i in 0..4 {
+        assert_eq!(
+            egg.tendencies[i],
+            breeding::inherited_tendency(a.tendencies[i], b.tendencies[i])
+        );
+    }
+    assert_eq!(
+        egg.max_level,
+        (species(result).level_cap + 2 * egg.plus).clamp(2, 99)
+    );
+    assert!(g.caught_species[result]);
+    read(&mut g);
+    assert!(text(&g).contains("Costs"));
+    // Decline: "Then I'll send the egg to the farm!"
+    answer(&mut g, false);
+    assert!(text(&g).contains("send the egg"));
+    read(&mut g);
+    g.breeding_key(true, false, 0);
+    assert_eq!(g.breed_phase, phase::MENU);
+    // Hatching it later needs (plus + 1) × 10 gold.
+    g.set_gold(0);
+    pick(&mut g, 1); // HATCH EGG
+    assert!(text(&g).contains("Which egg"));
+    pick(&mut g, 0);
+    answer(&mut g, true);
+    assert!(text(&g).contains("enough money"));
+    assert!(g.reserve.last().unwrap().egg);
+    g.breeding_key(true, false, 0);
+    let fee = breeding::hatch_fee(egg.plus);
+    g.set_gold(fee + 7);
+    pick(&mut g, 1);
+    pick(&mut g, 0);
+    answer(&mut g, true);
+    assert_eq!(g.gold(), 7);
+    read(&mut g);
+    assert!(text(&g).contains("with you now?"));
+    let born = g.reserve.last().unwrap();
+    assert!(!born.egg);
+    assert!(born.learned_skills.iter().all(|&s| s == 255 || s < 218));
+    // Keep it at the farm, then leave the shrine.
+    answer(&mut g, false);
+    assert!(text(&g).contains("to the farm"));
+    g.breeding_key(true, false, 0);
+    g.breeding_key(false, true, 0);
+    assert_eq!(g.scene, Scene::Message);
+    assert!(g.battle_message.contains("ultimate monsters"));
+}
+
+#[test]
+fn shrine_checks_age_gender_and_the_party() {
+    let (mut g, _dir) = shrine();
+    g.party[1].level = 9;
+    pick(&mut g, 0);
+    pick(&mut g, 1);
+    assert_eq!(g.breed_phase, phase::NOTICE);
+    assert!(text(&g).contains("not old enough"));
+    g.breeding_key(true, false, 0);
+    assert_eq!(g.breed_phase, phase::PICK_FIRST);
+    g.party[1].level = 10;
+    g.party[1].female = false;
+    pick(&mut g, 0);
+    pick(&mut g, 0);
+    assert!(text(&g).contains("same gender"));
+    g.breeding_key(true, false, 0);
+    assert_eq!(g.breed_phase, phase::PICK_SECOND);
+    // With only the two parents travelling, the party would be empty.
+    g.party[1].female = true;
+    g.party.truncate(2);
+    pick(&mut g, 0);
+    assert!(text(&g).contains("no monsters left"));
+    // A farm monster can be bred instead.
+    g.breeding_key(true, false, 0);
+    g.breeding_key(false, true, 0);
+    g.reserve.push(parent(12, true, 30));
+    pick(&mut g, 0);
+    pick(&mut g, 1);
+    read(&mut g);
+    assert_eq!(g.breed_phase, phase::RECORD);
+    answer(&mut g, true);
+    assert_eq!(g.party.len(), 1);
+    assert_eq!(g.reserve.len(), 1);
+    assert!(g.reserve[0].egg);
+}
+
+#[test]
+fn hatched_monster_joins_or_swaps_into_a_full_party() {
+    let (mut g, _dir) = shrine();
+    g.reserve.push(parent(12, true, 30));
+    g.reserve.push(parent(2, false, 30));
+    g.set_gold(10_000);
+    pick(&mut g, 0);
+    let farm = g.party.len();
+    pick(&mut g, farm);
+    pick(&mut g, farm);
+    read(&mut g);
+    answer(&mut g, true);
+    answer(&mut g, true);
+    // The party is full: "Send which one to the farm?"
+    answer(&mut g, true);
+    assert_eq!(g.breed_phase, phase::SEND_WHICH);
+    let leaving = g.party[1].clone();
+    pick(&mut g, 1);
+    assert!(text(&g).contains("sent"));
+    assert!(!g.party[1].egg);
+    assert_eq!(g.party[1].level, 1);
+    assert!(g.reserve.contains(&leaving));
+}
+
+#[test]
+fn eggs_stay_at_the_farm_and_breeding_state_survives_saves() {
+    let (mut g, _dir) = shrine();
+    pick(&mut g, 0);
+    pick(&mut g, 0);
+    pick(&mut g, 0);
+    read(&mut g);
+    answer(&mut g, true);
+    // Storage refuses to move the egg into the party.
+    g.scene = Scene::Storage;
+    g.storage_choice = g.party.len();
+    g.handle_key(13);
+    assert!(g.reserve.iter().any(|m| m.egg));
+    assert!(g.party.iter().all(|m| !m.egg));
+    g.save_game();
+    let loaded = resume(&g);
+    assert_eq!(loaded.reserve, g.reserve);
+    let egg = loaded.reserve.iter().find(|m| m.egg).unwrap();
+    assert!(egg.resistances.is_some() && egg.skill_candidates.is_some());
+    // A save without the breeding trailer loads species defaults.
+    let text = g.encode_save();
+    let old: String = text
+        .lines()
+        .filter(|l| !l.starts_with("BREED"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut legacy = Game::default();
+    legacy.decode_save(&old).unwrap();
+    let m = legacy.reserve.last().unwrap();
+    assert!(!m.egg && m.resistances.is_none() && m.skill_candidates.is_none());
+    assert_eq!(m.parents, [255; 2]);
+    assert_eq!(m.resistance(3), species(m.species).resistances[3]);
+    // An egg in the travelling party is rejected.
+    let mut bad = Game::default();
+    let mut tampered = g.clone();
+    tampered.party[0].egg = true;
+    assert!(bad.decode_save(&tampered.encode_save()).is_err());
+}
+
+#[test]
+fn learner_upgrades_in_place_and_uses_candidates() {
+    let blaze = skill("Blaze");
+    let blazemore = skill("Blazemore");
+    let mut m = PartyMonster {
+        level: 13,
+        stats: dwm_port::data::Stats {
+            hp: 200,
+            mp: 200,
+            attack: 200,
+            defense: 200,
+            agility: 200,
+            intelligence: 200,
+        },
+        learned_skills: [blaze, 255, 255, 255, 255, 255, 255, 255],
+        skill_candidates: Some([255; 25]),
+        ..PartyMonster::default()
+    };
+    m.learn_eligible_skills();
+    assert!(m.learned_skills.contains(&blazemore));
+    assert!(!m.learned_skills.contains(&blaze));
+    let heal = skill("Heal");
+    let mut candidates = [255; 25];
+    candidates[4] = heal as u8;
+    m.skill_candidates = Some(candidates);
+    m.learn_eligible_skills();
+    // Heal is learned from the list, then upgraded to HealMore in place.
+    assert!(
+        m.learned_skills.contains(&skill("HealMore")),
+        "{:?}",
+        m.learned_skills
+    );
+    assert!(!m.learned_skills.contains(&heal));
+    assert!(!m.skill_candidates.unwrap().contains(&(heal as u8)));
+}

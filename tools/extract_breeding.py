@@ -13,6 +13,13 @@ SPECIAL_COUNT = 825
 SPECIES_COUNT = 221
 SPECIAL_OFFSET = 0x16 * 0x4000 + 0x4B30 - 0x4000
 FAMILY_OFFSET = 0x16 * 0x4000 + 0x4974 - 0x4000
+# $16:$44A3/$4838 map a skill to the first skill of its line before adding it to
+# an offspring's 25 candidates; $14:$47C7 reads the identical table at $491D.
+SKILL_LINE_OFFSET = 0x16 * 0x4000 + 0x4874 - 0x4000
+SKILL_LINE_MIRROR = 0x14 * 0x4000 + 0x491D - 0x4000
+# $16:$414D: an offspring is female when the RNG byte is below this entry.
+GENDER_OFFSET = 0x16 * 0x4000 + 0x44CC - 0x4000
+GENDER_THRESHOLDS = (0x00, 0x1A, 0x80, 0xD6)
 FAMILY_NAMES = ("Slime", "Dragon", "Beast", "Flying", "Plant", "Bug", "Devil", "Zombie", "Material", "Boss")
 
 
@@ -97,12 +104,24 @@ def main() -> int:
         raise ValueError(f"unexpected family table shape: {recipe_count} recipes, "
                          f"{separator_count} separators")
 
+    skill_lines = list(rom[SKILL_LINE_OFFSET:SKILL_LINE_OFFSET + 256])
+    if bytes(skill_lines) != rom[SKILL_LINE_MIRROR:SKILL_LINE_MIRROR + 256]:
+        raise ValueError("skill line tables at $16:$4874 and $14:$491D differ")
+    if any(base != 0xFF and skill_lines[base] != base for base in skill_lines):
+        raise ValueError("a skill line base does not map to itself")
+    if tuple(rom[GENDER_OFFSET:GENDER_OFFSET + 4]) != GENDER_THRESHOLDS:
+        raise ValueError("offspring gender thresholds differ from $16:$44CC")
+
     document = {
         "source_rom_md5": md5,
         "tables": {
             "special": {"bank": 0x16, "address": "0x4B30", "entry_size": 5, "count": len(special)},
             "family": {"bank": 0x16, "address": "0x4974", "entry_size": 2, "slots_including_terminator": len(family)},
+            "skill_line_base": {"bank": 0x16, "address": "0x4874", "entry_size": 1, "count": 256},
+            "gender_thresholds": {"bank": 0x16, "address": "0x44CC", "entry_size": 1, "count": 4},
         },
+        "skill_line_base": skill_lines,
+        "gender_thresholds": list(GENDER_THRESHOLDS),
         "special_recipes": special,
         "family_recipes": family,
     }

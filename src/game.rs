@@ -262,6 +262,16 @@ pub struct PartyMonster {
     pub wild: u8,
     /// Battle-long protective states.
     pub wards: Wards,
+    /// Roster `+$31`: up to 25 skill-line candidates that `$06:$4F9A` may
+    /// teach without prerequisites. `None` is the creation default
+    /// (`$14:$42AD`): the species skills minus lines already learned.
+    pub skill_candidates: Option<[u8; 25]>,
+    /// Roster `+$68` resistance ranks; `None` uses the species row.
+    pub resistances: Option<[u8; 27]>,
+    /// Roster `+$63`: an unhatched egg waiting at the farm.
+    pub egg: bool,
+    /// Roster `+$15/+$16`: father and mother species, `255` when unknown.
+    pub parents: [u8; 2],
 }
 impl Default for PartyMonster {
     fn default() -> Self {
@@ -294,6 +304,10 @@ impl Default for PartyMonster {
             tendencies: [0x80; 4],
             wild: 0,
             wards: Wards::default(),
+            skill_candidates: None,
+            resistances: None,
+            egg: false,
+            parents: [255; 2],
         }
     }
 }
@@ -305,7 +319,9 @@ pub fn enemy_tendencies(eid: usize) -> [u8; 4] {
 }
 impl PartyMonster {
     pub fn display_name(&self) -> &str {
-        if self.nickname.is_empty() {
+        if self.egg {
+            "Egg"
+        } else if self.nickname.is_empty() {
             species(self.species).name
         } else {
             &self.nickname
@@ -354,43 +370,10 @@ impl PartyMonster {
         self.battle_agility = self.stats.agility;
         self.wards = Wards::default();
     }
+    /// `$06:$4F9A`, repeated until nothing new is learnable
+    /// ([`crate::breeding::learn_skills`]).
     pub fn learn_eligible_skills(&mut self) {
-        loop {
-            let mut learned = false;
-            for id in species(self.species).skills {
-                if id >= 218 || self.learned_skills.contains(&id) {
-                    continue;
-                }
-                let skill = SKILLS[id];
-                if skill.learn_level == 255 || self.level < skill.learn_level {
-                    continue;
-                }
-                if !self
-                    .stats
-                    .values()
-                    .iter()
-                    .zip(skill.minimum_stats)
-                    .all(|(&a, b)| a >= b)
-                {
-                    continue;
-                }
-                if !skill
-                    .prerequisites
-                    .iter()
-                    .take_while(|&&p| p != 255)
-                    .all(|p| self.learned_skills.contains(p))
-                {
-                    continue;
-                }
-                if let Some(slot) = self.learned_skills.iter_mut().find(|s| **s == 255) {
-                    *slot = id;
-                    learned = true;
-                }
-            }
-            if !learned {
-                break;
-            }
-        }
+        crate::breeding::learn_skills(self);
     }
     pub fn grant_experience(&mut self, amount: i32) -> String {
         self.gain_experience(amount, true)
@@ -549,6 +532,13 @@ pub struct Game {
     pub breed_parent_b: Option<usize>,
     pub breed_result: Option<usize>,
     pub breed_plus: i32,
+    /// Pages of the current breeding text and the one shown.
+    pub breed_pages: Vec<String>,
+    pub breed_page: usize,
+    /// Phase a breeding notice returns to.
+    pub breed_next: usize,
+    /// Farm index of the egg or newborn being handled.
+    pub breed_egg: Option<usize>,
     pub in_skill_menu: bool,
     pub in_target_menu: bool,
     pub dungeon_depth: i32,
@@ -631,6 +621,10 @@ impl Default for Game {
             breed_parent_b: None,
             breed_result: None,
             breed_plus: 0,
+            breed_pages: Vec::new(),
+            breed_page: 0,
+            breed_next: 0,
+            breed_egg: None,
             in_skill_menu: false,
             in_target_menu: false,
             dungeon_depth: 1,
@@ -1098,7 +1092,7 @@ impl Game {
                     result.push_str(&upper(&m));
                 }
             }
-            for monster in &mut self.reserve {
+            for monster in self.reserve.iter_mut().filter(|m| !m.egg) {
                 monster.grant_farm_experience(farm);
             }
         }
@@ -1132,111 +1126,6 @@ impl Game {
             self.try_post_battle_join(self.enemy_id, result);
             self.return_scene = Scene::Dungeon;
         }
-        self.save_game();
-    }
-    pub fn resolve_breeding(&self, p1: usize, p2: usize) -> (usize, i32) {
-        let a = &self.party[self.breed_parent_a.unwrap()];
-        let b = &self.party[self.breed_parent_b.unwrap()];
-        let sum = a.level + b.level;
-        let plus = (a.plus.max(b.plus)
-            + 1
-            + if sum >= 100 {
-                4
-            } else if sum >= 76 {
-                3
-            } else if sum >= 60 {
-                2
-            } else if sum >= 40 {
-                1
-            } else {
-                0
-            })
-        .min(99);
-        let families = [
-            "Slime", "Dragon", "Beast", "Flying", "Plant", "Bug", "Devil", "Zombie", "Material",
-            "Boss",
-        ];
-        let family = |id| {
-            0xf0 + families
-                .iter()
-                .position(|f| *f == species(id).family)
-                .unwrap_or(9)
-        };
-        let (f1, f2) = (family(p1), family(p2));
-        for r in SPECIAL_RECIPES {
-            if (r.parent1 == p1 || r.parent1 == f1)
-                && (r.parent2 == p2 || r.parent2 == f2)
-                && r.minimum_plus as i32 <= plus
-            {
-                return (r.result, (plus + r.plus_modifier as i32).min(99));
-            }
-        }
-        for matcher in [p2, f2] {
-            let mut last = None;
-            for (i, r) in FAMILY_RECIPES
-                .iter()
-                .enumerate()
-                .take(FAMILY_RECIPES.len() - 1)
-            {
-                if r.parent1 < 0 || r.parent2 != matcher as i32 {
-                    continue;
-                }
-                if r.parent1 == p1 as i32 {
-                    return (i, plus);
-                }
-                if r.parent1 == f1 as i32 {
-                    last = Some(i);
-                }
-            }
-            if let Some(i) = last {
-                return (i, plus);
-            }
-        }
-        (p1, plus)
-    }
-    pub fn complete_breeding(&mut self) {
-        let (Some(a), Some(b), Some(result)) =
-            (self.breed_parent_a, self.breed_parent_b, self.breed_result)
-        else {
-            return;
-        };
-        let (pa, pb) = (self.party[a].clone(), self.party[b].clone());
-        let mut values = [0; 6];
-        for (i, v) in values.iter_mut().enumerate() {
-            *v = ((pa.stats.values()[i] + pb.stats.values()[i]) >> 2).clamp(1, STAT_CAPS[i]);
-        }
-        let mut child = PartyMonster {
-            species: result,
-            stats: Stats::from_values(values),
-            hp: values[0],
-            mp: values[1],
-            plus: self.breed_plus,
-            max_level: (species(result).level_cap + 2 * self.breed_plus).clamp(2, 99),
-            female: self.roll_female(result),
-            ..PartyMonster::default()
-        };
-        for id in pa.learned_skills.into_iter().chain(pb.learned_skills) {
-            if id == 255 || child.learned_skills.contains(&id) {
-                continue;
-            }
-            if let Some(slot) = child.learned_skills.iter_mut().find(|s| **s == 255) {
-                *slot = id;
-            }
-        }
-        child.learn_eligible_skills();
-        self.caught_species[result] = true;
-        self.party = self
-            .party
-            .drain(..)
-            .enumerate()
-            .filter_map(|(i, p)| if i != a && i != b { Some(p) } else { None })
-            .collect();
-        self.party.push(child);
-        self.active_index = self.party.len() - 1;
-        self.party_choice = self.active_index;
-        self.battle_message = format!("THE EGG HATCHED INTO {}.", upper(species(result).name));
-        self.scene = Scene::Message;
-        self.return_scene = Scene::Farm;
         self.save_game();
     }
 }

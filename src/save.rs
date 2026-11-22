@@ -333,6 +333,37 @@ impl Game {
             }
             s.push('\n');
         }
+        // Optional breeding trailer (roster `+$63`, `+$15/+$16`, `+$68`,
+        // `+$31`): egg flag, parents, then resistances and candidates as
+        // comma lists or `-` for the species defaults.
+        let bred = |m: &&PartyMonster| {
+            m.egg
+                || m.parents != [255; 2]
+                || m.resistances.is_some()
+                || m.skill_candidates.is_some()
+        };
+        if roster.iter().any(bred) {
+            s.push_str("BREED");
+            let list = |values: Option<&[u8]>| {
+                values.map_or_else(
+                    || "-".to_string(),
+                    |v| v.iter().map(u8::to_string).collect::<Vec<_>>().join(","),
+                )
+            };
+            for m in &roster {
+                write!(
+                    s,
+                    " {} {} {} {} {}",
+                    u8::from(m.egg),
+                    m.parents[0],
+                    m.parents[1],
+                    list(m.resistances.as_ref().map(|r| &r[..])),
+                    list(m.skill_candidates.as_ref().map(|c| &c[..])),
+                )
+                .unwrap();
+            }
+            s.push('\n');
+        }
         s
     }
     pub fn save_game(&self) {
@@ -760,6 +791,38 @@ impl Game {
                 join.monster.wild = r.bounded(0, 255)? as u8;
             }
         }
+        if r.0.clone().next() == Some("BREED") {
+            r.get::<String>()?;
+            fn list<const N: usize>(token: &str, max: u8) -> Result<Option<[u8; N]>, String> {
+                if token == "-" {
+                    return Ok(None);
+                }
+                let mut out = [0u8; N];
+                let mut values = token.split(',');
+                for slot in &mut out {
+                    let value: u8 = values
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("Invalid breeding list")?;
+                    if value > max && value != 255 {
+                        return Err("Invalid breeding value".into());
+                    }
+                    *slot = value;
+                }
+                if values.next().is_some() {
+                    return Err("Invalid breeding list".into());
+                }
+                Ok(Some(out))
+            }
+            for monster in &mut roster {
+                monster.egg = r.bounded(0, 1)? != 0;
+                for parent in &mut monster.parents {
+                    *parent = r.bounded(0, 255)? as u8;
+                }
+                monster.resistances = list(&r.get::<String>()?, 3)?;
+                monster.skill_candidates = list(&r.get::<String>()?, 254)?;
+            }
+        }
         if self.story.get(0xf7f2) == 0
             && self
                 .planned_actions
@@ -819,6 +882,9 @@ impl Game {
         }
         for m in &roster {
             self.caught_species[m.species] = true;
+        }
+        if roster.iter().take(count).any(|m| m.egg) {
+            return Err("An egg cannot travel in the party".into());
         }
         self.reserve = roster.split_off(count);
         self.party = roster;

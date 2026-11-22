@@ -1267,3 +1267,13 @@ pickup, `C92D=7`). The next floor's NPC keep rule reads `C92D`. Exploration
 codes 5/6 (`$0B:$46DA`), special rooms (`$16:$5C1C`), and NPC sprites and
 movement are not yet ported. Kind 8 (sub-kind `$FF`) gives a native "nothing"
 message in place of text `$0217`.
+
+## Breeding (bank `$16`, shrine menu `$0A:$4BC3`)
+
+Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original bytes against the native rules.
+- **Egg record** `$16:$4015`: word stats are (father + mother) / 4 plus 2% per foreign ancestor (`$41B8`/`$4313`; 0 natively), never 0. Tendencies are (a + b) / 2 (`$41FF`). The high byte uses `add` rather than `adc`, so sums above 255 wrap. Level 1, cap = species cap + 2 × plus, clamped to 2..99. The species is marked owned when the egg is made (`$4092`). Gender comes from `$44CC`.
+- **Resistances** `$4360`: start from the offspring species row and may rise with the parents' summed ranks. Each chance is "16-bit RNG mod n < plus".
+- **Skills**: 25 candidates (roster `+$31`) built from the line bases (`$4874` = `$14:$491D`) of the child, father and mother species skills, then both parents' learned skills. The newborn starts with no learned skills.
+- **Learner** `$06:$4F9A` (called from `$51:$5764`): picks a candidate, or a skill whose prerequisites are all known. A single-prerequisite upgrade replaces its prerequisite in place. Unverified: the ROM tests level + 1, and the native port keeps level ≥ requirement.
+- **Flow** (`$0D:$5D28`, texts `$6F0`–`$70E`): parents must be level 10+ (`$0A:$505F`) and of opposite gender, and the party may not be emptied. The egg goes to the farm. Hatching costs (plus + 1) × 10 G (`$04:$6FFB`). Event `$3A` → `$16:$474A` clears the egg flag and WLD.
+- **Not ported**: naming the newborn, NPC breeding (menu 5), the "rare breed" `$D9E6` path, the exact menu labels, and use of per-monster resistances in battle (`PartyMonster::resistance` exists; battle.rs still reads the species row).

@@ -619,10 +619,7 @@ impl Game {
                     self.scene = Scene::Storage;
                     self.return_scene = Scene::Farm;
                 }
-                6 => {
-                    self.scene = Scene::Breeding;
-                    self.return_scene = Scene::Farm;
-                }
+                6 => self.open_breeding(Scene::Farm),
                 _ => {
                     self.story.set(0xc83c, 0);
                 }
