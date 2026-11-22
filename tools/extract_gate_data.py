@@ -94,6 +94,25 @@ def main() -> int:
         "bank": 0x0B, "address": "0x42D8", "rows": 8, "row_width": 6,
         "values": npc_rows,
     }
+    # $01:$5B7B requests field text $0217 for an empty (sub-kind $FF) object;
+    # $06:$6A1A sees C917 = $17 and $6AD7 starts a battle with $6B0C[CAB4].
+    if rom[bank_offset(0x5B7B, 0x01):bank_offset(0x5B7B, 0x01) + 3] != bytes((0x21, 0x17, 0x02)):
+        raise ValueError("unexpected empty-object text request")
+    mimic_rows = read_table(rom, 0x6B0C, 9, 2, 0x06)
+    mimic_ids = [row[0] | row[1] << 8 for row in mimic_rows]
+    if mimic_ids != [*range(0x13D, 0x145), 0x144]:
+        raise ValueError("unexpected Mimic encounter table")
+    decoded["mimic_enemies"] = {"bank": 0x06, "address": "0x6B0C", "rows": 9, "row_width": 2,
+                                "values": [[i] for i in mimic_ids]}
+    from extract_story import CHARMAP
+    at, chars = bank_offset(0x509B, 0x41), []
+    while rom[at] not in (0xF0, 0xF7):
+        value = rom[at]
+        chars.append("\n" if value in (0xEE, 0xF1) else CHARMAP[value])
+        at += 1
+    decoded["mimic_text"] = {"bank": 0x41, "address": "0x509B", "text": "".join(chars)}
+    if not decoded["mimic_text"]["text"].endswith("!"):
+        raise ValueError("unexpected Mimic text")
     counter_rows = read_table(rom, 0x6E3D, 50, 4)
     decoded["encounter_counter_table"] = {
         "bank": BANK, "address": "0x6E3D", "rows": 50, "row_width": 4,

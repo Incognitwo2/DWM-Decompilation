@@ -1317,8 +1317,13 @@ Reaching a centre sets timer `$10` and turns only when `C899 & $C0` is 0. It
 draws no RNG value of its own. `$4A48` then decrements the timer and clears
 moving bit 0. `tests/test_rom_gate_floor.py` runs the handler for 120 frames
 in 150 cases and compares the slot bytes after each frame. Its talk scripts
-are not ported. Kind 8 (sub-kind `$FF`) gives a native "nothing"
-message in place of text `$0217`.
+are not ported. Kind 8 (sub-kind `$FF`) is a Mimic. `$01:$5B7B` requests
+field text `$0217` (bank `$41` mode 2, index `$17`, "The treasure box is really
+a Mimic!"). `$06:$6A1A` sees `C917 = $17`, and `$6AD7` starts a battle with
+enemy `$06:$6B0C[CAB4]`: ids `$13D`-`$144`, species 194, levels 1-38. The
+extractor validates both, and `tests/gates.rs` steps onto one. Natively the
+encounter text follows the Mimic line. The battle has no surprise round,
+and the meaning of the `DA02`/`DA09` battle flags it clears is unverified.
 
 ## Breeding (bank `$16`, shrine menu `$0A:$4BC3`)
 

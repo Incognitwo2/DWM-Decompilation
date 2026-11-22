@@ -233,10 +233,13 @@ impl Game {
         let bag_full = self.bag.len() >= 20;
         let empty = self.step_floor_objects(nx, ny, bag_full);
         if empty && found.is_none() {
-            self.battle_message = "There was nothing there.".into();
-            self.return_scene = Scene::Dungeon;
-            self.scene = Scene::Message;
+            // $01:$5B7B field text $0217, then $06:$6AD7 fights $6B0C[CAB4].
+            let tier = usize::from(self.story.get(0xcab4)).min(MIMIC_ENEMIES.len() - 1);
             self.save_game();
+            self.start_battle(Some(MIMIC_ENEMIES[tier]), false);
+            self.open_encounter(false);
+            self.battle_message =
+                format!("{} {}", MIMIC_TEXT.replace('\n', " "), self.battle_message);
             return;
         }
         if let Some(slot) = found {

@@ -122,7 +122,8 @@ port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
 produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate
 entry. The wandering NPC walks as in the ROM but cannot be talked to yet.
 Treasure, rare-chest, priest, shop and maze special rooms open as in the ROM.
-Forest, coliseum and conveyor rooms still become maze floors.
+Forest, coliseum and conveyor rooms still become maze floors. Empty floor
+objects are Mimics and start the ROM's Mimic battle.
 Hold an arrow or WASD key to walk with the ROM's ¾-pixel velocity. Each step
 finishes at the next tile center before input/collision are sampled again;
 turns have the original short pause. This avoids decorative carpet tiles

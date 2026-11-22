@@ -246,3 +246,45 @@ fn exploring_every_screen_of_a_floor_sets_the_exploration_code() {
     };
     assert_eq!(g.story.get(0xc92d), want, "{} screens", used.len());
 }
+
+#[test]
+fn an_empty_floor_object_is_a_mimic_battle() {
+    let mut found = None;
+    for gate in 1..GATE_FLOOR_CONFIGS.len() {
+        for _ in 0..40 {
+            let (mut g, dir) = new_game();
+            g.story.enabled = true;
+            g.rom_room = Some(35);
+            g.story.set(0xcab4, 2);
+            g.enter_gate(gate);
+            let mimic = g.floor_objects().into_iter().find(|r| r[1] == 0xff);
+            if let Some(r) = mimic {
+                found = Some((g, dir, r));
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let (mut g, _dir, r) = found.expect("no floor rolled a Mimic object");
+    let (x, y) = (i32::from(r[2]), i32::from(r[3]));
+    let (dx, dy) = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .find(|&(dx, dy)| g.walkable(x + dx, y + dy))
+        .unwrap();
+    g.player_x = x + dx;
+    g.player_y = y + dy;
+    g.move_player(-dx, -dy);
+    assert_eq!((g.player_x, g.player_y), (x, y));
+    assert_eq!(g.enemy_id, MIMIC_ENEMIES[2]);
+    assert_eq!(g.scene, Scene::Message);
+    assert_eq!(g.return_scene, Scene::Battle);
+    assert!(g.battle_message.starts_with(&MIMIC_TEXT.replace('\n', " ")));
+    let at = g
+        .floor_objects()
+        .iter()
+        .position(|o| o[2..] == r[2..])
+        .unwrap();
+    assert_ne!(g.floor_objects()[at][0] & 0x80, 0);
+}
