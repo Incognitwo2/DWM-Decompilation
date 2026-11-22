@@ -1395,7 +1395,8 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
             if g.story.get(0xf7b0) == 3 {
                 c.fill(0, 0, 160, 144, Color(0, 0, 0));
                 c.3 = 0;
-                let page = usize::from(tick / 300).min(26);
+                // `$5F:$4140` advances `$C0D9` (native `$F7B4`) between fades.
+                let page = usize::from(g.story.get(0xf7b4)).min(26);
                 for (column, text) in ROM_STAFF_CREDITS[page].iter().enumerate() {
                     for (row, line) in text.lines().enumerate() {
                         c.ui_text(
