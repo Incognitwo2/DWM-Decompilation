@@ -1400,6 +1400,9 @@ impl Game {
         if slot >= self.bag.len() {
             return;
         }
+        if self.return_scene != Scene::Battle {
+            return self.use_item_outside_battle(slot, target);
+        }
         let id = self.bag[slot];
         let item = ITEMS[id];
         let battle = self.return_scene == Scene::Battle;

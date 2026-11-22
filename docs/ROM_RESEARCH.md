@@ -1341,9 +1341,18 @@ Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original byte
 
 ## Field skills (bank `$07`, effects `$14:$7BAC`/`$7D12`)
 
-Ported in `src/recovery.rs`; texts are bank `$41` page `$0E` (`FIELD_TEXT`).
+Ported in `src/recovery.rs`; texts are bank `$41` page `$0E`, which the page table places at page `$0D` + `$30` (`FIELD_TEXT[0x30..]`).
 - The grid shows all learned skills (`$CAEA`). `$07:$5667` accepts `$2B`–`$31`, `$33`, `$36`, `$37`, `$38` and `$7E`; anything else prints "Cannot use now." (`$0E0A`). NumbOff and DeChaos are not field skills.
 - A cast prints `$0E00` (Whistle `$0E09`), then "But not enough MP!" (`$0E02`) when MP is short. `$14:$7BAC` then sets `$DA5E` = `$FF` when nothing would change, which prints "But nothing happens!" (`$0E01`) and skips the MP deduction at `$07:$5B1E`.
 - Checks: single heals need a living target below full HP; HealUs/HealUsAll need one such member; Vivify/Revive need a fallen target (`+$4A` bit 7); Antidote/CurseOff need a living target with bit 2/bit 0; StepGuard fails when `$C93E` bit 0 is set; Whistle needs a maze floor (`$C969`). MapMagic's check at `$7CE5` is reached by `jp z` and opens with `ret z` before any flag changes, so it never fails and `$0E08` is unreachable.
 - Effects: Heal 30 + r % 11, HealMore 75 + r % 16, HealUs 90 + r % 31 per living member, HealAll/HealUsAll full (`$1DFB` divides, `$22A0` caps). Vivify fails with `$0E05` when `$C899` bit 0 is set, otherwise clears `+$4A` and restores max / 2. Revive always restores full HP. HealUs lines (`$07:$5B94`–`$5C34`) name living members below full HP before the heal. StepGuard sets `$C93E` bit 0 (skips the damage-tile check `$01:$5E34`, cleared on floor load `$01:$4234`). MapMagic fills `$C950`. Whistle far-calls `$01:$0B` for an encounter.
 - Native: Vivify's bit comes from the native RNG; a 1-HP maximum revives at 1 rather than 0; StepGuard has no damage floors to block yet; the caster is the active monster rather than a chosen one.
+
+## Field items (bank `$07` `$4F3B`, checks `$03:$69AB`, effects `$03:$6E30`)
+
+Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); texts are bank `$41` page `$0D`.
+- Item record `$03:$71DA` (12 bytes, copied to `$DA62`): +3 consume chance, +4 field use (2/3 print "uses the X as a tool." `$0D01` and do nothing), +5 target (0/2/4 open the target list, `$07:$4D5C`), +7 opening line, +8 result line, +9/+10 power min/max.
+- A failed check prints "But nothing happens." (`$0D02`) and keeps the item. Otherwise the effect runs and `$7134` consumes the item when rng16 % 100 < chance; an item with a chance below 100 then prints `$0D00`.
+- Checks: Herb/Lovewater a living hurt target; SageStone/WorldDew a hurt living member (lines `$27`–`$29` name up to three); Potion/ElfWater a living target below full MP; cures the matching `+$4A` bit (Antidote 2, MoonHerb 3, SkyBell 4, Laurel 0, AwakeSand 1); WorldLeaf a fallen target; seeds a living target below the cap (`$7110`: 999/999/999/999/511/255, gain printed as min(power, room)); meat a living target; books a tendency not already at `$FF`/0; BeastTail, WarpStaff, ShinyHarp, MapHerb a maze floor (`$C969`); Repellent also `$C93E` bit 1 clear; BookMark no maze floor and room `$C968` ≥ `$53` other than `$5A`–`$5D`, `$60`. WarpWing has no check.
+- Effects: heals power + r % 11; BadMeat lowers WLD and sets poison (`$7025`, "is poisoned" `$0D16`); Repellent sets `$C93E` bit 1; MapHerb fills `$C950`; ShinyHarp starts an encounter (`$01:$0B`); BeastTail names the stairs' direction (`$6CCF`, page 2 `$3A`+ arrow glyphs, shown natively as compass words) and is never used up; BookMark records the journal.
+- Native: WarpWing and WarpStaff return to the farm from a dungeon (the ROM warps WarpWing to map 6 from anywhere); BookMark saves without the yes/no prompt; Repellent's flag is not yet read by the encounter code.

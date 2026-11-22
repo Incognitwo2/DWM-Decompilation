@@ -38,8 +38,8 @@ RESULT_TABLE = 0x4007
 RESULT_PAGE = 0x0B
 RESULT_COUNT = 0x25
 LOOSE_RESULTS = (0x95, 0x96, 0x97, 0xC3, 0xC4)
-FIELD_PAGE = 0x0E  # field skill messages (`$07:$5A4B`, `$14:$7E47`)
-FIELD_COUNT = 0x0B
+FIELD_PAGE = 0x0D  # field items (`$07:$4F3B`); skills from `$30` (`$0E00`)
+FIELD_COUNT = 0x3C
 
 
 def decode(rom: bytes, address: int, bank: int = TEXT_BANK) -> tuple[str, int]:
@@ -108,8 +108,8 @@ def extract(rom: bytes) -> dict:
     field_page = word(rom, RESULT_BANK, RESULT_TABLE + FIELD_PAGE * 2)
     field = [decode(rom, word(rom, RESULT_BANK, field_page + i * 2), RESULT_BANK)[0]
              for i in range(FIELD_COUNT)]
-    if field[0x01] != 'But nothing happens!' or field[0x0A] != 'Cannot use now.':
-        raise ValueError('Field text does not match $41 page $0E')
+    if field[0x02] != 'But nothing happens.' or field[0x3A] != 'Cannot use now.':
+        raise ValueError('Field text does not match $41 pages $0D/$0E')
     base = offset(ANNOUNCE_BANK, ANNOUNCE_TABLE)
     announcements = list(rom[base:base + ACTION_COUNT])
     if announcements[0x3A] != 0x22 or announcements[0x9B] != 0x57:

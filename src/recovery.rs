@@ -51,8 +51,9 @@ pub fn needs_target(id: usize) -> bool {
 fn mp_cost(id: usize) -> i32 {
     SKILLS[id].mp_cost
 }
+/// Page `$0E` line `id`, which the ROM's page table places at `$0D` + `$30`.
 fn text(id: usize, caster: &str, target: &str, skill: &str) -> String {
-    fill_text(FIELD_TEXT[id], caster, target, skill)
+    fill_text(FIELD_TEXT[0x30 + id], caster, target, skill)
 }
 
 impl Game {

@@ -33,6 +33,7 @@ pub mod gates;
 pub mod arena;
 pub mod breeding;
 pub mod formation;
+pub mod field_items;
 pub mod recovery;
 pub mod skill_effects;
 

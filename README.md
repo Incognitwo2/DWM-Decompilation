@@ -353,7 +353,10 @@ lists every learned skill, but only Heal, HealMore, HealAll, HealUs, HealUsAll,
 Vivify, Revive, Antidote, CurseOff, StepGuard, MapMagic and Whistle work.
 A cast that would change nothing costs no MP. Vivify fails half the time; Revive
 always works. StepGuard only sets its flag until damage floors are ported.
-Long battle results are paged;
+Bag items outside battle follow the ROM's checks, texts and consumption
+(`src/field_items.rs`): an item that would do nothing is kept, BadMeat poisons,
+seeds stop at the stat cap, and Repellent, ShinyHarp, MapHerb, BeastTail and
+BookMark work as in the original. Long battle results are paged;
 confirm each page before continuing.
 
 The shared LZ decoder in `tools/rom_lz.py` follows ROM0's indexed stream reader
