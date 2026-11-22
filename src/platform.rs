@@ -622,6 +622,8 @@ pub struct NativeAudio {
     music_id: u8,
     effect: bool,
     effect_remaining: u32,
+    /// NR50 (`$FF24`): left volume in bits 4–6, right in bits 0–2.
+    volume: u8,
 }
 impl NativeAudio {
     pub fn new(_platform: &Platform) -> Result<Self, String> {
@@ -665,6 +667,7 @@ impl NativeAudio {
             music_id: 0,
             effect: false,
             effect_remaining: 0,
+            volume: 0x77,
         })
     }
     pub fn pump(&mut self, game: &mut crate::game::Game) -> Result<(), String> {
@@ -674,6 +677,8 @@ impl NativeAudio {
                 AudioEvent::Music(id) => {
                     self.music_id = id;
                     self.effect = false;
+                    // The driver init (`$3331`) restores full volume.
+                    self.volume = 0x77;
                     self.music.mute(0);
                     if id != 0 {
                         self.music.start(id)?;
@@ -688,6 +693,7 @@ impl NativeAudio {
                     }
                     self.music.mute(ROM_EFFECT_MASKS[usize::from(id)]);
                 }
+                AudioEvent::Volume(volume) => self.volume = volume,
                 _ => {}
             }
         }
@@ -711,6 +717,15 @@ impl NativeAudio {
                 if self.effect_remaining == 0 {
                     self.effect = false;
                     self.music.mute(0);
+                }
+            }
+            if self.volume != 0x77 {
+                // The APU scales each side's mix by (volume + 1) / 8.
+                let left = i32::from((self.volume >> 4) & 7) + 1;
+                let right = i32::from(self.volume & 7) + 1;
+                for pair in samples.as_chunks_mut::<2>().0 {
+                    pair[0] = (i32::from(pair[0]) * left / 8) as i16;
+                    pair[1] = (i32::from(pair[1]) * right / 8) as i16;
                 }
             }
             // SAFETY: SDL copies the entire live sample array before returning.

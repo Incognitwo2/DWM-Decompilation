@@ -164,7 +164,7 @@ windows. Pickup and unavailable-action notices appear in message boxes.
 These are ROM assets with native layouts and menu flow; screen-specific menu
 letter sheets, original tactics and pixel-perfect UI matching remain open. Text
 appears one character per two frames, and any button but Start finishes the page
-(ROM0 `$07CA`–`$07F0`); per-character voice blips are not played yet. Title and
+(ROM0 `$07CA`–`$07F0`), with per-character voice blips. Title and
 overview screens use the ROM font.
 
 ## Port structure
@@ -523,6 +523,9 @@ including a minute of GreatTree and bedroom music. It also checks merchant
 interaction, transactional failure cases, mid-purchase saves, NPC path phases,
 cutscene frame clocks, blink/arc motion, CGB fades, and defeat/recovery across
 save/load. SDL checks use
-both dummy video and audio drivers. Audio priority and fade integration remain
-incomplete; matching the isolated decoder samples does not establish identical
-live sound timing across the whole game.
+both dummy video and audio drivers. As in ROM0 `$1B2C`/`$1BC4`, one sound
+request starts per frame and a later one replaces it. Screen fade-outs fade the
+music through NR50 (`$1BD5`/`$1C18`, applied to the mixed PCM). Text voices
+(`$EA`/`$EB`) blip per character, and opening sounds (`$E9`) play. Matching the
+isolated decoder samples does not establish identical live sound timing across
+the whole game.

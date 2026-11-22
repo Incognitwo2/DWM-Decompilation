@@ -86,6 +86,24 @@ def text(rom,text_id):
     else:raise ValueError('Unterminated text')
     return ''.join(result).strip(),choice
 
+def text_sounds(rom,text_id):
+    """Bank $56 text sound codes: ($EA $5B / $EB $5A voice, $E9 inline sound).
+
+    Every voice and inline sound code but one sits before the first character, so
+    each text carries one voice and one opening sound (0 = none)."""
+    bank,pc=text_source(rom,text_id);at=offset(bank,pc);voice=sound=0
+    for _ in range(8192):
+        value=rom[at];at+=1
+        if value==0xf0:break
+        if value==0xea and not voice:voice=0x5b
+        elif value==0xeb and not voice:voice=0x5a
+        elif value==0xe9:
+            if not sound:sound=rom[at]
+            at+=1
+        elif value in (0xf8,0xf9,0xfb,0xfc):at+=1
+        elif value==0xe8:at+=2
+    return voice,sound
+
 if __name__=='__main__':
     from pathlib import Path
     r=Path('Dragon_Warrior_Monsters.gbc').read_bytes()

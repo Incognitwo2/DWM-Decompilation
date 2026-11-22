@@ -1401,4 +1401,10 @@ Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); te
 
 - One character per `$C839` count of 2 frames (`$07DB`), or `$C833` frames when `$C825` bit 3 is set; `$C825` bit 1 prints instantly.
 - Any pressed or held button but Start (`$C846 | $C84A`, `and $F7`, `$07CA`) sets `$C826` bit 7; `$0618` then runs the text in instant mode until a wait code (`$EC`, `$56:$4574`) clears it. Native: A, B or the d-pad finishes the page; held buttons are not tracked across pages.
-- Control codes dispatch through `$56:$44C7` (table `$44CE`, from `$E0`): `$E9 n` plays sound n inline, `$EA`/`$EB` set `$C826` bit 0 with voice sound `$5B`/`$5A` (`$C840`), which `$0815` plays per character except tiles `$90`/`$9A`. Not ported: the story extractor drops `$E9`–`$EB`, so voices and inline sounds are silent.
+- Control codes dispatch through `$56:$44C7` (table `$44CE`, from `$E0`): `$E9 n` plays sound n inline, `$EA`/`$EB` set `$C826` bit 0 with voice sound `$5B`/`$5A` (`$C840`), which `$0815` plays per character except tiles `$90`/`$9A`; `$FD`/`$FE` turn the voice on/off and opening a text (`$05EE`) clears it. All 2343 voice codes and the 7 `$E9 $60` sounds but one sit before the first character, so `extract_story.text_sounds` gives each `RomText` one `voice` and one `sound`; the one mid-text `$EA` is treated as starting the voice early.
+
+## Sound requests and music fades (ROM0 `$1AE5`–`$1C88`, driver `$3331`–`$3473`)
+
+- `$1B2C` stores a sound in `$C8B8` and `$1AE1` music in `$C8B7`; `$1BB1` starts each once per frame, so the last request in a frame wins. `$1B30` starts 1–3 driver channels per id (the two/three-channel id lists), and the driver's channel slots (`$DD80`) preempt whatever holds that channel. Music masks are `ROM_EFFECT_MASKS`.
+- `$1BD5(a)`, called by the screen fades (`$16BF`, `$176D`, `$17B9`) with interval `$C850 >> 2` (or `+ 2`), fades the music unless `$C88F` (warp hold) is set, the interval is 0 or above `$7F`, or NR50 is silent. On CGB (`$C81C` = 1) the interval is not halved.
+- `$1C18`, every frame: after `$C895` frames both NR50 nibbles drop by 1 (max 8 steps, `$C896`); at 0 the driver stops (`$3331`, unless `$C86C`). The music then starts at full `$77` again. Native: `audio.rs` keeps the same state in `$C894`–`$C897` and sends `AudioEvent::Volume`, which `platform.rs` applies as (n + 1) / 8 per side.

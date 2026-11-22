@@ -61,6 +61,8 @@ impl Story {
         self.choice = choice;
         self.answer = 0;
         self.set(0xf502, 1);
+        // ROM0 `$05EE`: opening a text clears `$C826`, so the voice is off.
+        self.set(0xc826, self.get(0xc826) & !1);
     }
 
     pub fn get(&self, address: u16) -> u8 {
@@ -209,7 +211,7 @@ impl Game {
                 .first()
                 .map(|m| species(m.species).name)
                 .unwrap_or("Slime");
-            let choice = text.choice;
+            let (choice, voice, sound) = (text.choice, text.voice, text.sound);
             let text = text
                 .text
                 .replace("{hero}", &self.story.name)
@@ -225,6 +227,15 @@ impl Game {
                 .collect::<String>();
             self.story.start_dialogue(&text, choice);
             self.story.last_text = id;
+            // Bank `$56` codes `$EA`/`$EB` (`$455E`/`$4569`) turn on the voice
+            // blip `$5B`/`$5A` in `$C840`; `$E9 n` (`$4554`) plays sound n.
+            if voice != 0 {
+                self.story.set(0xc840, voice);
+                self.story.set(0xc826, self.story.get(0xc826) | 1);
+            }
+            if sound != 0 {
+                self.play_sound(sound);
+            }
         } else {
             self.story.error = Some(format!("Missing original text {id:04X}"));
             self.story.active = false;
@@ -310,6 +321,7 @@ impl Game {
         self.story.active && self.scene == Scene::Farm
     }
     pub fn tick_story(&mut self) {
+        self.tick_music_fade();
         self.tick_battle_animation();
         self.tick_camera();
         self.tick_actor_animations();
@@ -323,6 +335,10 @@ impl Game {
         if self.story.enabled && self.story.frame.is_multiple_of(2) && !self.story.dialogue_ready()
         {
             self.story.set(0xf502, self.story.get(0xf502) + 1);
+            // ROM0 `$0805`–`$0818`: each typed character plays the voice.
+            if self.story.get(0xc826) & 1 != 0 {
+                self.play_sound(self.story.get(0xc840));
+            }
         }
         if self.story.enabled && self.scene == Scene::StoryCinema {
             self.tick_story_cinema();

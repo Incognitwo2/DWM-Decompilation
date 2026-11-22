@@ -26,6 +26,10 @@ impl Game {
         self.story.set(0xc857, interval);
         self.story.set(0xc858, interval);
         self.story.set(0xf300, u8::from(entering));
+        // ROM0 `$16BF`: the fade also starts a music fade with its interval.
+        if !entering {
+            self.start_music_fade(interval);
+        }
     }
     /// $01:$41F8 and $0B:$405E: entering a map restores the DMG-style
     /// palette registers and restarts the field frame counter.
