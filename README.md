@@ -465,7 +465,12 @@ attacker; the attack still lands, halved again. Enemies use the same guards.
 The battle screen uses the ROM's palette-7 cream background and enemy portrait
 columns. Damaging hits blink the struck enemy portrait or shake the screen,
 following bank `$5F`'s animation tables and timing; the battle text waits until
-each animation ends. Spell effect graphics and palette flashes are not drawn yet.
+each animation ends. Skills that start with a palette effect play it first,
+from the ROM's per-side tables: the flashes of Radiant, EerieLite, Surge and
+the four Call skills, the darkening of UltraDown, ThickFog and FilthZone,
+Chance's inversion, and the shake of an enemy's TwinSlash, Ramming or
+Kamikaze. They play once per action, an approximation of the ROM's per-step
+filter. Spell effect sprites and battle sound effects are not reproduced yet.
 
 Physical attacks use each skill's accuracy/evasion flags. Ordinary evasion uses
 current target AGL: 2/256 below 32, 8/256 below 448, and 43/256 above that.

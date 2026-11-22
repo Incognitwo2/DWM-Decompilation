@@ -2236,6 +2236,7 @@ impl Game {
                 }
                 self.queue_hit_animations(
                     Some(enemy_skills[slot].unwrap_or(0x3a)),
+                    true,
                     summary.len(),
                     &party_hp,
                     &foe_hp,
@@ -2357,7 +2358,13 @@ impl Game {
                             .to_string();
                     }
                 }
-                self.queue_hit_animations(animation_skill, summary.len(), &party_hp, &foe_hp);
+                self.queue_hit_animations(
+                    animation_skill,
+                    false,
+                    summary.len(),
+                    &party_hp,
+                    &foe_hp,
+                );
                 summary.push_str(&self.battle_message);
                 summary.push(' ');
             }

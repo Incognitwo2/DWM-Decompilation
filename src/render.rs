@@ -797,12 +797,14 @@ impl Canvas<'_> {
                 // These BG portraits use index 1 for the empty paper area;
                 // index 0 is a visible species color (for example Hale's head).
                 if pixel != 1 {
+                    // BG shades pass through BGP (`$17:$440C`).
+                    let shade = crate::effects::palette_index(self.3, pixel);
                     self.fill(
                         x + (offset % 48) as i32,
                         y + (offset / 48) as i32,
                         1,
                         1,
-                        palette[pixel as usize],
+                        palette[shade],
                     );
                 }
             }
@@ -1411,8 +1413,15 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
             0
         },
         g.story.get(0xf300) != 0,
-        g.story.memory.get(&0xc89b).copied().unwrap_or(0xd2),
-        g.story.memory.get(&0xc89c).copied().unwrap_or(0xd2),
+        // `$5F` types 4-6 write the palette registers during a battle.
+        g.battle_anim.palette().map_or_else(
+            || g.story.memory.get(&0xc89b).copied().unwrap_or(0xd2),
+            |p| p[0],
+        ),
+        g.battle_anim.palette().map_or_else(
+            || g.story.memory.get(&0xc89c).copied().unwrap_or(0xd2),
+            |p| p[1],
+        ),
     );
     match g.scene {
         Scene::Title => c.title(g),

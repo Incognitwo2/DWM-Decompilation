@@ -141,6 +141,14 @@ def emit(rom,destination,maps):
             frames.append('&['+','.join(pieces)+']')
         out.append('&['+','.join(frames)+'],')
     out.append('];')
+    # $5F:$5433: per-skill battle effect commands for a party ($59C3) and an
+    # enemy ($58DD) caster; $58BD maps commands 4-12, 14 and 15 to animation
+    # types 4-13, 3 and 13 ($55CD-$5627), 0-3 to effect graphics, 13 to none.
+    out.append('pub static ROM_BATTLE_EFFECTS: [[u8; 230]; 2] = [')
+    for table in (0x59c3,0x58dd):
+        at=0x5f*0x4000+table-0x4000
+        out.append(f'{list(rom[at:at+230])},')
+    out.append('];')
     out.append('pub static ROM_STORY_ARCS: &[&[i16]] = &[')
     for pc in [0x4df3,0x4e95,0x4f37,0x4fd9]:
         values=[]

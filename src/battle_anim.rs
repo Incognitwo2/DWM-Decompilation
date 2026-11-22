@@ -6,8 +6,15 @@
 //! ranges in [`animates`] and selects type 2 (blink the target portrait) for
 //! enemy slots or type 3 (shake the screen) for party slots. Entry 5 advances
 //! one phase every fifth call (`DA34`); the battle loop waits until `DA82`
-//! reports completion. Type 4 (`$4C4A`, a BG palette flash for skills
-//! `$84..=$87`) and types 5..13 are not translated.
+//! reports completion.
+//!
+//! Entry 6 (`$52F0`) runs as a skill starts and picks a command from the
+//! caster side's table (`$5433`): types 4 (flash), 5 (darken), 6 (invert)
+//! and, for an enemy's TwinSlash, Ramming or Kamikaze, 3 (shake). The port
+//! plays it once per action, before the hits; `$52F0` filters repeat calls
+//! by the action state (`$D9EC`-`$D9EF`), which is not modelled. Commands
+//! 0-3 (spell effect sprites through `$02` entry 0) and types 7-13 (the
+//! `$5AA9` table and mirrored battles) are not translated.
 #![forbid(unsafe_code)]
 
 use crate::game::{Game, Scene, upper};
@@ -18,6 +25,13 @@ pub enum HitAnimation {
     Blink(usize),
     /// Type 3 (`$5F:$4C02`): SCY 2, 0, 2, then 0.
     Shake,
+    /// Type 4 (`$4C4A`): every palette shade 0, normal, three times.
+    Flash,
+    /// Type 5 (`$4C89`): four darkening steps (`$506E`), ten runs held,
+    /// then the normal palettes.
+    Darken,
+    /// Type 6 (`$4CD8`): the palette registers inverted twelve times.
+    Invert,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +49,38 @@ pub struct BattleAnimation {
     pub phase: u8,
     /// `DA34`: counts calls; a phase runs on every fifth.
     pub divider: u8,
+}
+
+/// `$17` normal shades: BGP, OBP0 and OBP1 (`$C89B`-`$C89D`).
+const NORMAL: [u8; 3] = [0xd2, 0xd2, 0xe2];
+
+/// `$5F:$506E`: each two-bit shade one step darker, `n` times.
+fn darken(n: u8) -> [u8; 3] {
+    NORMAL.map(|mut register| {
+        for _ in 0..n {
+            register = (0..4).fold(0, |out, field| {
+                let shade = (register >> (field * 2) & 3).saturating_add(1).min(3);
+                out | shade << (field * 2)
+            });
+        }
+        register
+    })
+}
+
+/// Entry 6's cast animation for skill `skill` from an enemy or party caster.
+pub fn cast_animation(skill: usize, enemy: bool) -> Option<HitAnimation> {
+    // Each starter calls `$4A60` first, which leaves `DA82` done (no
+    // animation) for a skill outside its ranges.
+    if !animates(skill) && !(0x84..0x88).contains(&skill) {
+        return None;
+    }
+    match crate::data::ROM_BATTLE_EFFECTS[usize::from(enemy)].get(skill)? {
+        4 => Some(HitAnimation::Flash),
+        5 => Some(HitAnimation::Darken),
+        6 => Some(HitAnimation::Invert),
+        14 => Some(HitAnimation::Shake),
+        _ => None,
+    }
 }
 
 /// `$5F:$4A60`: skill IDs that start a hit animation.
@@ -80,6 +126,20 @@ impl BattleAnimation {
             _ => 0,
         }
     }
+    /// The palette registers a palette animation has written, if any.
+    pub fn palette(&self) -> Option<[u8; 3]> {
+        let odd = self.phase % 2 == 1;
+        match self.active? {
+            HitAnimation::Flash => Some(if odd { [0; 3] } else { NORMAL }),
+            HitAnimation::Darken => Some(if self.phase >= 15 {
+                NORMAL
+            } else {
+                darken(self.phase.min(4))
+            }),
+            HitAnimation::Invert => Some(if odd { NORMAL.map(|r| !r) } else { NORMAL }),
+            _ => None,
+        }
+    }
     pub fn busy(&self) -> bool {
         self.active.is_some()
     }
@@ -92,8 +152,10 @@ impl BattleAnimation {
         self.divider = 0;
     }
     /// One entry-5 call. Phase 1 is the first visible change, applied on
-    /// the fifth call. The blink table (`$4B9B`) has five steps and the
-    /// shake table (`$4C0D`) four; the last step reports completion.
+    /// the fifth call. The blink table (`$4B9B`) has five steps, the shake
+    /// table (`$4C0D`) four, the flash (`$4C4E`) seven, the darkening 16
+    /// (4 + 10 + restore + end) and the inversion (`$4CDC`) 13; the last
+    /// step reports completion.
     fn tick(&mut self) {
         let Some(kind) = self.active else {
             return;
@@ -107,6 +169,9 @@ impl BattleAnimation {
         let steps = match kind {
             HitAnimation::Blink(_) => 5,
             HitAnimation::Shake => 4,
+            HitAnimation::Flash => 7,
+            HitAnimation::Darken => 16,
+            HitAnimation::Invert => 13,
         };
         if self.phase >= steps {
             self.active = None;
@@ -182,15 +247,19 @@ impl Game {
             self.battle_anim.start(kind);
         }
     }
-    /// Queues animations for the HP lost by one action (`$52:$5AD4` runs
-    /// per damaged target).
+    /// Queues one action's cast animation (entry 6) and the animations for
+    /// the HP it took (`$52:$5AD4` runs per damaged target).
     pub(crate) fn queue_hit_animations(
         &mut self,
         skill: Option<usize>,
+        enemy: bool,
         offset: usize,
         party_before: &[i32],
         foes_before: &[i32],
     ) {
+        if let Some(kind) = skill.and_then(|id| cast_animation(id, enemy)) {
+            self.battle_anim.queue.push(QueuedHit { offset, kind });
+        }
         let Some(skill) = skill.filter(|&id| animates(id)) else {
             return;
         };
@@ -259,6 +328,56 @@ mod tests {
             a.tick();
         }
         assert_eq!(a.scroll_y(), 2);
+    }
+
+    #[test]
+    fn cast_animations_follow_the_rom_tables() {
+        use HitAnimation::*;
+        for (skill, party, enemy) in [
+            (0x39, Some(Invert), Some(Invert)), // Chance
+            (0x3b, None, Some(Shake)),          // TwinSlash: type 13 / 3
+            (0x73, Some(Flash), Some(Flash)),   // Radiant
+            (0x81, Some(Flash), Some(Flash)),   // Surge
+            (0x82, Some(Darken), Some(Darken)), // UltraDown
+            (0x84, Some(Flash), Some(Flash)),   // TatsuCall
+            (0xa5, Some(Darken), Some(Darken)), // FilthZone
+            (0x00, None, None),                 // Blaze: effect sprites
+            (0x3a, None, None),                 // Attack
+        ] {
+            assert_eq!(cast_animation(skill, false), party, "{skill:#x}");
+            assert_eq!(cast_animation(skill, true), enemy, "{skill:#x}");
+        }
+    }
+
+    #[test]
+    fn palette_animations_follow_their_tables() {
+        let run = |kind| {
+            let mut a = BattleAnimation::default();
+            a.start(kind);
+            let mut seen = vec![];
+            while a.busy() {
+                for _ in 0..5 {
+                    a.tick();
+                }
+                seen.push(a.palette());
+            }
+            seen
+        };
+        let flash = run(HitAnimation::Flash);
+        assert_eq!(flash.len(), 7);
+        assert_eq!(flash[0], Some([0; 3]));
+        assert_eq!(flash[1], Some([0xd2, 0xd2, 0xe2]));
+        // `$506E`: $D2 (3,1,0,2) darkens to $E7, $FB, $FF, $FF.
+        let dark = run(HitAnimation::Darken);
+        assert_eq!(dark.len(), 16);
+        assert_eq!(dark[0], Some([0xe7, 0xe7, 0xf7]));
+        assert_eq!(dark[3], Some([0xff; 3]));
+        assert_eq!(dark[13], Some([0xff; 3]));
+        assert_eq!(dark[14], Some([0xd2, 0xd2, 0xe2]));
+        let invert = run(HitAnimation::Invert);
+        assert_eq!(invert.len(), 13);
+        assert_eq!(invert[0], Some([0x2d, 0x2d, 0x1d]));
+        assert_eq!(invert[11], Some([0xd2, 0xd2, 0xe2]));
     }
 
     #[test]
