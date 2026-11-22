@@ -317,8 +317,11 @@ Still unverified or approximate:
 - The `$DB06/$DB07` state bits are rebuilt from native wards for the action AI
   (`rom_state_bytes`). HighJump's airborne bits `$DB06 & $0C` and `$DB07` bit 4
   have no native state.
-- Easy dodge covers physical strikes; byte-8-bit-7 status skills (Whistle, Ahhh)
-  still reach the target.
+- `$53:$5622-$5677` is the generic per-target step, so easy dodge precedes every
+  handler. The port gates strikes (Whistle, StepGuard and MapMagic among them)
+  and Ramming/Kamikaze (`easily_dodges`, no recoil or self-KO). Ahhh (`$DD`) and
+  CALLEVIL (`$AB`) are not native battle skills, and whether the confused strikes
+  (`$99`/`$9A`, `$519A`) pass through this step is unverified.
 - Bred offspring and older saves use neutral tendencies; the ROM's breeding
   inheritance for these bytes has not been traced.
 - Gift monsters, including the starter, copy their row without the creation roll.
@@ -1276,4 +1279,5 @@ Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original byte
 - **Skills**: 25 candidates (roster `+$31`) built from the line bases (`$4874` = `$14:$491D`) of the child, father and mother species skills, then both parents' learned skills. The newborn starts with no learned skills.
 - **Learner** `$06:$4F9A` (called from `$51:$5764`): picks a candidate, or a skill whose prerequisites are all known. A single-prerequisite upgrade replaces its prerequisite in place. Unverified: the ROM tests level + 1, and the native port keeps level ≥ requirement.
 - **Flow** (`$0D:$5D28`, texts `$6F0`–`$70E`): parents must be level 10+ (`$0A:$505F`) and of opposite gender, and the party may not be emptied. The egg goes to the farm. Hatching costs (plus + 1) × 10 G (`$04:$6FFB`). Event `$3A` → `$16:$474A` clears the egg flag and WLD.
-- **Not ported**: naming the newborn, NPC breeding (menu 5), the "rare breed" `$D9E6` path, the exact menu labels, and use of per-monster resistances in battle (`PartyMonster::resistance` exists; battle.rs still reads the species row).
+- Newborns are named with the join flow's four-letter limit (`$09:$6540`); an empty name keeps the species name.
+- **Not ported**: NPC breeding (menu 5), the "rare breed" `$D9E6` path, the exact menu labels, and use of per-monster resistances in battle (`PartyMonster::resistance` exists; battle.rs still reads the species row).

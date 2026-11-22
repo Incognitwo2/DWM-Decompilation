@@ -1741,6 +1741,17 @@ impl Game {
         self.select_opponent(caster);
         result.push_str(&line);
     }
+    /// `$53:$5640`: the generic per-target step dodges any byte-8-bit-7
+    /// action when the target holds `$DB42` bit 7 and passes `$2F76` (can
+    /// act, not an iron lump). Only party members hold the bit natively.
+    pub(crate) fn easily_dodges(&self, target: Who, id: usize) -> bool {
+        let Who::Party(i) = target else { return false };
+        let m = &self.party[i];
+        SKILLS[id].flags8 & 0x80 != 0
+            && self.party_round_flags.get(i).copied().unwrap_or(0) & rules::ROUND_EASY_DODGE != 0
+            && !m.ailments.helpless()
+            && m.wards.iron == 0
+    }
     /// A battler's `$DB02..$DB09` bytes, as far as native state records them.
     fn rom_state_bytes(&self, w: Who) -> [u8; 8] {
         let a = self.who_ailments(w);

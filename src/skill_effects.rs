@@ -753,6 +753,10 @@ impl Game {
             }
             0x3c | 0x3e => {
                 let Some(t) = single_foe(self) else { return };
+                if self.easily_dodges(t, id) {
+                    result.push_str(&rom_line(0x6e, &self.who_name(t)));
+                    return;
+                }
                 if self.iron_stops(actor, t, id, result) {
                     return;
                 }

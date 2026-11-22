@@ -81,3 +81,29 @@ fn class_zero_and_command_shortcuts() {
     assert_eq!(rules::ai_class(179, false), 2);
     assert_eq!(rules::ai_class(256 + 10, true), 0);
 }
+
+/// `$53:$5640` runs before every handler, so Ramming and Kamikaze (record
+/// byte 8 bit 7) are easily dodged like strikes.
+#[test]
+fn easy_dodge_stops_ramming_and_kamikaze() {
+    use dwm_port::skill_effects::Who;
+    for id in [0x3c, 0x3e] {
+        let (mut g, _dir) = new_game();
+        g.enter_dungeon();
+        g.start_battle(Some(2), false);
+        g.enemy_hp = 999;
+        let hp = g.party[0].hp;
+        g.party_round_flags[0] = rules::ROUND_EASY_DODGE;
+        let mut text = String::new();
+        g.special_skill(id, Who::Enemy(0), Who::Party(0), &mut text);
+        assert_eq!(g.party[0].hp, hp, "{id:#x}: {text}");
+        assert_eq!(g.enemy_hp, 999, "{id:#x}: no recoil or self-KO");
+        assert!(!text.is_empty());
+        // Without the bit the handler runs.
+        g.party_round_flags[0] = 0;
+        g.party[0].hp = g.party[0].stats.hp;
+        let mut text = String::new();
+        g.special_skill(id, Who::Enemy(0), Who::Party(0), &mut text);
+        assert!(g.party[0].hp < g.party[0].stats.hp || g.enemy_hp < 999, "{id:#x}: {text}");
+    }
+}
