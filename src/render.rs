@@ -1118,7 +1118,11 @@ impl Canvas<'_> {
             3,
             Color(255, 255, 255),
         );
-        self.text(9, 133, "WHITE YOU  ORANGE STAIRS");
+        // The legend in the ROM font: a swatch, then its label.
+        self.fill(8, 126, 6, 6, Color(255, 255, 255));
+        self.ui_text(16, 125, "YOU");
+        self.fill(64, 126, 6, 6, Color(208, 96, 48));
+        self.ui_text(72, 125, "STAIRS");
     }
     fn field_skills(&mut self, g: &Game) {
         self.menu_background("SKIL");

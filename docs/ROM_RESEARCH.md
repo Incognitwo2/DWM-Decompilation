@@ -1396,3 +1396,9 @@ Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); te
 - Quantity (`$434A`, two digits from `$C8DC` = 1, the units): left/right choose the digit, up/down roll it 0–9 (`$43FE`/`$43B7`), rolling the units down to a zero total gives 9 (`$43DF`), and the total is capped at 20 when buying (`$494C`) or the number held when selling. The buy box is `$7033` (column 0, row 10, 4×3), the sell box `$7044` (7×3, two fields around an undecoded `$E5` tile, drawn natively as "/" between the quantity and the number held).
 - Texts are the script's base + n (base `$680` for the GreatTree shop): 0 greeting, 3/4 what would you like, 5 how many, 6/13 the quote, 7 no money, 8 20 items, 9 thank you, 10–12 selling, 14 the 99,999 G limit.
 - Native: the YES/NO box after the quote is the shared dialogue choice window (the ROM's `$6EFA` sits at column 14, row 8, 6×5), and a zero quantity cannot be confirmed.
+
+## Typewriter text (ROM0 `$07B0`–`$0853`, codes bank `$56`)
+
+- One character per `$C839` count of 2 frames (`$07DB`), or `$C833` frames when `$C825` bit 3 is set; `$C825` bit 1 prints instantly.
+- Any pressed or held button but Start (`$C846 | $C84A`, `and $F7`, `$07CA`) sets `$C826` bit 7; `$0618` then runs the text in instant mode until a wait code (`$EC`, `$56:$4574`) clears it. Native: A, B or the d-pad finishes the page; held buttons are not tracked across pages.
+- Control codes dispatch through `$56:$44C7` (table `$44CE`, from `$E0`): `$E9 n` plays sound n inline, `$EA`/`$EB` set `$C826` bit 0 with voice sound `$5B`/`$5A` (`$C840`), which `$0815` plays per character except tiles `$90`/`$9A`. Not ported: the story extractor drops `$E9`–`$EB`, so voices and inline sounds are silent.

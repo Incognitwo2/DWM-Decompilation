@@ -162,8 +162,10 @@ BACK. Party, bag, storage, field skills and breeding use matching ROM-font
 windows. Pickup and unavailable-action notices appear in message boxes.
 
 These are ROM assets with native layouts and menu flow; screen-specific menu
-letter sheets, original tactics, typewriter timing and pixel-perfect UI matching
-remain open. Title and overview text retain the small native font.
+letter sheets, original tactics and pixel-perfect UI matching remain open. Text
+appears one character per two frames, and any button but Start finishes the page
+(ROM0 `$07CA`–`$07F0`); per-character voice blips are not played yet. Title and
+overview screens use the ROM font.
 
 ## Port structure
 

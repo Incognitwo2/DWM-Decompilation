@@ -264,7 +264,11 @@ impl Game {
         }
         if !self.story.pages.is_empty() {
             if !self.story.dialogue_ready() {
-                if matches!(key, 13 | 32 | 122) {
+                // ROM0 `$07CA`: any button but Start (`and $F7`) sets `$C826`
+                // bit 7, and `$0618` then prints the rest of the page at once.
+                if matches!(key, 13 | 32 | 122 | 27 | 120 | 119 | 97 | 115 | 100)
+                    || crate::input::movement_direction(key).is_some()
+                {
                     self.story.set(0xf502, 0);
                 }
                 return true;
