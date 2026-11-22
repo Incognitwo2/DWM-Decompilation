@@ -18,6 +18,11 @@ fn opponents_pick_row_skills_through_the_action_ai() {
         })
         .expect("a class 1/2 row with two skills");
     let (mut g, _dir) = new_game();
+    // Three party monsters: `$5D8E` docks group spells 20 against a lone
+    // opponent, which would leave Attack always heaviest.
+    let first = g.party[0].clone();
+    g.party.push(first.clone());
+    g.party.push(first);
     g.enter_dungeon();
     g.start_battle(Some(eid), false);
     g.rng = Rng::seeded(7);

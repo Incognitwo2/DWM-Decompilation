@@ -764,6 +764,140 @@ fn handler(v: &View, s: &mut Script, at: u16) {
         {
             s.plus(10)
         }
+        // Nearly full HP: rescue an ally near death, but give up at the first
+        // ally whose HP is not below the actor's.
+        0x5A4C if matches!(id, 0x88 | 0x89 | 0x8f) => {
+            let m = &input.slots[me];
+            if m.hp.wrapping_add(m.max_hp / 10) < m.max_hp {
+                return;
+            }
+            let mut low = 0;
+            for c in own..own + 3 {
+                if c == me || !v.alive(c) {
+                    continue;
+                }
+                let ally = &input.slots[c];
+                if (ally.max_hp / 10).max(1) >= ally.hp {
+                    low += 1;
+                }
+                if ally.hp >= m.hp {
+                    return;
+                }
+            }
+            if low != 0 {
+                s.plus(20);
+            }
+        }
+        0x5AEF if matches!(id, 0x8c | 0x8e | 0x90) => {
+            let m = &input.slots[me];
+            if m.max_hp / 10 >= m.hp {
+                s.plus(20);
+            }
+        }
+        0x5B34 if id == 0x41 && v.state(me, 1) & 0x04 != 0 => s.reject(),
+        // Rejects unless an opponent without `$DB03` bit 0 knows a skill
+        // below `$1B` or one of `$1C`, `$1D`, `$20`, `$21`, `$DA`.
+        0x5B4A if class2(input) && matches!(id, 0x27 | 0x28) => {
+            if !(foe..foe + 3).any(|c| {
+                v.alive(c)
+                    && v.state(c, 1) & 0x01 == 0
+                    && input.slots[c]
+                        .skills
+                        .iter()
+                        .take_while(|&&k| k != 0xff)
+                        .any(|&k| k < 0x1b || matches!(k, 0x1c | 0x1d | 0x20 | 0x21 | 0xda))
+            }) {
+                s.reject();
+            }
+        }
+        0x5BAE if matches!(id, 0x5c..=0x63) && v.state(me, 4) & 0x30 != 0 => s.plus(30),
+        0x5BCD if id == 0x6f => unless_any_lacks(v, s, foe, 0, 0x20),
+        0x5BF5 if matches!(id, 0x17 | 0x27 | 0x28) => unless_any_lacks(v, s, foe, 1, 0x01),
+        0x5C25 if matches!(id, 0x24 | 0x8a | 0x8b | 0x8f | 0x92) => {
+            unless_any_lacks(v, s, foe, 1, 0x80)
+        }
+        // Rejects when every opponent has `$DB03` bit 6. Class 2 then scans
+        // opponents in order: a slot's list ends at `$FF` or any skill below
+        // `$75` (bar `$6E`/`$71`), and a full list of 8 rejects at once.
+        0x5C5D if id == 0x91 => {
+            if !(foe..foe + 3).any(|c| v.alive(c) && v.state(c, 1) & 0x40 == 0) {
+                s.reject();
+                return;
+            }
+            if !class2(input) {
+                return;
+            }
+            for c in foe..foe + 3 {
+                if !v.alive(c) {
+                    continue;
+                }
+                let mut full = true;
+                for &k in &input.slots[c].skills {
+                    if k == 0xff {
+                        full = false;
+                        break;
+                    }
+                    if matches!(k, 0x6e | 0x71 | 0x75..=0x78 | 0x91 | 0x94 | 0x96) {
+                        return;
+                    }
+                    if k < 0x75 {
+                        full = false;
+                        break;
+                    }
+                }
+                if full {
+                    break;
+                }
+            }
+            s.reject();
+        }
+        0x5CC8 if class2(input) && matches!(id, 0x17 | 0x27 | 0x28) => {
+            if !(foe..foe + 3).any(|c| {
+                v.alive(c)
+                    && input.slots[c]
+                        .skills
+                        .iter()
+                        .take_while(|&&k| k != 0xff)
+                        .any(|&k| k < 0x3a || matches!(k, 0xd5 | 0xda | 0xdc))
+            }) {
+                s.reject();
+            }
+        }
+        // Rejects unless an ally carries an ailment or a removable state.
+        0x5D16 if id == 0x81 => {
+            if !(own..own + 3).any(|c| {
+                v.alive(c)
+                    && (v.state(c, 0) != 0
+                        || v.state(c, 1) & 0xc3 != 0
+                        || v.state(c, 3) & 0x80 != 0
+                        || v.state(c, 5) & 0x03 != 0
+                        || v.state(c, 6) & 0x80 != 0)
+            }) {
+                s.reject();
+            }
+        }
+        // Rejects unless at least two of the side are in the battle.
+        0x5D4D
+            if matches!(
+                id,
+                0x14 | 0x30..=0x32 | 0x34 | 0x35 | 0x88 | 0x89 | 0x95 | 0x96
+            ) =>
+        {
+            if (own..own + 3).filter(|&c| input.slots[c].present).count() < 2 {
+                s.reject();
+            }
+        }
+        // Against a lone opponent, group attacks lose 20 (`$57` is rejected).
+        0x5D8E
+            if matches!(id, 0x03..=0x11 | 0x13 | 0x14 | 0x4f | 0x57 | 0x59..=0x66 | 0x71)
+                && (foe..foe + 3).filter(|&c| v.alive(c)).count() == 1 =>
+        {
+            if id == 0x57 {
+                s.reject();
+            } else {
+                s.minus(20);
+            }
+        }
         _ => {}
     }
 }
@@ -816,7 +950,8 @@ const PORTED: &[u16] = &[
     0x4D56, 0x4DF9, 0x4E18, 0x4E36, 0x4E76, 0x4EB9, 0x4EE4, 0x4F2E, 0x4F61, 0x4F94, 0x4FB3, 0x4FD2,
     0x502C, 0x50BC, 0x5113, 0x5149, 0x51DA, 0x52DC, 0x536A, 0x53B6, 0x53DD, 0x5411, 0x5434, 0x5454,
     0x5493, 0x54BE, 0x54E4, 0x551B, 0x55C4, 0x55D6, 0x55F6, 0x5660, 0x5739, 0x57FC, 0x5842, 0x593D,
-    0x59F7,
+    0x59F7, 0x5A4C, 0x5AEF, 0x5B34, 0x5B4A, 0x5BAE, 0x5BCD, 0x5BF5, 0x5C25, 0x5C5D, 0x5CC8, 0x5D16,
+    0x5D4D, 0x5D8E,
 ];
 
 /// `$7865`: group `group`'s scripts for skill `id`, as the final `$DD26`

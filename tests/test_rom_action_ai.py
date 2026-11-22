@@ -137,7 +137,8 @@ HANDLED = (0x03, 0x12, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1C, 0x1D, 0x20, 0x21, 0x2
            0x3D, 0x3F, 0x40, 0x42, 0x44, 0x4F, 0x50, 0x51, 0x55, 0x57, 0x59, 0x66, 0x81,
            0x95, 0xD6, 0x00, 0x13, 0x24, 0x25, 0x41, 0x7A, 0x1C, 0x82, 0x18, 0x1E, 0x72,
            0x77, 0x26, 0x43, 0x7F, 0x17, 0x28, 0x2F, 0x94, 0x45, 0x20, 0x23, 0x29, 0x1A,
-           0x76, 0x80, 0x83)
+           0x76, 0x80, 0x83, 0x88, 0x8F, 0x8C, 0x90, 0x27, 0x5C, 0x63, 0x6F, 0x8A, 0x92, 0x91, 0x14, 0x32,
+           0x34, 0x03, 0x11, 0x71, 0x58)
 
 
 def random_skills(rng, skills_by_group):
@@ -150,6 +151,10 @@ def random_skills(rng, skills_by_group):
             pool.append(rng.choice(skills_by_group[rng.choice((1, 1, 2, 2, 3, 3, 4, 6))]))
     if rng.random() < 0.15:
         pool.insert(0, rng.choice((0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x93, 0x94)))
+    if rng.random() < 0.1:
+        # Full lists from the high ids, around the scan boundaries.
+        pool = [rng.choice((0x73, 0x74, 0x75, 0x79, 0x7A, 0x90, 0xD5, 0xDA, 0xDC,
+                            rng.randrange(0x79, 0xDC))) for _ in range(8)]
     return tuple((pool + [0xFF] * 8)[:8])
 
 
@@ -188,7 +193,7 @@ def random_case(rng, skills_by_group):
             state[rng.randrange(8)] |= rng.randrange(256)
         if rng.random() < 0.15:
             # Bits the scripts test: DB03 1-3, DB06 0-1, DB07 0-1.
-            k, bit = rng.choice(((1, 2), (1, 4), (1, 8), (4, 1), (4, 2), (5, 1), (5, 2)))
+            k, bit = rng.choice(((1, 1), (1, 2), (1, 4), (1, 8), (4, 1), (4, 2), (5, 1), (5, 2)))
             state[k] |= bit
         ranks = [rng.choice((0, 0, 1, 2, 3)) for _ in range(27)]
         if rng.random() < 0.2:
@@ -206,6 +211,9 @@ def random_case(rng, skills_by_group):
             foe[3] = (me[0] >> 1) + (me[4] >> 1)
         else:
             me[3] = (foe[1] >> 1) + (foe[4] >> 1)
+    if rng.random() < 0.1:
+        # An ally on the actor's HP.
+        slots[slot & 4 | rng.randrange(3)][1][0] = slots[slot][1][0]
     if rng.random() < 0.05:
         # Every opponent down: the averages divide by zero.
         for c in range((slot & 4) ^ 4, ((slot & 4) ^ 4) + 4):
