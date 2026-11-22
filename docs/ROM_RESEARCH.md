@@ -54,7 +54,8 @@
   A sampled ID below `$30` blocks movement; `$34–$37` and `$38–$3B` select
   distinct encounter drains. Screen-edge crossings and pickups skip the drain.
 - Field randomness uses the cartridge generator `$00:$12D0`: `s = 5s + $1357`,
-  high byte in `C899`, low byte in `C89A`. Only explicit calls advance it.
+  high byte in `C899`, low byte in `C89A`. Besides explicit calls, the
+  frame wait at `$00:$02DB` steps it on every idle pass while `C86C` is 0.
   Rolls through `$1E0D` divide the byte-swapped word (`C89A:C899`); most others
   read `C899`, sometimes stale without a new call (first-cell mask, object count,
   ground gold, special-room bit 4). `src/gates.rs` ports `$16:$605B`-`$63AE`
@@ -313,7 +314,9 @@ byte 8 bit 7 before the accuracy roll, with `$6E`. The port applies this to oppo
 strikes on the party; ordinary opponents never roll the bit.
 
 Still unverified or approximate:
-- The `$DB06/$DB07` state bits are not mapped to native ailments.
+- The `$DB06/$DB07` state bits are rebuilt from native wards for the action AI
+  (`rom_state_bytes`). HighJump's airborne bits `$DB06 & $0C` and `$DB07` bit 4
+  have no native state.
 - Easy dodge covers physical strikes; byte-8-bit-7 status skills (Whistle, Ahhh)
   still reach the target.
 - Bred offspring and older saves use neutral tendencies; the ROM's breeding
@@ -357,33 +360,131 @@ Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, feeding meat to your
 own monster in battle (the port throws meat at the opponents), BadMeat's roster
 flag, and wildness for gift monsters and the starter (left at 0).
 
-## Bank `$57` action AI (partly decoded)
+## Bank `$57` action AI
 
 `$58:$541E` calls `$57:$6E0E` for each actor: a state machine on `$D9EE` with
 states `$6E2A`, `$7129`, `$73B9`, `$7529`, `$7439`, `$75A2`, `$7859` and `$7865`.
-State 0 runs the obedience roll above. `$7129` builds the action AI:
+State 0 runs the obedience roll above and clears `$DCE4`, `$DCFC`-`$DD02` and the
+carried `$DB50`-`$DB52` (so they are 0 here). The action lands in `$DCEC[slot]`.
+Each `$7F2C` call refreshes `$C899:$C89A`; the port's `word` argument stands for
+it. ROM slots are 0-2 for the party and 4-6 for opponents.
 
-- `$71B9` scores the physical, status and support groups into
-  `$DCFC`-`$DCFE` through `$72CE`: tendency/10 (`$78CE`) plus the carried
-  `$DB50`-`$DB52` value, plus `$C899:$C89A` mod a divisor. The divisor is 10,
-  except for ordinary opponents (slot ≥ 3, no link play), where it falls with the
-  tendency: 30 below 50, 25 below 100, 20 below 150, 10 above.
+**Class** (`$DD0B`). A party monster uses its INT word (`$51:$47A5`): 0 below 20,
+1 below 179, else 2. An opponent's loader (`$51:$48A4`) tests only the INT low
+byte: 0 below 21, 1 below 181, else 2.
+
+**Skill groups.** `$51:$4A28` stores each known skill's record byte 1 high nibble
+in `$DC64[slot*16 + 2k]`, beside the id at `$DC65`; empty entries get 0. Groups 1-3
+are physical, status and support. Skills in groups 4, 5, 6 and 8 never match a
+ranked group, except the class-0 quirk below.
+
+**Scores** (`$71B9`, `$72CE`). Each group scores tendency/10 + word mod divisor,
+8-bit wrap. The divisor is 10, except for ordinary opponents (slot ≥ 3, no link
+play), where it falls with the tendency: 30 below 50, 25 below 100, 20 below 150,
+10 above.
+- Physical gains 30 when the actor holds `$DB03 & $0C` (TwinHits/ALLCHANGE) or
+  `$DB06 & $33` (ChargeUP/SuckAir). The earlier note read `$DB05`, but the walk is
+  `$DB03`, `[hl+]`, two `inc hl`. A party member under COMMAND skips this bonus.
+- Class 2 (`$7267`) adds 30 to support when the actor knows a heal (`$2B`-`$2F`,
+  `$93`, `$94`) and one of the first `$DB74/$DB75` living members of its side has
+  6 × HP (`$DBA3`, 16-bit) below max HP (`$DBB3`).
+- `$719B` takes 30 off support (floor 0) when `$DB76` is 0. `$DB76` is the round
+  counter (`$50:$6D6F`): 1 in the first ordinary round, 0 only during a surprise
+  opening round. A COMMAND party member is exempt.
 - Party slots under COMMAND (`$C8DA` = `$81`, `$DD03` = 3) skip straight to
-  `$7859`. Physical scores +30 when the actor holds `$DB03 & $0C` or
-  `$DB05 & $33`, and support +30 when it knows a heal (`$2B`-`$2F`, `$93`,
-  `$94`). `$719B` takes 30 off support (floor 0) unless the actor is a
-  COMMAND party member.
-- For `$DD0B` class 2 (INT 179 and up), `$7267` also walks the actor's side
-  and compares each ally's `$2FDA` value with six times its `$2FE8` value
-  (presumably HP against max HP; not yet confirmed) before scanning the
-  actor's skills at `$DC65`.
-- `$7322` ranks the three groups into `$DCFF`-`$DD01` (ties keep physical
-  first) and adds 30 to physical when support ranks first or second.
-- `$DD0B` 0 then goes to `$75A2`, otherwise to `$73B9`, which picks a skill
-  within the ranked group.
+  `$7859` and keep their order.
 
-The port still picks opponent skills by record weight (`choose_enemy_skill`),
-so the group scoring, ranking and per-group skill choice are not ported.
+**Ranking** (`$7322`). The groups are ranked into `$DCFF`-`$DD01` by score, with
+ties keeping the earlier group: physical against status, then the better of those
+against support. When physical is not first it gains 30, and only ranks 2 and 3
+are compared again. The cursor `$DD02` starts at 3, so `$DCFC[$DD02]` is the
+current rank's group.
+
+**Forced actions** (`$75A2`, every class). Confusion (`$DB02` bit 4) gives Attack,
+`$DB06` bit 2 gives HighJump (`$42`), and `$DB07` bit 4 gives LifeSong (`$95`).
+
+**Class 0** (`$76DF`):
+- Each skill whose group equals `$DCFC[$DD02]` gets a 1-8 roll (`$C899 & 7`, one
+  word each) in `$DB61[k]`.
+- One more word always follows. Its `$C89A & 7 + 1` goes to Attack (`$DB69`,
+  group 1) or Defence (`$DB6A`, any other group), but not to status.
+- A status rank with no skill moves the cursor on.
+- The highest entry wins, and ties go to the later entry. Entry 8 is Attack; entry
+  9 is Defence under CAUTIOUS (`$DD03` = 2) and Attack otherwise.
+- Quirk: the scan reads one entry past the table (`$DB6B`, never cleared here).
+  If that value wins, it acts like entry 9.
+- Quirk: a cursor that runs past rank 3 reads `$DD02` itself (6) as the group, so
+  group-6 skills can then match.
+- Class 0 never checks MP or seals.
+
+**Classes 1 and 2:**
+- `$73B9` maps the cursor to a group:
+  - rank 1 is used directly;
+  - at rank 2, Attack follows if physical ranked first. If support ranked first,
+    CAUTIOUS goes to the guard test and other tactics use rank 2;
+  - at rank 3, Attack follows if rank 2 is physical;
+  - past rank 3, Attack.
+- `$7529` adds each skill's record weight (byte 3) and a word mod 16 into
+  `$DCE4[k]`, saturating.
+- `$7439` zeroes the other groups' entries, and every entry after the first empty
+  one.
+- For the group's skills it runs the script list `$57:$4302[group-1]` (states
+  4/7). Each script may reject (`$DD27` = `$FF`, weight 0) or set a bonus `$DD26`
+  and penalty `$DD27`. The finish (`$78A2`) zeroes the weight when the penalty
+  exceeds the bonus, else adds bonus − penalty with 8-bit wrap.
+- `$75D0` takes the heaviest entry, and each tie flips `$C899` bit 0. With all
+  weights 0 the cursor moves on.
+- **Physical:** Attack when the Attack weight (below) is at least the best weight.
+- **Status:** the skill.
+- **Support:** the skill at weight 20 or more. Otherwise CAUTIOUS runs the guard
+  test and other tactics move to the next rank.
+
+**Attack weight** (`$58:$67BA`, far entry `$580B`). It starts at 20.
+- It gains 10 for each of 1, 1.5, 2 and 2.5 × the lowest living opponent DEF
+  (`$68A5`) that the actor's ATK reaches, stopping at the first miss (16-bit
+  thresholds).
+- It gains 30 with `$DB03 & $0C` or `$DB06 & $03`, saturating.
+- It becomes 1 when every living opponent is airborne (`$DB06 & $0C`), dodging
+  (`$DB08` bit 5) or under BladeD (`$DB09` bit 2).
+
+**Guard test** (`$77B4`, party slots 0-2 only). It returns Defence (`$8D`) when a
+living opponent's ATK is at least half the actor's HP plus half its DEF. It also
+returns Defence when the actor's ATK is below every living opponent's half max HP
+plus half DEF. Otherwise Attack.
+
+**Usability script** (`$45F2`), the second entry of every group list:
+- It rejects a skill whose record MP byte (byte 4) exceeds current MP (`$DBC3`).
+- It rejects a skill blocked by StopSpell, DanceShut or MouthShut (record byte 7
+  bits 6, 5 and 4 against `$DB03` bits 0, 6 and 7).
+- It rejects skill `$83` or a byte-7-bit-6 skill while the side holds `$DB00/$DB01`
+  bit 3.
+- The first entry, `$6784`, only acts when `$D9ED` ≥ `$15`, which the per-actor
+  counter does not reach in ordinary play.
+
+`$57:$4302` points the three groups at `$4308`, `$4358` and `$4404`: 40, 86 and
+more handlers in `$57:$45F2`-`$6784`. They hold the tactical heuristics.
+
+`tests/test_rom_action_ai.py` runs `$7129`-`$7859` from the original bytes with
+the script lists cut to `$6784`, `$45F2`. `$58:$67BA` runs in a second bank copy.
+6,000 random cases match `combat_rules::ai_action`, covering the action and the
+number of RNG words drawn. They include exact guard-test ties, stale `$DB6B`
+values, seals, surprise rounds and every class and tactic.
+
+Natively, `choose_enemy_skill` builds the input from the battle. Opponents use
+tactic `$FF` (battle setup's fill) and the INT low-byte class. The party keeps
+COMMAND.
+
+Not ported:
+- the tactical scripts after `$45F2` (so classes 1 and 2 weigh skills by record
+  weight and roll alone);
+- CHARGE/MIXED/CAUTIOUS for the party;
+- `$DB00/$DB01` bit 3 (passed as clear);
+- `$DB6B`'s real contents (passed as 0);
+- the HighJump airborne state (bit 2) and `$DB07` bit 4, which native battles do
+  not set.
+
+A skill the native engine cannot run counts as rejected. A class-0 pick it cannot
+run becomes Attack.
 
 ## Guards and the BladeD counter
 

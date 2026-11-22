@@ -67,8 +67,9 @@ impl Rng {
     }
 }
 /// The cartridge generator at `$00:$12D0`: `s = 5s + $1357` (mod 2^16).
-/// `C899` (wRNG1) holds the high byte and `C89A` the low byte. Nothing steps
-/// it per frame; only explicit calls advance it.
+/// `C899` (wRNG1) holds the high byte and `C89A` the low byte. Besides explicit
+/// calls, the main loop's frame wait (`$00:$02DB`) steps it on every idle pass
+/// while `C86C` is 0, so its field-time state depends on timing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RomRng {
     pub state: u16,
