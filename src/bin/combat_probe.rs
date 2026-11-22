@@ -193,6 +193,44 @@ fn main() {
                     v[6] as u8
                 ))
             ),
+            "--action-ai" => {
+                // slot tactic class t*4 skills*8 round seal counts*2 stale,
+                // 8 x (alive hp max_hp mp atk def state*8), then the words.
+                let b = |i: usize| v[i] as u8;
+                let w = |i: usize| v[i] as u16;
+                let slots = std::array::from_fn(|n| {
+                    let at = 20 + n * 14;
+                    r::AiSlot {
+                        alive: v[at] != 0,
+                        hp: w(at + 1),
+                        max_hp: w(at + 2),
+                        mp: w(at + 3),
+                        attack: w(at + 4),
+                        defense: w(at + 5),
+                        state: std::array::from_fn(|k| b(at + 6 + k)),
+                    }
+                });
+                let input = r::AiInput {
+                    slot: v[0] as usize,
+                    tactic: b(1),
+                    class: b(2),
+                    tendencies: [b(3), b(4), b(5), b(6)],
+                    skills: std::array::from_fn(|k| b(7 + k)),
+                    round: b(15),
+                    side_seal: v[16] != 0,
+                    counts: [b(17), b(18)],
+                    stale: b(19),
+                    slots,
+                };
+                let mut used = 0;
+                let mut next = || {
+                    used += 1;
+                    v.get(131 + used).map_or(0, |&x| x as u16)
+                };
+                let usable = |id| r::ai_skill_usable(&input, id);
+                let action = r::ai_action(&input, &usable, &mut next);
+                println!("{} {used}", action.map_or(-1, i32::from));
+            }
             "--disobedient-action" => println!(
                 "{}",
                 r::disobedient_action([v[0] as u8, v[1] as u8, v[2] as u8, v[3] as u8])

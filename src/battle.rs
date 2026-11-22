@@ -1741,34 +1741,99 @@ impl Game {
         self.select_opponent(caster);
         result.push_str(&line);
     }
+    /// A battler's `$DB02..$DB09` bytes, as far as native state records them.
+    fn rom_state_bytes(&self, w: Who) -> [u8; 8] {
+        let a = self.who_ailments(w);
+        let wards = self.who_wards(w);
+        let bit = |state: u32, value: u8| if wards.has(state) { value } else { 0 };
+        let stuns = ((a.0 & Ailments::STUNS) >> 9) as u8;
+        [
+            a.0 as u8,
+            u8::from(a.has(Ailments::STOP_SPELL))
+                | if wards.twin { 0x04 } else { 0 }
+                | bit(ST_POWER, 0x08)
+                | bit(ST_DANCE_SHUT, 0x40)
+                | bit(ST_MOUTH_SHUT, 0x80),
+            bit(ST_TAKE_MAGIC, 0x01)
+                | bit(ST_BOUNCE, 0x02)
+                | if wards.barrier { 0x04 } else { 0 }
+                | bit(ST_MAGIC_BACK, 0x20)
+                | bit(ST_TAIL_WIND, 0x40),
+            stuns | if wards.magic_wall { 0x40 } else { 0 } | bit(ST_EERIE, 0x80),
+            bit(ST_CHARGE, 0x01) | bit(ST_SUCK_AIR, 0x10) | bit(ST_FOCUS, 0x80),
+            bit(ST_SIDE_STEP, 0x04) | bit(ST_SINGING, 0x20) | (wards.iron.min(3) << 6),
+            bit(ST_SUCK_ALL, 0x02)
+                | bit(ST_BESERK, 0x04)
+                | bit(ST_IMITATE, 0x08)
+                | bit(ST_DODGE, 0x20)
+                | bit(ST_ULTRA_DOWN, 0x80),
+            wards.guard & 7,
+        ]
+    }
+    /// The bank `$57` action AI input for the current opponent (`$DB88` 4+).
+    pub fn opponent_ai_input(&self) -> rules::AiInput {
+        let me = self.current_opponent();
+        let mut slots = [rules::AiSlot::default(); 8];
+        let clamp = |v: i32| v.clamp(0, 0xffff) as u16;
+        let mut fill = |at: usize, w: Who| {
+            let (defense, _) = self.who_defense_agility(w);
+            let base = self.who_base(w);
+            slots[at] = rules::AiSlot {
+                alive: self.who_hp(w) > 0,
+                hp: clamp(self.who_hp(w)),
+                max_hp: clamp(base.hp),
+                mp: clamp(self.who_mp(w)),
+                attack: clamp(base.attack),
+                defense: clamp(defense),
+                state: self.rom_state_bytes(w),
+            };
+        };
+        for i in 0..self.party.len().min(3) {
+            fill(i, Who::Party(i));
+        }
+        for s in 0..self.opponent_count() {
+            fill(4 + s, Who::Enemy(s));
+        }
+        let row = &ENEMIES[self.opponent(me).id];
+        let mut skills = [0xff; 8];
+        for (k, &id) in row.skills.iter().enumerate() {
+            skills[k] = id.min(0xff) as u8;
+        }
+        rules::AiInput {
+            slot: 4 + me,
+            tactic: rules::TACTIC_NONE,
+            class: rules::ai_class(clamp(row.stats.intelligence), true),
+            tendencies: crate::game::enemy_tendencies(row.id),
+            skills,
+            // `$DB76` is still 0 during a surprise opening round.
+            round: u8::from(self.first_round == 2),
+            side_seal: false,
+            counts: [self.party.len().min(3) as u8, self.opponent_count() as u8],
+            stale: 0,
+            slots,
+        }
+    }
+    /// `$57:$7129`: the current opponent's action. `None` is Attack.
     pub fn choose_enemy_skill(&mut self) -> Option<usize> {
-        let choices: Vec<_> = self
-            .enemy()
-            .skills
-            .into_iter()
-            .filter(|&id| {
-                battle_skill_supported(id)
-                    && enemy_skill_cost(id, self.enemy_mp).is_some()
-                    && crate::skill_effects::shut_message(self.enemy_wards, id).is_none()
-                    && !spell_blocked(self.enemy_ailments, SKILLS[id])
-                    && SKILLS[id].ai_weight > 0
-            })
-            .collect();
-        if choices.is_empty() {
-            return None;
+        let input = self.opponent_ai_input();
+        let (mp, wards, ailments) = (self.enemy_mp, self.enemy_wards, self.enemy_ailments);
+        // The ROM's other group scripts are not ported; skills the native
+        // engine cannot run drop out with the usability script `$45F2`.
+        let usable = |id: u8| {
+            let id = usize::from(id);
+            rules::ai_skill_usable(&input, id as u8)
+                && battle_skill_supported(id)
+                && enemy_skill_cost(id, mp).is_some()
+                && crate::skill_effects::shut_message(wards, id).is_none()
+                && !spell_blocked(ailments, SKILLS[id])
+        };
+        let rng = &mut self.rng;
+        let action = rules::ai_action(&input, &usable, &mut || rng.word())?;
+        match usize::from(action) {
+            0x3a => None,
+            id if battle_skill_supported(id) => Some(id),
+            _ => None,
         }
-        let total: i32 = choices
-            .iter()
-            .map(|&id| i32::from(SKILLS[id].ai_weight))
-            .sum();
-        let mut roll = self.rng.range(1, total);
-        for id in choices {
-            roll -= i32::from(SKILLS[id].ai_weight);
-            if roll <= 0 {
-                return Some(id);
-            }
-        }
-        None
     }
     pub fn submit_battle_action(&mut self, action: PlannedAction) {
         if self.active_index >= self.party.len() || self.party[self.active_index].hp == 0 {

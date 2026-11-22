@@ -1012,3 +1012,390 @@ pub fn disobedient_action(tendencies: [u8; 4]) -> usize {
         0x8d
     }
 }
+use crate::data::SKILLS;
+// Bank `$57` action AI (`$57:$7129` onward). Action ids follow the skill
+// table: Attack `$3A`, Defence `$8D`.
+pub const AI_ATTACK: u8 = 0x3a;
+pub const AI_DEFENCE: u8 = 0x8d;
+/// `$DD03` = 2: the CAUTIOUS tactic, the only one that guards.
+pub const TACTIC_CAUTIOUS: u8 = 2;
+/// `$DD03` for opponents: battle setup (`$51:$428C`) fills it with `$FF`.
+pub const TACTIC_NONE: u8 = 0xff;
+/// `$DD0B`, the action AI class. `$51:$47A5` uses a party monster's INT word
+/// (0 below 20, 1 below 179); `$51:$48A4` tests only the low byte of an
+/// opponent's INT (0 below 21, 1 below 181). Class 2 otherwise.
+pub fn ai_class(intelligence: u16, opponent: bool) -> u8 {
+    let (value, low, high) = if opponent {
+        (intelligence & 0xff, 0x15, 0xb5)
+    } else {
+        (intelligence, 0x14, 0xb3)
+    };
+    if value < low {
+        0
+    } else if value < high {
+        1
+    } else {
+        2
+    }
+}
+/// One battle slot as the action AI reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AiSlot {
+    /// `$2FA5`: present and not fainted.
+    pub alive: bool,
+    /// `$DBA3`, `$DBB3`, `$DBC3`, `$DBE3`, `$DBF3`.
+    pub hp: u16,
+    pub max_hp: u16,
+    pub mp: u16,
+    pub attack: u16,
+    pub defense: u16,
+    /// The slot's `$DB02..$DB09` state bytes.
+    pub state: [u8; 8],
+}
+/// Everything `$57:$7129` reads for one actor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiInput {
+    /// ROM slot: 0-2 party, 4-6 opponents (`$DB88`).
+    pub slot: usize,
+    /// `$DD03[slot]`: 0 CHARGE, 1 MIXED, 2 CAUTIOUS, 3 COMMAND, `$FF` opponents.
+    pub tactic: u8,
+    pub class: u8,
+    /// Physical, status, support, evasion (`$DC44`/`$DC4C`/`$DC54`/`$DC5C`).
+    pub tendencies: [u8; 4],
+    /// `$DC65`: up to eight skill ids, `$FF` for empty.
+    pub skills: [u8; 8],
+    /// `$DB76`, the round counter (0 in a surprise opening round).
+    pub round: u8,
+    /// `$DB00`/`$DB01` bit 3 for the actor's side.
+    pub side_seal: bool,
+    /// `$DB74`/`$DB75`: party and opponent counts.
+    pub counts: [u8; 2],
+    /// `$DB6B`, which the class-0 scan reads one entry past its table.
+    pub stale: u8,
+    pub slots: [AiSlot; 8],
+}
+fn ai_group(id: u8) -> u8 {
+    if id == 0xff || usize::from(id) >= SKILLS.len() {
+        0
+    } else {
+        SKILLS[usize::from(id)].category >> 4
+    }
+}
+fn ordinary_opponent(slot: usize) -> bool {
+    slot >= 3
+}
+/// `$71B9`/`$72CE` and `$719B`: the physical, status and support scores.
+fn ai_scores(input: &AiInput, word: &mut dyn FnMut() -> u16) -> [u8; 3] {
+    let me = &input.slots[input.slot];
+    let enemy = ordinary_opponent(input.slot);
+    let mut score = |tendency: u8| -> u8 {
+        let roll = word();
+        let divisor = if enemy {
+            match tendency {
+                0..0x32 => 30,
+                0x32..0x64 => 25,
+                0x64..0x96 => 20,
+                _ => 10,
+            }
+        } else {
+            10
+        };
+        (tendency / 10).wrapping_add((roll % divisor) as u8)
+    };
+    let mut scores = [0u8; 3];
+    scores[0] = score(input.tendencies[TENDENCY_PHYSICAL]);
+    // `$7206`: a powered-up actor (`$DB03 & $0C`: TwinHits/ALLCHANGE;
+    // `$DB06 & $33`: ChargeUP/SuckAir) leans physical, except a party member
+    // under COMMAND.
+    let command = !enemy && input.tactic == TACTIC_COMMAND as u8;
+    if !command && (me.state[1] & 0x0c != 0 || me.state[4] & 0x33 != 0) {
+        scores[0] = scores[0].wrapping_add(30);
+    }
+    scores[1] = score(input.tendencies[TENDENCY_STATUS]);
+    scores[2] = score(input.tendencies[TENDENCY_SUPPORT]);
+    // `$7267`: class 2 supports harder when an ally is below a sixth of its
+    // max HP and the actor knows a heal.
+    if input.class == 2 {
+        let base = input.slot & 4;
+        let count = usize::from(input.counts[base / 4]);
+        let low = (base..base + count).filter(|&s| s < 8).any(|s| {
+            let ally = &input.slots[s];
+            ally.alive && ally.hp.wrapping_mul(6) < ally.max_hp
+        });
+        let heals = input
+            .skills
+            .iter()
+            .take_while(|&&id| id != 0xff)
+            .any(|&id| matches!(id, 0x2b..=0x2f | 0x93 | 0x94));
+        if low && heals {
+            scores[2] = scores[2].wrapping_add(30);
+        }
+    }
+    if input.round == 0 && !(input.slot < 4 && command) {
+        scores[2] = scores[2].saturating_sub(30);
+    }
+    scores
+}
+/// `$7322`: groups 1-3 ranked by score (ties keep the earlier group). When
+/// physical does not come first it gains 30, and only ranks 2 and 3 are
+/// compared again.
+fn ai_rank(scores: &mut [u8; 3]) -> [u8; 3] {
+    let mut rank = [1u8, 2, 3];
+    let mut best = scores[0];
+    if scores[0] < scores[1] {
+        best = scores[1];
+        rank = [2, 1, 3];
+    }
+    if best < scores[2] {
+        rank.swap(0, 2);
+    }
+    if rank[1] == 1 || rank[2] == 1 {
+        scores[0] = scores[0].wrapping_add(30);
+    }
+    if scores[usize::from(rank[1] - 1)] < scores[usize::from(rank[2] - 1)] {
+        rank.swap(1, 2);
+    }
+    rank
+}
+/// `$77B4`: CAUTIOUS guards when an opponent's ATK reaches half the actor's
+/// HP plus DEF, or when the actor's ATK reaches no opponent's half max HP plus
+/// DEF. Ordinary opponents and slots 3/7 never guard here.
+fn ai_should_guard(input: &AiInput) -> bool {
+    if input.slot & 3 == 3 || input.slot & 4 != 0 {
+        return false;
+    }
+    let me = &input.slots[input.slot];
+    let base = (input.slot ^ 4) & 4;
+    let foes = || {
+        (base..base + 3)
+            .map(|s| &input.slots[s])
+            .filter(|s| s.alive)
+    };
+    let mine = (me.hp >> 1).wrapping_add(me.defense >> 1);
+    if foes().any(|f| f.attack >= mine) {
+        return true;
+    }
+    foes().all(|f| me.attack < (f.max_hp >> 1).wrapping_add(f.defense >> 1))
+}
+/// `$58:$67BA`: the weight Attack must beat in the physical group. It starts
+/// at 20 and gains 10 for each of 1, 1.5, 2 and 2.5 times the lowest living
+/// opponent DEF that the actor's ATK reaches, 30 when powered up (`$DB03 &
+/// $0C`, `$DB06 & $03`), and drops to 1 when every living opponent is
+/// airborne (`$DB06 & $0C`), dodging (`$DB08` bit 5) or under BladeD
+/// (`$DB09` bit 2).
+pub fn ai_attack_weight(input: &AiInput) -> u8 {
+    let me = &input.slots[input.slot];
+    let base = (input.slot ^ 4) & 4;
+    let lowest = (base..base + 3)
+        .map(|s| {
+            let f = &input.slots[s];
+            if f.alive { f.defense } else { 0xffff }
+        })
+        .fold(0xffff_u16, |best, d| if d < best { d } else { best });
+    // `$68DC`: the first two compare, then the third; ties keep the earlier.
+    let mut weight = 20u8;
+    let half = lowest >> 1;
+    for need in [
+        lowest,
+        lowest.wrapping_add(half),
+        lowest.wrapping_add(lowest),
+        lowest.wrapping_add(lowest).wrapping_add(half),
+    ] {
+        if me.attack < need {
+            break;
+        }
+        weight = weight.saturating_add(10);
+    }
+    if me.state[1] & 0x0c != 0 || me.state[4] & 0x03 != 0 {
+        weight = weight.saturating_add(30);
+    }
+    let reachable = (base..base + 3).any(|s| {
+        let f = &input.slots[s];
+        f.alive && f.state[4] & 0x0c == 0 && f.state[6] & 0x20 == 0 && f.state[7] & 0x04 == 0
+    });
+    if reachable { weight } else { 1 }
+}
+/// `$45F2`: the usability script every group runs first. It rejects a skill
+/// whose record MP byte exceeds the actor's MP, or one blocked by StopSpell,
+/// DanceShut or MouthShut (record byte 7 bits 6/5/4), or a spell (`$83` or bit
+/// 6) while the actor's side holds `$DB00/$DB01` bit 3.
+pub fn ai_skill_usable(input: &AiInput, id: u8) -> bool {
+    let s = SKILLS[usize::from(id)];
+    let me = &input.slots[input.slot];
+    let cost = (s.record_mp_cost & 0xff) as u16;
+    if cost != 0 && me.mp < cost {
+        return false;
+    }
+    let db03 = me.state[1];
+    let blocked = (s.flags7 & 0x40 != 0 && db03 & 0x01 != 0)
+        || (s.flags7 & 0x20 != 0 && db03 & 0x40 != 0)
+        || (s.flags7 & 0x10 != 0 && db03 & 0x80 != 0);
+    !blocked && !((id == 0x83 || s.flags7 & 0x40 != 0) && input.side_seal)
+}
+/// `$57:$7129`-`$7859`: the action an automatic actor picks, or `None` for a
+/// party member under COMMAND, which keeps its order. `word` yields each
+/// refreshed `$C899:$C89A` (`$7F2C`) in ROM order. `usable` stands in for
+/// the group scripts at `$57:$4302`; only their usability script `$45F2` is
+/// ported, so the caller passes [`ai_skill_usable`] or a stricter filter.
+pub fn ai_action(
+    input: &AiInput,
+    usable: &dyn Fn(u8) -> bool,
+    word: &mut dyn FnMut() -> u16,
+) -> Option<u8> {
+    let party = input.slot < 4;
+    if party && input.slot != 3 && input.tactic == TACTIC_COMMAND as u8 {
+        return None;
+    }
+    let mut scores = ai_scores(input, word);
+    let rank = ai_rank(&mut scores);
+    // `$DCFC..$DD02`: scores, ranks, then the rank cursor.
+    let mut mem = [
+        scores[0], scores[1], scores[2], rank[0], rank[1], rank[2], 3,
+    ];
+    let cautious = input.tactic == TACTIC_CAUTIOUS;
+    let me = &input.slots[input.slot];
+    let skill = |k: usize| input.skills[k];
+    let guard_or_attack = || {
+        if cautious && ai_should_guard(input) {
+            AI_DEFENCE
+        } else {
+            AI_ATTACK
+        }
+    };
+    let forced = || {
+        // `$75A2`: confusion, HighJump's airborne half and LifeSong's second
+        // turn fix the action.
+        if me.state[0] & 0x10 != 0 {
+            Some(AI_ATTACK)
+        } else if me.state[4] & 0x04 != 0 {
+            Some(0x42)
+        } else if me.state[5] & 0x10 != 0 {
+            Some(0x95)
+        } else {
+            None
+        }
+    };
+    if input.class == 0 {
+        if let Some(action) = forced() {
+            return Some(action);
+        }
+        // `$76DF`: a random 1..8 for each skill of the ranked group, plus
+        // Attack (physical) or Defence (anything else) unless it is status.
+        loop {
+            let group = mem[usize::from(mem[6])];
+            let mut table = [0u8; 11];
+            table[10] = input.stale;
+            let mut found = 0;
+            for (entry, &id) in table.iter_mut().zip(&input.skills) {
+                if ai_group(id) == group {
+                    *entry = (word() & 7) as u8 + 1;
+                    found += 1;
+                }
+            }
+            let high = (word() >> 8) as u8;
+            if group != 2 {
+                table[if group == 1 { 8 } else { 9 }] = (high & 7) + 1;
+                found += 1;
+            }
+            if found == 0 {
+                mem[6] += 1;
+                continue;
+            }
+            let Some(first) = table[..10].iter().position(|&v| v != 0) else {
+                return Some(AI_ATTACK);
+            };
+            let (mut best, mut pick) = (table[first], first);
+            for (k, &v) in table.iter().enumerate().skip(first + 1) {
+                if v >= best {
+                    best = v;
+                    pick = k;
+                }
+            }
+            return Some(match pick {
+                8 => AI_ATTACK,
+                9.. => {
+                    if cautious {
+                        AI_DEFENCE
+                    } else {
+                        AI_ATTACK
+                    }
+                }
+                _ => skill(pick),
+            });
+        }
+    }
+    let mut weights = [0u8; 8];
+    loop {
+        // `$73B9`: choose the group for the rank cursor.
+        let cursor = mem[6];
+        let group = match cursor {
+            6.. => return Some(AI_ATTACK),
+            4 => match mem[3] {
+                1 => return Some(AI_ATTACK),
+                3 if cautious => return Some(guard_or_attack()),
+                _ => mem[4],
+            },
+            5 if mem[4] == 1 => return Some(AI_ATTACK),
+            _ => mem[usize::from(cursor)],
+        };
+        // `$7529`: each skill's record weight plus a 0..15 roll, saturating.
+        for (k, w) in weights.iter_mut().enumerate() {
+            if skill(k) == 0xff {
+                continue;
+            }
+            *w = w.saturating_add(SKILLS[usize::from(skill(k))].ai_weight);
+            *w = w.saturating_add((word() % 16) as u8);
+        }
+        // `$7439`: other groups drop out; the group scripts may reject.
+        for k in 0..8 {
+            let g = ai_group(skill(k));
+            if g == 0 {
+                weights[k..].fill(0);
+                break;
+            }
+            if g != group || !usable(skill(k)) {
+                weights[k] = 0;
+            }
+        }
+        if let Some(action) = forced() {
+            return Some(action);
+        }
+        // `$75D0`: the heaviest skill; each tie flips a coin.
+        let mut best = 0u8;
+        let mut pick = 0usize;
+        for (k, &w) in weights.iter().enumerate() {
+            if best == 0 {
+                best = w;
+                pick = k;
+            } else if w == best {
+                if word() & 1 != 0 {
+                    pick = k;
+                }
+            } else if w > best {
+                best = w;
+                pick = k;
+            }
+        }
+        if best == 0 {
+            mem[6] += 1;
+            continue;
+        }
+        let at = usize::from(mem[6]);
+        return Some(match mem[at] {
+            1 => {
+                if ai_attack_weight(input) >= best || skill(pick) == 0xff {
+                    AI_ATTACK
+                } else {
+                    skill(pick)
+                }
+            }
+            2 => skill(pick),
+            _ if best >= 0x14 => skill(pick),
+            _ if !cautious => {
+                mem[6] += 1;
+                continue;
+            }
+            _ => guard_or_attack(),
+        });
+    }
+}
