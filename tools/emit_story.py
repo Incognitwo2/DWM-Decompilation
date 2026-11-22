@@ -94,7 +94,7 @@ def emit(rom,destination,maps):
     for code,pc in [(1,0x4770),(2,0x4790),(3,0x47d9),(4,0x485d),(5,0x4892),
                     (9,0x4a0a),(10,0x4a32),(11,0x4a58),(12,0x4ab5),
                     (14,0x4b79),(15,0x4ba1),(16,0x4bed),(17,0x4c39),
-                    (18,0x4c6b),(19,0x4ca5)]:
+                    (18,0x4c6b),(19,0x4ca5),(0x19,0x5559)]:
         values=[]
         for i in range(256):
             v=word(rom,4,pc+i*2)
@@ -102,6 +102,18 @@ def emit(rom,destination,maps):
             values.append(v if v<32768 else v-65536)
         else:raise ValueError('Unterminated animation')
         out.append(f'({code},&{values}),')
+    out.append('];')
+    # $04:$54C8: code $18 hops by $D8E3 (1-9, else the last table); the
+    # handler stops on a low byte of $80 and subtracts each word from Y.
+    out.append('pub static ROM_STORY_HOPS: &[&[i16]] = &[')
+    for pc in (0x5144,0x5156,0x5178,0x51aa,0x51ec,0x523e,0x52a0,0x5312,0x5394,0x5426):
+        values=[]
+        for n in range(256):
+            value=word(rom,4,pc+n*2)
+            if value&255==0x80:break
+            values.append(value if value<32768 else value-65536)
+        else:raise ValueError('Unterminated hop')
+        out.append(f'&{values},')
     out.append('];')
     out.append('pub static ROM_STORY_ARCS: &[&[i16]] = &[')
     for pc in [0x4df3,0x4e95,0x4f37,0x4fd9]:

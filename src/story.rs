@@ -397,12 +397,62 @@ impl Game {
                 {
                     actor.facing = ((tick + 1) >> 2) & 3;
                 }
+                // $04:$5546: code $19 also moves the NPC 2 pixels left on
+                // every update, the terminating one included.
+                if code == 0x19
+                    && id != 0
+                    && let Some(actor) = self.story.actor_mut(id)
+                {
+                    actor.x -= 2;
+                }
                 if let Some(&dy) = steps.get(tick) {
                     if let Some(a) = self.story.actor_mut(id) {
                         a.y += i32::from(dy);
                     }
                     if code == 3 && id == 0 && self.story.get(0xc8a6) & 3 != 0 {
                         self.story.hero.facing = (self.story.hero.facing + 1) & 3;
+                    }
+                    self.story.set(0xf020 + id as u16, (tick + 1) as u8);
+                    animating = true;
+                } else {
+                    self.story.set(0xf000 + id as u16, 0);
+                }
+            } else if matches!(code, 8 | 0x0d) && id != 0 {
+                // $04:$498C/$4B27: every frame the counter rises to $FF while
+                // the NPC blinks ever faster; 8 ends shown and $0D hidden.
+                let tick = tick + 1;
+                if tick >= 0xff {
+                    self.story.set(0xf000 + id as u16, 0);
+                    if let Some(a) = self.story.actor_mut(id) {
+                        a.hidden = code == 0x0d;
+                    }
+                } else {
+                    self.story.set(0xf020 + id as u16, tick as u8);
+                    let mask = match tick {
+                        0..0x20 => 15,
+                        0x20..0x50 => 7,
+                        0x50..0x90 => 3,
+                        _ => 1,
+                    };
+                    let blank = tick & mask != 0;
+                    if let Some(a) = self.story.actor_mut(id) {
+                        a.hidden = if code == 8 { blank } else { !blank };
+                    }
+                    animating = true;
+                }
+            } else if code == 0x18 && id != 0 {
+                // $04:$54C8: a hop from the $D8E3 height table, 2 pixels right
+                // per step.
+                let height = usize::from(self.story.get(0xd8e3));
+                let table = ROM_STORY_HOPS[if (1..=9).contains(&height) {
+                    height - 1
+                } else {
+                    9
+                }];
+                if let Some(&dy) = table.get(tick) {
+                    if let Some(a) = self.story.actor_mut(id) {
+                        a.y -= i32::from(dy);
+                        a.x += 2;
                     }
                     self.story.set(0xf020 + id as u16, (tick + 1) as u8);
                     animating = true;
@@ -821,7 +871,10 @@ impl Game {
             0x1c => {
                 let id = usize::from(a[0] & 255);
                 let code = (a[0] >> 8) as u8;
-                if ROM_STORY_ANIMATIONS.iter().any(|(c, _)| *c == code) || code == 6 && id == 0 {
+                if ROM_STORY_ANIMATIONS.iter().any(|(c, _)| *c == code)
+                    || code == 6 && id == 0
+                    || matches!(code, 8 | 0x0d | 0x18) && id != 0
+                {
                     self.story.set(0xf000 + id as u16, code);
                     self.story.set(0xf020 + id as u16, 0);
                 } else if matches!(code, 0x14..=0x16) {

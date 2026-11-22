@@ -1205,8 +1205,14 @@ only move him: 1/3/4 are tables, 6 (`$48E2`) holds for 63 frames while writing
 his position into the follower ring `$C973` (index `$CA37`, 49 entries), 7
 (`$4931`) is a hop with x − 2 per step, and `$1A` (`$55A9`) a hop that spins his
 facing. A script sweep finds code 6 only in maps 84–86 script 1, and never 7 or
-`$1A`. Other actors' codes 8, `$0D`, `$18` and `$19` (maps 50, 61, 68, 76, 112)
-remain native waits. Maps above 95 require a different lookup path.
+`$1A`. NPC codes (chain `$04:$45C3`) 8 (`$498C`) and `$0D` (`$4B27`) blink
+every frame until a counter reaches `$FF` (mask `$0F`/`$07`/`$03`/`$01` from
+`$00`/`$20`/`$50`/`$90`), ending shown and hidden respectively. `$18` (`$54C8`)
+hops by subtracting a `$D8E3` height table (`$5144`–`$5426`, 1–9, else the last)
+from Y with X + 2 per step, and `$19` (`$5546`) runs the Y table `$5559`
+with X − 2 on every update. `$5559` has no `$80` after its first 14
+words, so it runs on to the `$8080` 39 words in, as the ROM's `$4745` does. All four
+are ported (maps 50, 61, 68, 76, 112). Maps above 95 require a different lookup path.
 
 `$02:$400D` selects nine idle/walk/fixed direction programs per NPC from
 `$40E3`. `src/npc.rs` follows frame delays, terminator holds, permanent holds
