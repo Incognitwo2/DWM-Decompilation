@@ -409,6 +409,22 @@ impl Game {
                 } else {
                     self.story.set(0xf000 + id as u16, 0);
                 }
+            } else if code == 6 && id == 0 {
+                // $04:$48E2: Terry holds while $C973 (index $CA37) records his
+                // position each frame, so the party trail gathers on him; the
+                // code ends when its counter reaches $40.
+                let tick = tick + 1;
+                if tick >= 0x40 {
+                    self.story.set(0xf000, 0);
+                } else {
+                    self.story.set(0xf020, tick as u8);
+                    if let Some(w) = self.walking.as_mut() {
+                        let at = (w.x.div_euclid(256), w.y.div_euclid(256));
+                        w.trail.insert(0, at);
+                        w.trail.truncate(48);
+                    }
+                    animating = true;
+                }
             } else if code == 0x14 {
                 let tick = if self.story.get(0xc8a6) & 1 == 0 {
                     tick + 1
@@ -805,7 +821,7 @@ impl Game {
             0x1c => {
                 let id = usize::from(a[0] & 255);
                 let code = (a[0] >> 8) as u8;
-                if ROM_STORY_ANIMATIONS.iter().any(|(c, _)| *c == code) {
+                if ROM_STORY_ANIMATIONS.iter().any(|(c, _)| *c == code) || code == 6 && id == 0 {
                     self.story.set(0xf000 + id as u16, code);
                     self.story.set(0xf020 + id as u16, 0);
                 } else if matches!(code, 0x14..=0x16) {

@@ -62,8 +62,9 @@ The field uses local ROM art: 96 authored rooms (IDs 0–95), 96 NPC sheets
 and all 215 monster field sheets. Decoded room states include original NPC
 placements, tilemaps, CGB palettes and collision. Large bosses and props retain
 their full sprite bounds and frame counts. NPC animation programs use the
-original frame delays and hold/blink commands. Terry's ordinary six frames are
-available; special poses requiring another tile load remain unfinished.
+original frame delays and hold/blink commands. Terry's field animation uses only
+his six frames (`$02:$41A5` programs); his scripted codes 1, 3, 4 and 6 are
+ported, and 7 and `$1A` are unused by the scripts.
 All 16 standard dungeon terrain sheets and palette sets are available.
 Party followers trail Terry using their species' field sprites.
 New games now start in Terry and Milayou's bedroom. The original event words

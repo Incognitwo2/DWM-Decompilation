@@ -1196,8 +1196,17 @@ comparison. Runtime follower history is rebuilt after loading.
 The local emitter now includes authored maps 0–95 and their valid state variants,
 NPC sheets 0–95, and monster field sheets 0–214. Metasprite bounds are computed
 from all decoded frames; large bosses are no longer cropped to a 32×32 box.
-Terry's later poses require another tile load and are deliberately excluded from
-the ordinary six-frame sheet. Maps above 95 require a different lookup path.
+Metasprite slot `$5E` lists 21 frames, but only frames 0–5 are Terry's field
+poses: his 20-tile sheet `$2F:$00` covers just those. Frames 6–20 are 64×64
+images over tiles 0–253, so they depend on another scene's full VRAM; no field
+code draws them. Terry's nine programs (`$02:$41A5`) use frames 0–5, modes 9–12
+point to an empty program, and his scripted codes (chain `$04:$4459` on `$D8E9`)
+only move him: 1/3/4 are tables, 6 (`$48E2`) holds for 63 frames while writing
+his position into the follower ring `$C973` (index `$CA37`, 49 entries), 7
+(`$4931`) is a hop with x − 2 per step, and `$1A` (`$55A9`) a hop that spins his
+facing. A script sweep finds code 6 only in maps 84–86 script 1, and never 7 or
+`$1A`. Other actors' codes 8, `$0D`, `$18` and `$19` (maps 50, 61, 68, 76, 112)
+remain native waits. Maps above 95 require a different lookup path.
 
 `$02:$400D` selects nine idle/walk/fixed direction programs per NPC from
 `$40E3`. `src/npc.rs` follows frame delays, terminator holds, permanent holds
