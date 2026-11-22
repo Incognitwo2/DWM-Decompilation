@@ -433,6 +433,15 @@ impl Game {
                 return;
             }
             Scene::Breeding => {
+                if self.breed_phase == crate::breeding::phase::NAME
+                    && self.breed_page + 1 >= self.breed_pages.len()
+                {
+                    match key {
+                        97..=121 => return self.type_breed_name(Some(key as u8 as char)),
+                        8 => return self.type_breed_name(None),
+                        _ => {}
+                    }
+                }
                 let step = if up(key) {
                     -1
                 } else if down(key) {

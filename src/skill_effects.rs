@@ -238,7 +238,11 @@ impl Game {
     }
     fn rank(&self, w: Who, status_id: u8) -> u8 {
         if (1..=27).contains(&status_id) {
-            species(self.who_species(w)).resistances[status_id as usize - 1].min(3)
+            let ranks = match w {
+                Party(i) => self.party[i].resistance_ranks(),
+                Enemy(_) => species(self.who_species(w)).resistances,
+            };
+            ranks[status_id as usize - 1].min(3)
         } else {
             0
         }

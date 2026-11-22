@@ -740,7 +740,7 @@ impl Game {
             .to_string()
     }
     /// Rolls a joining monster's stats (`$14:$41FB`), as `$51` creates it.
-    fn create_recruit(&mut self, eid: usize) -> Option<PartyMonster> {
+    pub(crate) fn create_recruit(&mut self, eid: usize) -> Option<PartyMonster> {
         let row = ENEMIES[eid];
         if !(1..=99).contains(&row.level) || row.stats.hp == 0 || row.species_id >= SPECIES.len() {
             return None;
@@ -763,7 +763,7 @@ impl Game {
         monster.mp = stats[1];
         monster.max_level =
             (species(monster.species).level_cap + self.rng.range(0, 255) % 5 - 2).clamp(2, 99);
-        monster.female = self.roll_female(monster.species);
+        monster.female = self.created_female(eid, monster.species);
         // `$14:$4237-$426F`: WLD = level × 5 − cleared classes (`$CAB4`) × 10,
         // clamped to 0..=255.
         let cleared = i32::from(self.story.get(0xcab4));

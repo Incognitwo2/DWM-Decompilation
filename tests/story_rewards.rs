@@ -15,7 +15,14 @@ fn story_gifts_use_enemy_records_and_wait_at_the_farm_after_loading() {
     let gift = &g.reserve[count];
     assert_eq!(gift.species, ENEMIES[484].species_id);
     assert_eq!(gift.level, ENEMIES[484].level);
-    assert_eq!(gift.hp, ENEMIES[484].stats.hp);
+    // `$14:$4158` rolls HP to (205 + byte % 52) / 256 of the row.
+    let row = ENEMIES[484].stats.hp;
+    assert!(
+        gift.hp <= row && gift.hp >= row * 205 / 256,
+        "{} of {row}",
+        gift.hp
+    );
+    assert_eq!(gift.hp, gift.stats.hp);
     assert!(gift.nickname.is_empty());
     assert!(g.caught_species[gift.species]);
     g.save_game();

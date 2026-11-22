@@ -206,7 +206,7 @@ See [Rust migration notes](docs/RUST_MIGRATION.md) for validation and architectu
 - I: open the 20-slot bag in the field or battle; D discards the selected item.
 - M in a dungeon: open the full-floor overview; M or Escape closes it.
 - H at the farm or in a dungeon: use the active monster’s learned recovery skills.
-- B in legacy/sandbox journeys at the farm: select two different party monsters and preview/confirm breeding.
+- B in legacy/sandbox journeys at the farm: the breeding shrine menu (breed from the party or farm, hatch farm eggs, letters/Backspace to name a newborn).
 - L at the title screen: load `dwm-save.dat` from the current directory.
 - Escape or X: back out of a window. OPTN → FARM returns from a dungeon.
 - Escape at the title screen, or closing the window: quit.
@@ -293,13 +293,19 @@ port.
   item skills, and some special-skill details (listed in `docs/ROM_RESEARCH.md`)
   still need closer ROM matching.
 - Breeding data comes from bank `$16`: 825 ordered special recipes at `$4B30`
-  and 221 family-recipe slots at `$4974`. The native resolver checks special
-  recipes first, then exact-species and family recipes, then falls back to the
-  first parent. It applies the documented level/plus thresholds and stores
-  plus, gender, and derived individual level caps in save format 4. Offspring
-  stats and skills are approximated and eggs hatch immediately; egg walking,
-  pedigree bonuses, resistance inheritance, and the original menu/dialogue
-  details remain to be reverse-engineered.
+  and 221 family-recipe slots at `$4974`. `src/breeding.rs` ports the resolver
+  and plus (`$456E`/`$4653`), and the offspring record (`$4015`): stats
+  (sum / 4), tendencies, resistance inheritance, and the 25 skill candidates
+  of the skill lines at `$4874`. It also ports the `$06:$4F9A` skill learner,
+  where upgrades replace their prerequisite. The shrine follows the original
+  dialogue. Both parents must be level 10 or higher and of opposite genders,
+  and the party may not be emptied. The egg goes to the farm. Hatching it costs
+  (plus + 1) × 10 G, at once or later. You then name the newborn (four letters)
+  and choose whether it travels with you. The original game has no egg walking.
+  `tests/test_rom_breeding.py` checks these rules against the original bytes.
+  Still native: the menu labels, breeding with other trainers' monsters, the
+  rare-breed message, and the learner's level timing (see
+  `docs/ROM_RESEARCH.md`).
   The extractor now re-encodes both decoded tables and requires byte-for-byte
   equality with the ROM; it also checks the 197 family recipes, 24 `$FFFF`
   separators, and `$0000` terminator.

@@ -81,6 +81,7 @@ def main():
           [dict(parent1=r['parent1'],parent2=r['parent2'],minimum_plus=r['minimum_plus'],result=r['result'],plus_modifier=r['plus_modifier']) for r in docs['breeding']['special_recipes']])
     table('FAMILY_RECIPES','FamilyRecipe',[('parent1','i32'),('parent2','i32')], [dict(parent1=r['parent1'] if r['parent1'] is not None else -1,parent2=r['parent2'] if r['parent2'] is not None else -1) for r in docs['breeding']['family_recipes']])
     out.append(f"pub static SKILL_LINE_BASE: [u8;256] = {literal(docs['breeding']['skill_line_base'])};")
+    out.append(f"pub static CREATED_GENDER: [u8;{len(docs['breeding']['created_gender'])}] = {literal(docs['breeding']['created_gender'])};")
     gates=docs['gate_generation']['tables']
     keys=('floor_type1','floor_type2','floor_type3','last_floor','boss_map_type','boss_x','boss_y','depth_tier')
     table('GATE_FLOOR_CONFIGS','GateFloorConfig',[(k,'usize') for k in keys],[dict(zip(keys,r)) for r in gates['gate_floor_data']['values']])
@@ -112,7 +113,7 @@ def main():
     array('MONSTER_PORTRAITS', portraits, '[u8;2304]')
     array('MONSTER_PORTRAIT_COLORS', [[list(c) for c in palette(portrait_rom,0x62fd+i*8,4)] for i,_,_ in portrait_sources], '[[u8;3];4]')
     array('ENCOUNTER_CHANCE_PERCENT',[0,10,20,30,40,50,70,100],'i32')
-    for key,name in [('maze_patterns','MAZE_PATTERNS'),('maze_screen_table','MAZE_SCREEN_TABLE'),('maze_screen_table_b','MAZE_SCREEN_TABLE_B'),('floor_type_selection_1','FLOOR_TYPE_SELECTION1'),('floor_type_selection_2','FLOOR_TYPE_SELECTION2'),('floor_type_selection_3','FLOOR_TYPE_SELECTION3'),('floor_layout_data','FLOOR_LAYOUT_DATA'),('encounter_rate_data','ENCOUNTER_RATE_DATA')]:
+    for key,name in [('maze_patterns','MAZE_PATTERNS'),('maze_screen_table','MAZE_SCREEN_TABLE'),('maze_screen_table_b','MAZE_SCREEN_TABLE_B'),('floor_type_selection_1','FLOOR_TYPE_SELECTION1'),('floor_type_selection_2','FLOOR_TYPE_SELECTION2'),('floor_type_selection_3','FLOOR_TYPE_SELECTION3'),('floor_layout_data','FLOOR_LAYOUT_DATA'),('encounter_rate_data','ENCOUNTER_RATE_DATA'),('gate_npc_records','GATE_NPC_RECORDS')]:
         rows=gates[key]['values']; array(name,rows,f'[u8;{len(rows[0])}]')
     for key,name in [('maze_screen_table','MAZE_COLLISION_TILES'),('maze_screen_table_b','MAZE_COLLISION_TILES_B')]:
         array(name,gates[key]['collision_tiles'],'[u8;80]')

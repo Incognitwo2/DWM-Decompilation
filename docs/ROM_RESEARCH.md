@@ -324,7 +324,7 @@ Still unverified or approximate:
   (`$99`/`$9A`, `$519A`) pass through this step is unverified.
 - Bred offspring and older saves use neutral tendencies; the ROM's breeding
   inheritance for these bytes has not been traced.
-- Gift monsters, including the starter, copy their row without the creation roll.
+- Story gifts, including the starter, now take the creation roll (see Joined-monster creation).
 - Native RNG order differs from the ROM.
 
 ## Wildness and disobedience
@@ -606,7 +606,16 @@ has a minimum of 1 to preserve a valid monster even for synthetic one-HP rows.
 `$14:$4283–$42A1` varies the species level cap by `RNG byte mod 5 − 2`.
 Native individual caps are bounded to 2..99. Remaining differences include
 creation RNG sequencing, wildness/personality, full inherited state, and original
-skill initialization. The native starter still follows its existing starter path.
+skill initialization.
+
+Gift event `$29` (`$04:$5F9A`) calls `$14:$40B4`. That path marks the species as owned
+and falls into the same `$4158` creation as joins. Native gifts and the story starter
+therefore use the stat, tendency, cap and WLD rolls. Gender (`$42BB`) comes from the
+per-enemy-id byte at `$14:$4A1D`: 0 = male and 1 = female, both fixed. A `$FF` byte
+rolls against `$459E`, which holds the same thresholds as the breeding table
+`$16:$44CC`. The starter and boss joins are fixed male, and eids 101–104 and 153–155
+are fixed female. `$14:$4469` gives some ids a fixed nickname, and only "Slib" is
+ported. The legacy sandbox starter still copies its row.
 
 ## Wards: Barrier, TwinHits, MagicWall and Ironize
 
@@ -1280,4 +1289,5 @@ Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original byte
 - **Learner** `$06:$4F9A` (called from `$51:$5764`): picks a candidate, or a skill whose prerequisites are all known. A single-prerequisite upgrade replaces its prerequisite in place. Unverified: the ROM tests level + 1, and the native port keeps level ≥ requirement.
 - **Flow** (`$0D:$5D28`, texts `$6F0`–`$70E`): parents must be level 10+ (`$0A:$505F`) and of opposite gender, and the party may not be emptied. The egg goes to the farm. Hatching costs (plus + 1) × 10 G (`$04:$6FFB`). Event `$3A` → `$16:$474A` clears the egg flag and WLD.
 - Newborns are named with the join flow's four-letter limit (`$09:$6540`); an empty name keeps the species name.
-- **Not ported**: NPC breeding (menu 5), the "rare breed" `$D9E6` path, the exact menu labels, and use of per-monster resistances in battle (`PartyMonster::resistance` exists; battle.rs still reads the species row).
+- **Not ported**: NPC breeding (menu 5), the "rare breed" `$D9E6` path, and the exact menu labels.
+- Battles read a party target's own `+$68` ranks (`PartyMonster::resistance_ranks`). These cover ailments, debuffs and physical-skill riders, so inherited resistances take effect.

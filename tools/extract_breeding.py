@@ -20,6 +20,11 @@ SKILL_LINE_MIRROR = 0x14 * 0x4000 + 0x491D - 0x4000
 # $16:$414D: an offspring is female when the RNG byte is below this entry.
 GENDER_OFFSET = 0x16 * 0x4000 + 0x44CC - 0x4000
 GENDER_THRESHOLDS = (0x00, 0x1A, 0x80, 0xD6)
+# $14:$42BB: a created monster's gender byte per enemy id ($FF rolls with
+# the identical thresholds at $14:$459E).
+CREATED_GENDER_OFFSET = 0x14 * 0x4000 + 0x4A1D - 0x4000
+CREATED_THRESHOLDS_OFFSET = 0x14 * 0x4000 + 0x459E - 0x4000
+ENEMY_COUNT = 487
 FAMILY_NAMES = ("Slime", "Dragon", "Beast", "Flying", "Plant", "Bug", "Devil", "Zombie", "Material", "Boss")
 
 
@@ -111,6 +116,11 @@ def main() -> int:
         raise ValueError("a skill line base does not map to itself")
     if tuple(rom[GENDER_OFFSET:GENDER_OFFSET + 4]) != GENDER_THRESHOLDS:
         raise ValueError("offspring gender thresholds differ from $16:$44CC")
+    if tuple(rom[CREATED_THRESHOLDS_OFFSET:CREATED_THRESHOLDS_OFFSET + 4]) != GENDER_THRESHOLDS:
+        raise ValueError("creation gender thresholds differ from $14:$459E")
+    created_gender = list(rom[CREATED_GENDER_OFFSET:CREATED_GENDER_OFFSET + ENEMY_COUNT])
+    if any(g not in (0, 1, 0xFF) for g in created_gender):
+        raise ValueError("unexpected created-gender byte at $14:$4A1D")
 
     document = {
         "source_rom_md5": md5,
@@ -119,9 +129,11 @@ def main() -> int:
             "family": {"bank": 0x16, "address": "0x4974", "entry_size": 2, "slots_including_terminator": len(family)},
             "skill_line_base": {"bank": 0x16, "address": "0x4874", "entry_size": 1, "count": 256},
             "gender_thresholds": {"bank": 0x16, "address": "0x44CC", "entry_size": 1, "count": 4},
+            "created_gender": {"bank": 0x14, "address": "0x4A1D", "entry_size": 1, "count": ENEMY_COUNT},
         },
         "skill_line_base": skill_lines,
         "gender_thresholds": list(GENDER_THRESHOLDS),
+        "created_gender": created_gender,
         "special_recipes": special,
         "family_recipes": family,
     }

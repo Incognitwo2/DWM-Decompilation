@@ -831,6 +831,7 @@ fn learned_skills_breeding_and_growth_survive_migration() {
     assert!(g.reserve.last().unwrap().egg);
     g.handle_key(13); // hatch now
     read(&mut g);
+    g.handle_key(13); // keep the species name
     g.handle_key(13); // take it along
     assert_eq!(g.party.len(), 2);
     let child = &g.party[1];

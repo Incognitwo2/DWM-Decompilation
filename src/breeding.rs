@@ -26,6 +26,7 @@ pub mod phase {
     pub const HATCH_OFFER: usize = 7;
     pub const MENU: usize = 8;
     pub const NOTICE: usize = 9;
+    pub const NAME: usize = 10;
 }
 pub const MENU_ITEMS: [&str; 3] = ["BREED", "HATCH EGG", "QUIT"];
 
@@ -356,6 +357,14 @@ pub fn rom_line(id: usize, subjects: &[&str]) -> Vec<String> {
 }
 
 impl Game {
+    /// `$14:$42BB`: the enemy id's fixed gender (`$4A1D`, 1 = female), or
+    /// the species roll when the byte is `$FF`.
+    pub fn created_female(&mut self, eid: usize, species: usize) -> bool {
+        match CREATED_GENDER.get(eid) {
+            Some(&fixed) if fixed != 0xff => fixed == 1,
+            _ => self.roll_female(species),
+        }
+    }
     /// Party then farm, as `$CAC0` roster indices are used by the menus.
     pub fn roster_len(&self) -> usize {
         self.party.len() + self.reserve.len()
@@ -455,6 +464,11 @@ impl Game {
         let yes = confirm && self.breed_question() && self.breed_cursor == 0;
         let no = self.breed_question() && (cancel || confirm && self.breed_cursor == 1);
         match self.breed_phase {
+            NAME if confirm => {
+                let name = self.newborn_name();
+                // "Take X with you now?"
+                self.breed_say(TAKE_ALONG, 0x708, &[&name]);
+            }
             NOTICE if confirm || cancel => {
                 let next = self.breed_next;
                 match next {
@@ -524,6 +538,31 @@ impl Game {
             TAKE_ALONG if no => self.send_newborn_to_farm(),
             _ => {}
         }
+    }
+    /// Types into the newborn's name, four letters like `$09:$6540`;
+    /// `None` deletes the last one. An empty name keeps the species name.
+    pub fn type_breed_name(&mut self, letter: Option<char>) {
+        if self.breed_phase != phase::NAME {
+            return;
+        }
+        let Some(m) = self.breed_egg.and_then(|i| self.reserve.get_mut(i)) else {
+            return;
+        };
+        match letter {
+            Some(c) if m.nickname.len() < 4 && c.is_ascii_alphabetic() => {
+                m.nickname.push(c.to_ascii_uppercase());
+            }
+            Some(_) => {}
+            None => {
+                m.nickname.pop();
+            }
+        }
+    }
+    fn newborn_name(&self) -> String {
+        self.breed_egg
+            .and_then(|i| self.reserve.get(i))
+            .map(|m| m.display_name().to_string())
+            .unwrap_or_default()
     }
     fn send_newborn_to_farm(&mut self) {
         let name = self
@@ -710,11 +749,10 @@ impl Game {
         hatch(&mut self.reserve[egg]);
         let name = species(self.reserve[egg].species).name;
         let mut pages = rom_line(0x705, &[]);
-        // Native naming is not offered; the "Give it a name." page is dropped.
-        pages.extend(rom_line(0x706, &[name]).into_iter().take(1));
-        pages.extend(rom_line(0x708, &[name]));
+        // "X was born. Give it a name." then the four-letter entry.
+        pages.extend(rom_line(0x706, &[name]));
         self.save_game();
-        self.breed_phase = phase::TAKE_ALONG;
+        self.breed_phase = phase::NAME;
         self.breed_cursor = 0;
         self.breed_page = 0;
         self.breed_pages = pages;

@@ -951,14 +951,24 @@ impl Game {
         self.give_story_monster(1);
     }
     /// $04:$5F9A gives an enemy-table monster to the first free farm slot.
+    /// `$14:$4469` also gives some ids a fixed nickname; only the starter's
+    /// ("Slib") is ported.
     /// It does not put the gift into the active travelling party.
     pub fn give_story_monster(&mut self, eid: usize) -> bool {
         if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
             return false;
         }
-        let mut m = PartyMonster::from_enemy(eid);
-        m.learn_eligible_skills();
-        m.female = false;
+        // Event `$29` → `$14:$40B4`, which shares the `$4158` creation roll
+        // (stats, tendencies, cap, WLD, gender) with joining monsters.
+        let mut m = match self.create_recruit(eid) {
+            Some(m) => m,
+            None => {
+                let mut m = PartyMonster::from_enemy(eid);
+                m.learn_eligible_skills();
+                m.female = self.created_female(eid, m.species);
+                m
+            }
+        };
         if eid == 1 {
             m.nickname = "Slib".into();
         }

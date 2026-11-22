@@ -106,9 +106,18 @@ fn shrine_lays_an_egg_and_hatches_it_for_a_fee() {
     answer(&mut g, true);
     assert_eq!(g.gold(), 7);
     read(&mut g);
-    assert!(text(&g).contains("with you now?"));
+    assert!(text(&g).contains("Give it a name"));
+    assert_eq!(g.breed_phase, phase::NAME);
+    for key in *b"moony" {
+        g.handle_key(key.into());
+    }
+    g.handle_key(8);
+    g.handle_key(b'x'.into());
+    g.breeding_key(true, false, 0);
+    assert!(text(&g).contains("Take MOOX with you now?"));
     let born = g.reserve.last().unwrap();
     assert!(!born.egg);
+    assert_eq!(born.nickname, "MOOX");
     assert!(born.learned_skills.iter().all(|&s| s == 255 || s < 218));
     // Keep it at the farm, then leave the shrine.
     answer(&mut g, false);
@@ -168,6 +177,8 @@ fn hatched_monster_joins_or_swaps_into_a_full_party() {
     read(&mut g);
     answer(&mut g, true);
     answer(&mut g, true);
+    read(&mut g);
+    g.breeding_key(true, false, 0); // keep the species name
     // The party is full: "Send which one to the farm?"
     answer(&mut g, true);
     assert_eq!(g.breed_phase, phase::SEND_WHICH);
@@ -252,4 +263,27 @@ fn learner_upgrades_in_place_and_uses_candidates() {
     );
     assert!(!m.learned_skills.contains(&heal));
     assert!(!m.skill_candidates.unwrap().contains(&(heal as u8)));
+}
+
+#[test]
+fn battles_use_inherited_resistance_ranks() {
+    let (mut g, _dir) = new_game();
+    let sleep = skill("Sleep");
+    let status = dwm_port::data::SKILLS[sleep].status_id as usize - 1;
+    g.start_battle(Some(2), false);
+    // Rank 0 in the species row lets Sleep land at least sometimes.
+    g.party[0].resistances = Some([0; 27]);
+    let landed = (0..64).any(|_| {
+        g.party[0].ailments = Ailments::NONE;
+        g.affect_party(0, sleep, &mut String::new())
+    });
+    assert!(landed);
+    // An inherited rank 3 blocks it every time.
+    let mut ranks = [0; 27];
+    ranks[status] = 3;
+    g.party[0].resistances = Some(ranks);
+    for _ in 0..64 {
+        g.party[0].ailments = Ailments::NONE;
+        assert!(!g.affect_party(0, sleep, &mut String::new()));
+    }
 }

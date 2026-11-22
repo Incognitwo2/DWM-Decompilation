@@ -236,7 +236,7 @@ pub fn available_skills(m: &PartyMonster) -> Vec<usize> {
 #[allow(clippy::too_many_arguments)]
 fn apply_stat_skill(
     id: usize,
-    target: usize,
+    ranks: [u8; 27],
     base: Stats,
     defense: &mut i32,
     agility: &mut i32,
@@ -252,7 +252,7 @@ fn apply_stat_skill(
     let defense_change = matches!(name, "Upper" | "Increase" | "Sap" | "Defence");
     let down = matches!(name, "Sap" | "Defence" | "Slow" | "SlowAll");
     if down {
-        let rank = species(target).resistances[if defense_change { 12 } else { 13 }].min(3);
+        let rank = ranks[if defense_change { 12 } else { 13 }].min(3);
         let byte = if matches!(rank, 1 | 2) { rng.byte() } else { 0 };
         if !rules::stat_debuff_lands(rank, byte, if wall { 0x40 } else { 0 }, focus) {
             result.push_str(&rom_line(
@@ -336,6 +336,7 @@ fn apply_ailment(
     marks: &mut u8,
     id: usize,
     target: usize,
+    ranks: [u8; 27],
     focus: bool,
     db05: u8,
     name: &str,
@@ -352,7 +353,7 @@ fn apply_ailment(
     if bit == 0 && !matches!(id, 0x18 | 0x72 | 0x73) {
         return false;
     }
-    let rank = species(target).resistances[s.status_id as usize - 1].min(3);
+    let rank = ranks[s.status_id as usize - 1].min(3);
     let variant = |message: u8| {
         if party {
             rules::party_result_message(message)
@@ -520,6 +521,9 @@ struct Guarding {
     easy_dodge: bool,
     /// Target's MagicWall (`$DB05` bit 6).
     magic_wall: bool,
+    /// A party target's own roster `+$68` ranks (bred monsters inherit them);
+    /// `None` uses the species row.
+    ranks: Option<[u8; 27]>,
 }
 /// Messages `$93`, `$94` and `$90` (Barrier and MagicWall use [`veil_text`]
 /// or nothing).
@@ -596,7 +600,7 @@ impl Game {
         if is_stat_skill(id) {
             apply_stat_skill(
                 id,
-                self.enemy().species_id,
+                species(self.enemy().species_id).resistances,
                 self.enemy().stats,
                 &mut self.enemy_battle_defense,
                 &mut self.enemy_battle_agility,
@@ -613,6 +617,7 @@ impl Game {
                 &mut self.enemy_accuracy_marks,
                 id,
                 ENEMIES[self.enemy_id].species_id,
+                species(ENEMIES[self.enemy_id].species_id).resistances,
                 focus,
                 u8::from(wall) << 6 | u8::from(self.enemy_wards.has(ST_EERIE)) << 7,
                 &name,
@@ -626,11 +631,12 @@ impl Game {
         let name = upper(self.party[target].display_name());
         let focus = self.acting_flags & rules::ROUND_FOCUS != 0;
         let wall = self.party[target].wards.magic_wall;
+        let ranks = self.party[target].resistance_ranks();
         let m = &mut self.party[target];
         if is_stat_skill(id) {
             apply_stat_skill(
                 id,
-                m.species,
+                ranks,
                 m.stats,
                 &mut m.battle_defense,
                 &mut m.battle_agility,
@@ -647,6 +653,7 @@ impl Game {
                 &mut m.accuracy_marks,
                 id,
                 m.species,
+                ranks,
                 focus,
                 u8::from(wall) << 6 | u8::from(m.wards.has(ST_EERIE)) << 7,
                 &name,
@@ -684,7 +691,7 @@ impl Game {
         }
         let info = species(target);
         let rank = if s.damage_class == 6 && (1..=26).contains(&s.status_id) {
-            info.resistances[s.status_id as usize - 1]
+            guarding.ranks.unwrap_or(info.resistances)[s.status_id as usize - 1]
         } else {
             0
         };
@@ -979,6 +986,7 @@ impl Game {
             berserk: d.wards.has(ST_BESERK),
             easy_dodge: flags & rules::ROUND_EASY_DODGE != 0,
             magic_wall: d.wards.magic_wall,
+            ranks: Some(d.resistance_ranks()),
         };
         if id == 0x3d {
             self.enemy_wards.states |= ST_BESERK;

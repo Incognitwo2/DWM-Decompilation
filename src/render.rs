@@ -563,6 +563,19 @@ impl Canvas<'_> {
             // ROM prop sheet, plain item bag; pickup behavior remains native.
             self.rom_sprite(item.x * 16 - vx, item.y * 16 - vy, 0x3a, 0, false, false);
         }
+        if let Some(npc) = g.gate_npc() {
+            // $06:$4AA1 poses: down 0, sideways 2 (left mirrored), up 4.
+            let walk = npc.walking && g.story.get(0xc8a6) & 8 != 0;
+            let frame = [0, 2, 4, 2][usize::from(npc.direction)] + usize::from(walk);
+            self.rom_sprite(
+                npc.x - 8 - vx,
+                npc.y - 8 - vy,
+                npc.sprite,
+                frame,
+                false,
+                npc.direction == 1,
+            );
+        }
         self.rom_followers(g, vx, vy);
         let frame = match g.player_facing {
             (0, -1) => 4,
@@ -1153,6 +1166,15 @@ impl Canvas<'_> {
                 if row == g.breed_cursor {
                     self.ui_text(8, y, ">");
                 }
+            }
+            if g.breed_phase == phase::NAME {
+                let name = g
+                    .breed_egg
+                    .and_then(|i| g.reserve.get(i))
+                    .map_or("", |m| m.nickname.as_str());
+                self.ui_text(8, 40, "Name? (4 letters)");
+                self.ui_text(16, 56, if name.is_empty() { "_" } else { name });
+                self.ui_text(8, 80, "ENTER OK  BKSP DEL");
             }
             if g.breed_question() {
                 for (row, label) in ["YES", "NO"].iter().enumerate() {
