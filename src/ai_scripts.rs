@@ -898,10 +898,190 @@ fn handler(v: &View, s: &mut Script, at: u16) {
                 s.minus(20);
             }
         }
+        0x5DE0 if matches!(id, 0x8a | 0x8b) && v.state(me, 2) & 0x48 != 0 => s.reject(),
+        0x5DFA if id == 0x1b && v.state(me, 2) & 0x01 != 0 => s.reject(),
+        // LegSweep/BigTrip need an opponent that cannot fly (`$DB8B` bit 4).
+        0x5E10 if matches!(id, 0x7b | 0x7c) => {
+            if !(foe..foe + 3).any(|c| v.alive(c) && !input.slots[c].flier) {
+                s.reject();
+            }
+        }
+        0x5E3E if id == 0x74 => {
+            if !(foe..foe + 3)
+                .any(|c| v.alive(c) && v.packed(c, 2) & 0x30 != 0x30 && v.state(c, 3) & 0x80 == 0)
+            {
+                s.reject();
+            }
+        }
+        0x5E7E if id == 0x26 => unless_any_lacks(v, s, own, 3, 0x40),
+        0x5EA4 if id == 0x77 && v.state(me, 5) & 0x0c != 0 => s.reject(),
+        0x5EBB if matches!(id, 0x72 | 0x73) => unless_any_lacks(v, s, own, 5, 0x03),
+        0x5EE5 if matches!(id, 0x00..=0x19 | 0x1c | 0x1d | 0x20 | 0x21 | 0xda) => {
+            unless_any_lacks(v, s, foe, 2, 0x22)
+        }
+        // Rejects when every opponent is Iron (`$DB07` bits 6-7).
+        0x5F1F
+            if matches!(
+                id,
+                0x00..=0x19
+                    | 0x1c
+                    | 0x1d
+                    | 0x20
+                    | 0x21
+                    | 0x2a
+                    | 0x3b..=0x40
+                    | 0x44
+                    | 0x53
+                    | 0x55..=0x7f
+                    | 0x82
+                    | 0x88
+                    | 0x89
+                    | 0x8c..=0x92
+                    | 0xd6..=0xdb
+                    | 0xdd
+            ) =>
+        {
+            unless_any_lacks(v, s, foe, 5, 0xc0)
+        }
+        // Rejects unless an opponent is free (`$2F76`).
+        0x5F91
+            if matches!(
+                id,
+                0x15 | 0x16
+                    | 0x19
+                    | 0x2a
+                    | 0x6a
+                    | 0x6b
+                    | 0x6e
+                    | 0x70
+                    | 0x72
+                    | 0x73
+                    | 0x77
+                    | 0x78
+                    | 0x7a..=0x7d
+                    | 0x80..=0x82
+                    | 0x88
+                    | 0x89
+                    | 0x8c
+                    | 0x8e..=0x90
+                    | 0xda
+                    | 0xdc
+            ) =>
+        {
+            if !(foe..foe + 3).any(|c| free(v, c)) {
+                s.reject();
+            }
+        }
+        // +20 when the free opponents' ranks sum to at most their count.
+        0x5FFD
+            if matches!(
+                id,
+                0x15 | 0x16 | 0x19 | 0x68..=0x6b | 0x6e | 0x70 | 0x78 | 0x79 | 0x7b..=0x7d | 0xda
+            ) =>
+        {
+            rank_sum(v, s, 20, |c| free(v, c))
+        }
+        0x604A if matches!(id, 0x18 | 0x72 | 0x73) => rank_sum(v, s, 10, |c| {
+            v.alive(c) && v.state(c, 1) & 0x02 == 0 && v.state(c, 5) & 0x03 == 0
+        }),
+        0x608E if id == 0x17 => rank_sum(v, s, 30, |c| {
+            v.alive(c) && knows_spell(v, c) && v.state(c, 1) & 0x01 == 0
+        }),
+        0x60C8 if matches!(id, 0x17 | 0x75 | 0x76) => {
+            rank_sum(v, s, 10, |c| v.alive(c) && input.slots[c].mp != 0)
+        }
+        0x6107 if matches!(id, 0x1c | 0x1d | 0x7a) => {
+            rank_sum(v, s, 10, |c| v.alive(c) && input.slots[c].defense >= 2)
+        }
+        0x6180 if matches!(id, 0x67 | 0x6c | 0x6d) => {
+            rank_sum(v, s, 10, |c| v.alive(c) && v.state(c, 0) & 0x03 == 0)
+        }
+        0x61BC if id == 0x6f => rank_sum(v, s, 10, |c| v.alive(c) && v.state(c, 0) & 0x20 == 0),
+        // `$7EF4`: knows one of `$6E`, `$71`, `$75-$78`, `$91`, `$94`, `$96`.
+        0x61F1 if id == 0x91 => rank_sum(v, s, 10, |c| {
+            v.alive(c)
+                && v.knows(c, |k| {
+                    matches!(k, 0x6e | 0x71 | 0x75..=0x78 | 0x91 | 0x94 | 0x96)
+                })
+                && v.state(c, 1) & 0x40 == 0
+        }),
+        // `$7EC0`: knows `$43`, a breath (`$5C-$63`, `$6A-$6D`) or `$8F`.
+        0x622C if id == 0x92 => rank_sum(v, s, 10, |c| {
+            v.alive(c)
+                && v.knows(c, |k| matches!(k, 0x43 | 0x5c..=0x63 | 0x6a..=0x6d | 0x8f))
+                && v.state(c, 1) & 0x80 == 0
+        }),
+        0x6144 if matches!(id, 0x20 | 0x21) => {
+            rank_sum(v, s, 10, |c| v.alive(c) && input.slots[c].agility >= 2)
+        }
+        // `$7D73` + `$7DA4`: the same tests as `$5FFD`-`$6144`, rejecting
+        // unless a passing opponent is not immune (rank 3).
+        0x6267
+            if matches!(
+                id,
+                0x15 | 0x16 | 0x19 | 0x68..=0x6b | 0x6e | 0x70 | 0x78 | 0x79 | 0x7b..=0x7d | 0xda
+            ) =>
+        {
+            unless_any_vulnerable(v, s, |c| free(v, c))
+        }
+        0x62A8 if matches!(id, 0x18 | 0x72 | 0x73) => unless_any_vulnerable(v, s, |c| {
+            v.alive(c) && v.state(c, 1) & 0x02 == 0 && v.state(c, 5) & 0x03 == 0
+        }),
+        0x6382 if id == 0x17 => unless_any_vulnerable(v, s, |c| {
+            v.alive(c) && knows_spell(v, c) && v.state(c, 1) & 0x01 == 0
+        }),
+        0x63B0 if matches!(id, 0x1a | 0x75 | 0x76) => {
+            unless_any_vulnerable(v, s, |c| v.alive(c) && input.slots[c].mp != 0)
+        }
+        0x63E3 if matches!(id, 0x1c | 0x1d | 0x7a) => {
+            unless_any_vulnerable(v, s, |c| v.alive(c) && input.slots[c].defense >= 2)
+        }
+        0x6414 if matches!(id, 0x20 | 0x21) => {
+            unless_any_vulnerable(v, s, |c| v.alive(c) && input.slots[c].agility >= 2)
+        }
         _ => {}
     }
 }
 
+/// `$7D4D` + `$7D54`: sums the opponents' ranks for the skill's status over
+/// those passing `test`, then adds `bonus` when the sum is at most their
+/// count. `$7D4D` falls into `$7D54`, so the first opponent counts once
+/// more, passing or not.
+fn rank_sum(v: &View, s: &mut Script, bonus: u8, test: impl Fn(usize) -> bool) {
+    let (foe, status) = (v.foe(), v.status_id());
+    let mut count = 1u8;
+    let mut sum = v.rank(foe, status);
+    for c in foe..foe + 3 {
+        if test(c) {
+            count = count.wrapping_add(1);
+            sum = sum.wrapping_add(v.rank(c, status));
+        }
+    }
+    if sum <= count {
+        s.plus(bonus);
+    }
+}
+/// `$7E94`: knows a spell (below `$3A`, or `$D5`, `$DA`, `$DC`).
+fn knows_spell(v: &View, c: usize) -> bool {
+    v.knows(c, |k| k < 0x3a || matches!(k, 0xd5 | 0xda | 0xdc))
+}
+/// `$2F76`: alive and not asleep/paralysed/etc. (`$DB02 & $D0`, `$DB05 & $3F`,
+/// `$DB07 & $C0` all clear).
+fn free(v: &View, c: usize) -> bool {
+    v.alive(c)
+        && v.state(c, 0) & 0xd0 == 0
+        && v.state(c, 3) & 0x3f == 0
+        && v.state(c, 5) & 0xc0 == 0
+}
+
+/// `$7D73` + `$7DA4`: rejects unless an opponent passing `test` has a rank
+/// below 3 for the skill's status.
+fn unless_any_vulnerable(v: &View, s: &mut Script, test: impl Fn(usize) -> bool) {
+    let status = v.status_id();
+    if !(v.foe()..v.foe() + 3).any(|c| test(c) && v.rank(c, status) != 3) {
+        s.reject();
+    }
+}
 /// `$7C6E`: class 2 only.
 fn class2(input: &AiInput) -> bool {
     input.class == 2
@@ -951,7 +1131,9 @@ const PORTED: &[u16] = &[
     0x502C, 0x50BC, 0x5113, 0x5149, 0x51DA, 0x52DC, 0x536A, 0x53B6, 0x53DD, 0x5411, 0x5434, 0x5454,
     0x5493, 0x54BE, 0x54E4, 0x551B, 0x55C4, 0x55D6, 0x55F6, 0x5660, 0x5739, 0x57FC, 0x5842, 0x593D,
     0x59F7, 0x5A4C, 0x5AEF, 0x5B34, 0x5B4A, 0x5BAE, 0x5BCD, 0x5BF5, 0x5C25, 0x5C5D, 0x5CC8, 0x5D16,
-    0x5D4D, 0x5D8E,
+    0x5D4D, 0x5D8E, 0x5DE0, 0x5DFA, 0x5E10, 0x5E3E, 0x5E7E, 0x5EA4, 0x5EBB, 0x5EE5, 0x5F1F, 0x5F91,
+    0x5FFD, 0x604A, 0x608E, 0x60C8, 0x6107, 0x6144, 0x6180, 0x61BC, 0x61F1, 0x622C, 0x6267, 0x62A8,
+    0x6382, 0x63B0, 0x63E3, 0x6414,
 ];
 
 /// `$7865`: group `group`'s scripts for skill `id`, as the final `$DD26`
@@ -974,6 +1156,15 @@ pub fn totals(input: &AiInput, group: u8, id: u8, scratch: &mut Scratch) -> (u8,
         }
     }
     *scratch = s.scratch;
+    (s.bonus, s.penalty)
+}
+/// One handler alone for skill `id`, from zeroed totals and scratch (for
+/// the per-handler ROM oracle).
+pub fn handler_totals(input: &AiInput, at: u16, id: u8) -> (u8, u8) {
+    let mut s = Script::default();
+    if PORTED.contains(&at) {
+        handler(&View { input, id }, &mut s, at);
+    }
     (s.bonus, s.penalty)
 }
 /// `$78A2`: `None` drops the skill (rejected, or the penalty exceeds the

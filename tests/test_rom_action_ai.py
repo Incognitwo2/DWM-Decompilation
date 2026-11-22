@@ -50,7 +50,8 @@ def setup(rom, case):
     m[0xDB74], m[0xDB75] = counts
     m[0xDB6B] = stale
     for s, (alive, words7, state, skills, ranks) in enumerate(slots):
-        m[0xDD1B + s] = (0xFF, 1, 0)[alive]  # absent, fainted, alive
+        m[0xDD1B + s] = (0xFF, 1, 0)[alive & 3]  # absent, fainted, alive
+        m[0xDB8B + s] = 0x10 if alive & 4 else 0  # +4: a flier
         for base, value in zip(WORD_BASES, words7):
             cpu.set_word(base + 2 * s, value)
         m[0xDB02 + 8 * s:0xDB0A + 8 * s] = bytes(state)
@@ -108,6 +109,27 @@ def original_scripts(rom, case, lists, group, skill):
     return m[0xDD26], m[0xDD27]
 
 
+class ReadLog(bytearray):
+    """Memory that records RAM reads, to see which skills pass a guard."""
+    def __getitem__(self, at):
+        if isinstance(at, int) and at >= 0xC000:
+            self.reads.add(at)
+        return bytearray.__getitem__(self, at)
+
+
+def guard_passes(rom, case, handler, skill):
+    """Whether `handler` reads past the skill id, side and class checks."""
+    cpu, m = setup(rom, case)
+    stubs(rom, cpu, [])
+    m[0xDB8A] = skill
+    m[0xDD6B] = record(rom, skill, 7)
+    log = ReadLog(m)
+    log.reads = set()
+    cpu.mem = log
+    cpu.run(handler, budget=20000)
+    return bool(log.reads - {0xDB8A, 0xDB88, 0xDD0B + case[0]})
+
+
 def original_action(rom, case, words, lists):
     cpu, m = setup(rom, case)
     # Keep only the ported scripts, in ROM order.
@@ -138,7 +160,9 @@ HANDLED = (0x03, 0x12, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1C, 0x1D, 0x20, 0x21, 0x2
            0x95, 0xD6, 0x00, 0x13, 0x24, 0x25, 0x41, 0x7A, 0x1C, 0x82, 0x18, 0x1E, 0x72,
            0x77, 0x26, 0x43, 0x7F, 0x17, 0x28, 0x2F, 0x94, 0x45, 0x20, 0x23, 0x29, 0x1A,
            0x76, 0x80, 0x83, 0x88, 0x8F, 0x8C, 0x90, 0x27, 0x5C, 0x63, 0x6F, 0x8A, 0x92, 0x91, 0x14, 0x32,
-           0x34, 0x03, 0x11, 0x71, 0x58)
+           0x34, 0x03, 0x11, 0x71, 0x58, 0x8B, 0x7B, 0x7C, 0x74,
+           0x73, 0x1C, 0x21, 0x00, 0x19, 0x3B, 0x53, 0x8C, 0xDD,
+           0xDB, 0x15, 0x6A, 0x70, 0x78, 0x7D, 0x68, 0x8E, 0x75, 0x76, 0x67, 0x6C, 0x6D, 0x92)
 
 
 def random_skills(rng, skills_by_group):
@@ -183,7 +207,7 @@ def random_case(rng, skills_by_group):
         defense = rng.choice((rng.randrange(0, 600), 1, 256))
         agility = rng.choice((rng.randrange(0, 600), 1, 256))
         max_mp = rng.choice((rng.randrange(0, 200), max_hp))
-        words7 = [hp, max_hp, rng.randrange(0, 120),
+        words7 = [hp, max_hp, rng.choice((rng.randrange(0, 120), 0, 1)),
                   rng.choice((rng.randrange(1, 1000), rng.randrange(1, 90))), defense, agility,
                   max_mp]
         state = [0] * 8
@@ -198,6 +222,7 @@ def random_case(rng, skills_by_group):
         ranks = [rng.choice((0, 0, 1, 2, 3)) for _ in range(27)]
         if rng.random() < 0.2:
             ranks = [3] * 27
+        alive |= 4 if rng.random() < 0.3 else 0
         slots.append([alive, words7, state, random_skills(rng, skills_by_group), ranks])
     if rng.random() < 0.15:
         # One shared state byte, so side-wide checks see uniform sides.
@@ -217,7 +242,7 @@ def random_case(rng, skills_by_group):
     if rng.random() < 0.05:
         # Every opponent down: the averages divide by zero.
         for c in range((slot & 4) ^ 4, ((slot & 4) ^ 4) + 4):
-            slots[c][0] = min(slots[c][0], 1)
+            slots[c][0] = min(slots[c][0] & 3, 1) | slots[c][0] & 4
     return (slot, tactic, klass, tendencies, rnd, sides, counts, stale, slots)
 
 
@@ -269,6 +294,39 @@ class RomActionAiChecks(unittest.TestCase):
         # The sample reaches Attack, Defence, skills and COMMAND's kept order.
         self.assertTrue({-1, 0x3A, 0x8D} <= kinds and len(kinds) > 20, kinds)
 
+
+    def test_each_handler_matches_original_bytes(self):
+        """Every ported handler alone, on skills that get past its guard."""
+        rng = random.Random(0x45F2)
+        by_group = {}
+        for skill in range(218):
+            by_group.setdefault(record(self.rom, skill, 1) >> 4, []).append(skill)
+        listing = subprocess.run([str(self.probe), '--ai-ported'], capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        handlers = sorted({int(x) for line in listing for x in line.split()})
+        probe_case = random_case(rng, by_group)
+        probe_case = probe_case[:2] + (2,) + probe_case[3:]
+        rows, expected, labels = [], [], []
+        for handler in handlers:
+            passing = [k for k in range(218) if guard_passes(self.rom, probe_case, handler, k)]
+            for _ in range(60):
+                case = random_case(rng, by_group)
+                case = case[:2] + (rng.choice((1, 2, 2)),) + case[3:]
+                for entry in case[8]:
+                    for k in range(8):
+                        if rng.random() < 0.25:
+                            entry[2][k] = rng.randrange(256) & rng.randrange(256)
+                skill = rng.choice(passing) if passing and rng.random() < 0.9 else rng.randrange(218)
+                rows.append(flatten(case, []) + [1, skill, handler])
+                expected.append(original_scripts(self.rom, case, [[handler]], 1, skill))
+                labels.append((hex(handler), hex(skill), case))
+        run = subprocess.run([str(self.probe), '--ai-script'],
+                             input=''.join(' '.join(map(str, r)) + '\n' for r in rows),
+                             capture_output=True, text=True, check=True)
+        actual = [tuple(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(len(actual), len(rows))
+        for label, want, got in zip(labels, expected, actual):
+            self.assertEqual(got, want, f'handler/skill={label[:2]} case={label[2]}')
 
     def test_group_scripts_match_original_bytes(self):
         rng = random.Random(0x7865)

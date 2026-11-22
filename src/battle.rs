@@ -1803,16 +1803,18 @@ impl Game {
         let mut fill = |at: usize, w: Who| {
             let (defense, agility) = self.who_defense_agility(w);
             let base = self.who_base(w);
-            let (known, ranks) = match w {
+            let (known, ranks, flier) = match w {
                 Who::Party(i) => (
                     self.party[i].learned_skills,
                     self.party[i].resistance_ranks(),
+                    species(self.party[i].species).can_fly,
                 ),
                 Who::Enemy(s) => {
                     let id = self.opponent(s).id;
                     let mut known = [0xff; 8];
                     known[..4].copy_from_slice(&ENEMIES[id].skills);
-                    (known, species(ENEMIES[id].species_id).resistances)
+                    let kind = species(ENEMIES[id].species_id);
+                    (known, kind.resistances, kind.can_fly)
                 }
             };
             let wards = self.who_wards(w);
@@ -1822,6 +1824,7 @@ impl Game {
             slots[at] = rules::AiSlot {
                 alive: self.who_hp(w) > 0,
                 present: true,
+                flier,
                 hp: clamp(self.who_hp(w)),
                 max_hp: clamp(base.hp),
                 mp: clamp(self.who_mp(w)),

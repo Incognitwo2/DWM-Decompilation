@@ -1045,6 +1045,8 @@ pub struct AiSlot {
     pub alive: bool,
     /// In the battle at all (`$DD1B` not `$FF`), fainted or not.
     pub present: bool,
+    /// `$DB8B` bit 4: the species can fly (record byte 4).
+    pub flier: bool,
     /// `$DBA3`, `$DBB3`, `$DBC3`, `$DBE3`, `$DBF3`.
     pub hp: u16,
     pub max_hp: u16,
@@ -1066,6 +1068,7 @@ impl Default for AiSlot {
         Self {
             alive: false,
             present: false,
+            flier: false,
             hp: 0,
             max_hp: 0,
             mp: 0,

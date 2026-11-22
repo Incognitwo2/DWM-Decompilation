@@ -290,9 +290,10 @@ fn main() {
                 let slots = std::array::from_fn(|n| {
                     let at = 21 + n * SLOT;
                     r::AiSlot {
-                        // 0 absent, 1 fainted, 2 alive.
-                        alive: v[at] == 2,
-                        present: v[at] != 0,
+                        // 0 absent, 1 fainted, 2 alive; +4 a flier.
+                        alive: v[at] & 3 == 2,
+                        present: v[at] & 3 != 0,
+                        flier: v[at] & 4 != 0,
                         hp: w(at + 1),
                         max_hp: w(at + 2),
                         mp: w(at + 3),
@@ -319,12 +320,18 @@ fn main() {
                 };
                 if mode == "--ai-script" {
                     // Group and skill follow the slots.
-                    let (bonus, penalty) = dwm_port::ai_scripts::totals(
-                        &input,
-                        b(WORDS),
-                        b(WORDS + 1),
-                        &mut Default::default(),
-                    );
+                    // An optional handler address runs that handler alone.
+                    let (bonus, penalty) = match v.get(WORDS + 2) {
+                        Some(&at) if at != 0 => {
+                            dwm_port::ai_scripts::handler_totals(&input, at as u16, b(WORDS + 1))
+                        }
+                        _ => dwm_port::ai_scripts::totals(
+                            &input,
+                            b(WORDS),
+                            b(WORDS + 1),
+                            &mut Default::default(),
+                        ),
+                    };
                     println!("{bonus} {penalty}");
                     continue;
                 }
