@@ -49,6 +49,49 @@ pub struct BattleAnimation {
     pub phase: u8,
     /// `DA34`: counts calls; a phase runs on every fifth.
     pub divider: u8,
+    /// `DB54` = `$80`: the next run plays the hit sound instead of a phase.
+    pub hit_sound: bool,
+    /// Sounds tied to battle lines: (action offset, sound, line text).
+    pub cues: Vec<(usize, u8, String)>,
+}
+
+/// `$52:$7C8C` sets `DB54` to `$80` after starting a hit animation, and
+/// entry 5 (`$4B2E`) spends its next run playing sound `$6C`.
+const HIT_SOUND: u8 = 0x6c;
+
+/// The sound the ROM plays with battle line `id` (`$53:$544E`-`$58DA`,
+/// `$669B`, `$684A`; `$52:$5123`-`$5194`).
+pub fn line_sound(id: u8) -> Option<u8> {
+    match id {
+        // Misses, dodges and no effect.
+        0x6e | 0x78 | 0xb6 | 0xb7 | 0xb8 | 0xbb | 0xc1 => Some(0x6f),
+        // "An illusion engulfs ...".
+        0x98 => Some(0x84),
+        // "... collapses!" / "... falls to pieces!" (`$DD73` = `$9C`).
+        0xe3 | 0xe9 => Some(0x9c),
+        _ => None,
+    }
+}
+
+thread_local! {
+    /// Cue lines built since the last action was queued.
+    static LINES: std::cell::RefCell<Vec<(u8, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records a battle line as [`crate::battle::rom_text`] builds it.
+pub fn note_line(id: u8, text: &str) {
+    // Outside a round nothing drains the log, so it keeps only the latest
+    // lines; each round start clears it.
+    const CAP: usize = 32;
+    if let Some(sound) = line_sound(id) {
+        LINES.with(|l| {
+            let mut lines = l.borrow_mut();
+            if lines.len() >= CAP {
+                lines.remove(0);
+            }
+            lines.push((sound, text.to_string()));
+        });
+    }
 }
 
 /// `$17` normal shades: BGP, OBP0 and OBP1 (`$C89B`-`$C89D`).
@@ -145,26 +188,30 @@ impl BattleAnimation {
     }
     pub fn clear(&mut self) {
         *self = Self::default();
+        LINES.with(|l| l.borrow_mut().clear());
     }
     fn start(&mut self, kind: HitAnimation) {
         self.active = Some(kind);
         self.phase = 0;
         self.divider = 0;
+        self.hit_sound = matches!(kind, HitAnimation::Blink(_) | HitAnimation::Shake);
     }
     /// One entry-5 call. Phase 1 is the first visible change, applied on
     /// the fifth call. The blink table (`$4B9B`) has five steps, the shake
     /// table (`$4C0D`) four, the flash (`$4C4E`) seven, the darkening 16
     /// (4 + 10 + restore + end) and the inversion (`$4CDC`) 13; the last
     /// step reports completion.
-    fn tick(&mut self) {
-        let Some(kind) = self.active else {
-            return;
-        };
+    /// Returns the sound a run plays.
+    fn tick(&mut self) -> Option<u8> {
+        let kind = self.active?;
         self.divider += 1;
         if self.divider < 5 {
-            return;
+            return None;
         }
         self.divider = 0;
+        if std::mem::take(&mut self.hit_sound) {
+            return Some(HIT_SOUND);
+        }
         self.phase += 1;
         let steps = match kind {
             HitAnimation::Blink(_) => 5,
@@ -177,6 +224,7 @@ impl BattleAnimation {
             self.active = None;
             self.phase = 0;
         }
+        None
     }
 }
 
@@ -222,12 +270,38 @@ impl Game {
             }
             return;
         }
-        if self.battle_anim.busy() {
-            self.battle_anim.tick();
-            return;
-        }
         self.sync_message_page();
         let page = self.message_page;
+        // A line's sound plays once its page is shown, one per frame.
+        let cues = std::mem::take(&mut self.battle_anim.cues);
+        let mut rest = vec![];
+        let mut played = false;
+        for (offset, sound, text) in cues {
+            let Some(at) = self
+                .battle_message
+                .get(offset..)
+                .and_then(|m| m.find(&text))
+            else {
+                continue;
+            };
+            let cue_page = self.message_page_of(offset + at);
+            if cue_page < page {
+                continue;
+            }
+            if !played && cue_page == page {
+                self.play_sound(sound);
+                played = true;
+            } else {
+                rest.push((offset, sound, text));
+            }
+        }
+        self.battle_anim.cues = rest;
+        if self.battle_anim.busy() {
+            if let Some(sound) = self.battle_anim.tick() {
+                self.play_sound(sound);
+            }
+            return;
+        }
         let queue = std::mem::take(&mut self.battle_anim.queue);
         let mut rest = vec![];
         let mut next = None;
@@ -257,6 +331,9 @@ impl Game {
         party_before: &[i32],
         foes_before: &[i32],
     ) {
+        for (sound, text) in LINES.with(|l| std::mem::take(&mut *l.borrow_mut())) {
+            self.battle_anim.cues.push((offset, sound, text));
+        }
         if let Some(kind) = skill.and_then(|id| cast_animation(id, enemy)) {
             self.battle_anim.queue.push(QueuedHit { offset, kind });
         }
@@ -313,18 +390,22 @@ mod tests {
     fn blink_and_shake_timing() {
         let mut a = BattleAnimation::default();
         a.start(HitAnimation::Blink(1));
-        let mut hidden = vec![];
-        for _ in 0..26 {
+        let (mut hidden, mut sounds) = (vec![], vec![]);
+        for frame in 0..31 {
             hidden.push(a.hidden_slot().is_some());
-            a.tick();
+            if let Some(sound) = a.tick() {
+                sounds.push((frame, sound));
+            }
         }
-        assert!(!hidden[..5].iter().any(|&h| h));
-        assert!(hidden[5..10].iter().all(|&h| h));
-        assert!(!hidden[10..15].iter().any(|&h| h));
-        assert!(hidden[15..20].iter().all(|&h| h));
+        // The first run plays the hit sound; the blink follows.
+        assert_eq!(sounds, [(4, HIT_SOUND)]);
+        assert!(!hidden[..10].iter().any(|&h| h));
+        assert!(hidden[10..15].iter().all(|&h| h));
+        assert!(!hidden[15..20].iter().any(|&h| h));
+        assert!(hidden[20..25].iter().all(|&h| h));
         assert!(!a.busy());
         a.start(HitAnimation::Shake);
-        for _ in 0..5 {
+        for _ in 0..10 {
             a.tick();
         }
         assert_eq!(a.scroll_y(), 2);
@@ -378,6 +459,39 @@ mod tests {
         assert_eq!(invert.len(), 13);
         assert_eq!(invert[0], Some([0x2d, 0x2d, 0x1d]));
         assert_eq!(invert[11], Some([0xd2, 0xd2, 0xe2]));
+    }
+
+    #[test]
+    fn battle_lines_play_their_sounds_when_shown() {
+        use crate::audio::AudioEvent;
+        let mut g = Game {
+            scene: Scene::Message,
+            return_scene: Scene::Battle,
+            ..Game::default()
+        };
+        g.battle_anim.clear();
+        let opening = crate::battle::rom_text(0x82, "SLIME", "3", "");
+        let miss = crate::battle::rom_text(0xb8, "DRACKY", "", "");
+        g.queue_hit_animations(None, false, 0, &[], &[]);
+        g.battle_message = format!("{opening} {miss}");
+        g.tick_battle_animation();
+        assert_eq!(g.audio_events, [AudioEvent::Sound(0x6f)]);
+        assert!(g.battle_anim.cues.is_empty());
+        for _ in 0..100 {
+            crate::battle::rom_text(0xb8, "DRACKY", "", "");
+        }
+        assert_eq!(LINES.with(|l| l.borrow().len()), 32);
+        g.battle_anim.clear();
+        // A cue on a later page waits for it.
+        g.audio_events.clear();
+        let collapse = crate::battle::rom_text(0xe3, "DRACKY", "", "");
+        g.queue_hit_animations(None, false, 0, &[], &[]);
+        g.battle_message = format!("{opening} {opening} {opening} {collapse}");
+        g.tick_battle_animation();
+        assert!(g.audio_events.is_empty());
+        g.message_page = 1;
+        g.tick_battle_animation();
+        assert_eq!(g.audio_events, [AudioEvent::Sound(0x9c)]);
     }
 
     #[test]

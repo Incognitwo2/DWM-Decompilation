@@ -1010,17 +1010,25 @@ fn battle_hits_blink_foes_and_shake_party_before_text_advances() {
         (g.scene, g.battle_message.clone(), g.message_page),
         (Scene::Message, message, page)
     );
-    // Five phase steps, each on the fifth call (`$5F:$4B1B`).
+    // The hit sound's run, then five (blink) or four (shake) phase steps,
+    // each on the fifth call (`$5F:$4B1B`).
     let expected = match g.battle_anim.active {
-        Some(HitAnimation::Shake) => 20,
-        _ => 25,
+        Some(HitAnimation::Shake) => 25,
+        _ => 30,
     };
-    let mut frames = 0;
-    while g.battle_anim.busy() && frames < 30 {
+    let (mut frames, mut sounds) = (0, vec![]);
+    while g.battle_anim.busy() && frames < 40 {
+        g.audio_events.clear();
         g.tick_story();
         frames += 1;
+        sounds.extend(g.audio_events.iter().filter_map(|e| match e {
+            dwm_port::audio::AudioEvent::Sound(id) => Some((frames, *id)),
+            _ => None,
+        }));
     }
     assert_eq!(frames, expected);
+    // `$52:$7C8C`: the hit sound plays on the animation's first run.
+    assert_eq!(sounds, [(5, 0x6c)]);
     dismiss_with_ticks(&mut g);
     assert_eq!(g.scene, Scene::Battle);
     assert!(g.battle_anim.queue.is_empty() && !g.battle_anim.busy());

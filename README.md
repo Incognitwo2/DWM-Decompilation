@@ -470,7 +470,10 @@ from the ROM's per-side tables: the flashes of Radiant, EerieLite, Surge and
 the four Call skills, the darkening of UltraDown, ThickFog and FilthZone,
 Chance's inversion, and the shake of an enemy's TwinSlash, Ramming or
 Kamikaze. They play once per action, an approximation of the ROM's per-step
-filter. Spell effect sprites and battle sound effects are not reproduced yet.
+filter. Hits play the ROM's hit sound before blinking or shaking, and the miss,
+dodge, no-effect, illusion and collapse lines play their sounds when their
+page appears. Spell effect sprites, the victory/wipeout jingles and
+skill-specific sounds are not reproduced yet.
 
 Physical attacks use each skill's accuracy/evasion flags. Ordinary evasion uses
 current target AGL: 2/256 below 32, 8/256 below 448, and 43/256 above that.

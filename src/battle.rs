@@ -13,7 +13,9 @@ pub fn is_stat_skill(id: usize) -> bool {
 /// Battle message `id` from bank `$4C` page 0 (`$4C:$42D1`), with its `$F9`
 /// arguments: `{0}` the subject, `{1}` a value and `{2}` the other monster.
 pub fn rom_text(id: u8, subject: &str, value: &str, other: &str) -> String {
-    fill_text(BATTLE_TEXT[usize::from(id)], subject, value, other)
+    let text = fill_text(BATTLE_TEXT[usize::from(id)], subject, value, other);
+    crate::battle_anim::note_line(id, &text);
+    text
 }
 /// Fills a ROM template's `{0}`/`{1}`/`{2}` arguments, upper-cased.
 pub fn fill_text(template: &str, subject: &str, value: &str, other: &str) -> String {
