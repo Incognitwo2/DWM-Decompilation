@@ -136,6 +136,33 @@ class RomGateFloorChecks(unittest.TestCase):
         for case, want, have in zip(cases, expected, got):
             self.assertEqual(have, want, f"cell/stairs/start/direction={case[:4]}")
 
+    def test_special_rooms_match_original_handlers(self):
+        """$16:$5C1C and the $5C32 handlers; coliseum teams are stubbed."""
+        rng = random.Random(0x5C1C)
+        cases = [(rng.randrange(65536), row, rng.randrange(16)) for row in range(16) for _ in range(40)]
+        expected = []
+        for seed, row, contents in cases:
+            cpu = LeafCpu(self.rom, 0x16)
+            m = cpu.mem
+            m[0xC899], m[0xC89A] = seed >> 8, seed & 255
+            m[0xC937], m[0xC938] = row, contents
+            cpu.stubs[0x5D2E] = lambda c: None  # coliseum team creation
+            cpu.run(0x5C1C, budget=200_000)
+            kind = m[0xC937]
+            x, y = (m[0xC96F] | m[0xC970] << 8) >> 4, (m[0xC971] | m[0xC972] << 8) >> 4
+            chests = list(m[0xD9CF:0xD9D7]) if kind in (0, 1) else [0] * 8
+            expected.append([kind, m[0xC968], x, y, *chests, m[0xC899] << 8 | m[0xC89A]])
+        run = subprocess.run([str(self.probe), "--special-room"],
+                             input="".join("%d %d %d\n" % c for c in cases),
+                             capture_output=True, text=True, check=True)
+        got = [list(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(len(got), len(cases))
+        self.assertEqual({w[0] for w in expected}, set(range(8)))
+        for case, want, have in zip(cases, expected, got):
+            if want[0] == 5:
+                want, have = want[:1], have[:1]
+            self.assertEqual(have, want, f"seed/row/contents={case}")
+
     def test_encounter_counter_seed_matches_original(self):
         seeds = list(range(0, 65536, 97))
         expected = []

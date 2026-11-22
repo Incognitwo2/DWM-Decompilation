@@ -100,6 +100,15 @@ fn main() {
                 }
                 println!("{}", out.join(" "));
             }
+            "--special-room" => {
+                let mut rng = dwm_port::rng::RomRng { state: v[0] as u16 };
+                let r = dwm_port::gates::special_room(&mut rng, v[1] as usize, v[2] as usize);
+                let chests = r.chests.unwrap_or([0; 8]).map(|c| c.to_string()).join(" ");
+                println!(
+                    "{} {} {} {} {} {}",
+                    r.kind, r.map, r.x, r.y, chests, rng.state
+                );
+            }
             "--encounter-counter" => {
                 let mut rng = dwm_port::rng::RomRng { state: v[0] as u16 };
                 let counter = dwm_port::gates::encounter_counter(&mut rng);

@@ -120,8 +120,9 @@ unfinished. Full frame-by-frame equivalence has not been established.
 Maze floors, stairs, arrival, wandering-NPC slots and floor objects come from a
 port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
 produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate
-entry. The wandering NPC walks as in the ROM but cannot be talked to yet,
-and special rooms are not ported.
+entry. The wandering NPC walks as in the ROM but cannot be talked to yet.
+Treasure, rare-chest, priest, shop and maze special rooms open as in the ROM.
+Forest, coliseum and conveyor rooms still become maze floors.
 Hold an arrow or WASD key to walk with the ROM's ¾-pixel velocity. Each step
 finishes at the next tile center before input/collision are sampled again;
 turns have the original short pause. This avoids decorative carpet tiles

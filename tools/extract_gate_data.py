@@ -58,6 +58,7 @@ def main() -> int:
         "maze_patterns": (0x7736, 21, 16),
         "maze_npc_chance": (0x7886, 16, 1),
         "maze_item_sub_kind": (0x7426, 16, 1),
+        "rare_chest_items": (0x6E04, 16, 1),
         "maze_screen_table": (0x7896, 256, 2),
         "maze_screen_table_b": (0x7A96, 256, 2),
         "encounter_rate_data": (0x6FAB, 16, 8),

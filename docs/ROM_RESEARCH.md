@@ -1276,7 +1276,27 @@ helpers unchanged over 384 cases. Placement follows `$6432` (see above). Each
 new tile runs `$5A66` (taken bit 7; kinds with bits `$78` also get bit 5 and
 sub-kind `$20`), `$5A29` (all taken, `C92D=4`) and `$5A4D` (200 steps without a
 pickup, `C92D=7`). The next floor's NPC keep rule reads `C92D`. Exploration
-codes 5/6 (`$0B:$46DA`) and special rooms (`$16:$5C1C`) are not yet ported.
+codes 5/6 (`$0B:$46DA`) are not yet ported.
+
+Special rooms: on floors 3, 6, 9... of gates other than 0, a set bit 4 in the
+stale `C899` takes `$5C1C`. It rolls `FloorTypeSelectionTable2[C937]` and
+dispatches through `$5C32`:
+- 0: treasure, 8 `FloorLayoutData` chests via `$6DB0`;
+- 1: one rare chest: slot `C899 & 3`, item `$6E04[C899 & 15]` via `$6DDB`,
+  other chests `$FF`;
+- 2: forest `$53`; 3: priest `$51`; 4: shop `$50`; 5: coliseum `$52`;
+- 6: mazes `$57`-`$59`; 7: conveyors `$54`-`$56`.
+
+Treasure, maze and conveyor layouts are chosen by the stale `C899 % 3`. Each
+handler sets `C968`, clears `C969` and gives a spawn pixel. Entry 6 then seeds
+the counter and clears the NPC. Chest scripts (bank `$0F`) test `D9CF+n` for
+0 (opened) or `$FF` (empty), then run event op `$37` (`$04:$6415`). That op
+stores the item in the first free bag slot and copies its name to the `C180`
+buffer printed by text code `$F9`. Exits flagged `$80` continue the dive. The
+oracle runs `$5C1C` with its handlers on 640 seeds; coliseum team creation
+(`$5E38`, far call `$14:$01`) is stubbed. Natively the forest (it needs rooms
+97-100), coliseum and conveyor belts fall back to a maze floor after the
+ROM's rolls, and the three plain mazes have no random battles.
 
 The wandering NPC uses kind `C92B` to pick a `$0B:$42C8` record ([type 15,
 sprite, 1, 1, script], at `$42D8`). `$0B:$4737` places it at `C927`-`C92A` in actor

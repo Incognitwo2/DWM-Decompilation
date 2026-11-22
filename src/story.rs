@@ -203,11 +203,18 @@ impl Game {
     }
     pub fn story_say(&mut self, id: usize) {
         if let Some(text) = ROM_TEXTS.iter().find(|t| t.id == id) {
-            let subject = self
-                .party
-                .first()
-                .map(|m| species(m.species).name)
-                .unwrap_or("Slime");
+            let item = (self.story.get(0xc180) == 0x08)
+                .then(|| ITEMS.get(usize::from(self.story.get(0xc181))))
+                .flatten();
+            if item.is_some() {
+                self.story.set(0xc180, 0);
+            }
+            let subject = item.map(|i| i.name).unwrap_or_else(|| {
+                self.party
+                    .first()
+                    .map(|m| species(m.species).name)
+                    .unwrap_or("Slime")
+            });
             let choice = text.choice;
             let text = text
                 .text
@@ -861,7 +868,19 @@ impl Game {
             0x2f => self.story.set(a[0], self.story.get(a[0]).wrapping_add(1)),
             0x33 => self.set_gold(self.gold().saturating_add(u32::from(a[0]))),
             0x2d | 0x2e | 0x30 | 0x31 | 0x32 | 0x34 => {}
-            0x36 | 0x37 | 0x38 | 0x39 | 0x3a | 0x3c | 0x3d => {}
+            // $04:$6415: chest D9CF[arg] into the first free bag slot; its
+            // name ($08xx) goes to the C180 buffer that text code $F9 prints.
+            0x37 => {
+                let item = usize::from(self.story.get(0xd9cf + a[0]));
+                if (1..ITEMS.len()).contains(&item) {
+                    if self.bag.len() < 20 {
+                        self.bag.push(item);
+                    }
+                    self.story.set(0xc180, 0x08);
+                    self.story.set(0xc181, item as u8);
+                }
+            }
+            0x36 | 0x38 | 0x39 | 0x3a | 0x3c | 0x3d => {}
             0x3e => {
                 self.story.set(
                     0xf310,

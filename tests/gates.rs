@@ -151,3 +151,73 @@ fn nonstory_gate_progress_uses_extended_saves_without_starting_the_intro() {
     assert_eq!(loaded.floor_terrain(), g.floor_terrain());
     assert_eq!(loaded.scene, Scene::Dungeon);
 }
+#[test]
+fn special_rooms_open_their_chests_and_continue_the_dive() {
+    use dwm_port::{gates::special_room, rng::RomRng};
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.rom_room = Some(35);
+    let gate = (1..GATE_FLOOR_CONFIGS.len())
+        .find(|&i| FLOOR_TYPE_SELECTION2[GATE_FLOOR_CONFIGS[i].floor_type2][0] != 0)
+        .unwrap();
+    g.enter_gate(gate);
+    // Floor 3 (index 2) with C899 bit 4 set and a treasure room chosen.
+    let config = *g.gate_config();
+    let seed = (0..=u16::MAX)
+        .find(|&s| {
+            let mut r = RomRng { state: s };
+            s >> 8 & 0x10 != 0
+                && special_room(&mut r, config.floor_type2, config.floor_type3).kind == 0
+        })
+        .unwrap();
+    let room = special_room(
+        &mut RomRng { state: seed },
+        config.floor_type2,
+        config.floor_type3,
+    );
+    g.dungeon_depth = 2;
+    g.set_rom_rng(RomRng { state: seed });
+    g.advance_gate_floor();
+    assert_eq!(g.rom_room, Some(room.map));
+    assert_eq!((g.player_x, g.player_y), (room.x, room.y));
+    assert_eq!(g.story.get(0xc969), 0);
+    assert_eq!(g.story.get(0xc926), 0xff);
+    let chests = room.chests.unwrap();
+    assert_eq!(
+        (0..8).map(|i| g.story.get(0xd9cf + i)).collect::<Vec<_>>(),
+        chests.to_vec()
+    );
+    // Open the first chest spot through its authored script.
+    let spot = ROM_ROOMS.iter().find(|r| r.id == room.map).unwrap().screens[0].spots[0];
+    (g.player_x, g.player_y, g.player_facing) = (spot.x, spot.y + 1, (0, -1));
+    let bag = g.bag.len();
+    g.interact();
+    let mut shown = String::new();
+    for _ in 0..2000 {
+        g.tick_story();
+        if !g.story.pages.is_empty() {
+            shown += &g.story.pages.join(" ");
+            g.handle_key(13);
+        }
+        if !g.story.active && g.story.pages.is_empty() {
+            break;
+        }
+    }
+    assert!(
+        shown.contains(ITEMS[usize::from(chests[0])].name),
+        "{shown}"
+    );
+    assert_eq!(g.bag.len(), bag + 1, "{:?}", g.story.error);
+    assert_eq!(g.story.get(0xd9cf), 0);
+    assert_eq!(*g.bag.last().unwrap(), usize::from(chests[0]));
+    g.save_game();
+    let loaded = resume(&g);
+    assert_eq!(loaded.rom_room, Some(room.map));
+    // The room's $80 exit is a staircase to the next maze floor.
+    let exit = ROM_ROOMS.iter().find(|r| r.id == room.map).unwrap().screens[0].exits[0];
+    assert_eq!(exit.gate, 0x80);
+    g.resume_gate_dive();
+    assert_eq!(g.scene, Scene::Dungeon);
+    assert_eq!(g.dungeon_depth, 4);
+    assert!(g.walkable(g.player_x, g.player_y));
+}

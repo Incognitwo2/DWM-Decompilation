@@ -200,10 +200,103 @@ impl Game {
                 self.open_encounter(false);
             }
             self.seed_encounter_counter();
-        } else {
+            self.clear_gate_npc();
+        } else if !self.enter_special_room() {
             self.build_dungeon_floor();
         }
         self.save_game();
+    }
+    /// `$16:$5FE4` with `C969 = 0`: no wandering NPC in authored rooms.
+    pub fn clear_gate_npc(&mut self) {
+        self.story.set(0xc926, 0xff);
+        self.set_floor_npc_state(FloorNpcState::default());
+    }
+    /// `$16:$5BA9`: on floors 3, 6, 9... of gates other than 0, a set bit 4 in
+    /// the stale `C899` sends the dive to a `$5C1C` special room instead of a maze.
+    /// Returns false (after the ROM's rolls) when the room is not yet supported.
+    pub fn enter_special_room(&mut self) -> bool {
+        let floor = (self.dungeon_depth - 1).clamp(0, 98) as u8;
+        let mut rng = self.rom_rng();
+        if self.active_gate() == 0 || rng.high() & 0x10 == 0 || floor % 3 != 2 {
+            return false;
+        }
+        let config = *self.gate_config();
+        let room = special_room(&mut rng, config.floor_type2, config.floor_type3);
+        self.set_rom_rng(rng);
+        self.story.set(0xc939, floor);
+        self.story.set(0xc937, room.kind);
+        if !room.supported() || self.rom_room.is_none() {
+            return false;
+        }
+        self.story.set(0xc938, config.floor_type3 as u8);
+        self.story.set(0xca38, self.gate_pool_index() as u8);
+        self.story.set(0xc968, room.map as u8);
+        self.story.set(0xc969, 0);
+        if let Some(chests) = room.chests {
+            for (i, item) in chests.into_iter().enumerate() {
+                self.story.set(0xd9cf + i as u16, item);
+            }
+        }
+        self.visit_rom_room(room.map, room.x, room.y);
+        self.seed_encounter_counter();
+        self.clear_gate_npc();
+        true
+    }
+    /// An authored-room `$80` exit (stairs down) continues the dive.
+    pub fn resume_gate_dive(&mut self) {
+        self.scene = Scene::Dungeon;
+        self.play_music(0x34);
+        self.advance_gate_floor();
+    }
+}
+/// A `$16:$5C32` special room: map, spawn metatile and `D9CF` chest contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpecialRoom {
+    pub kind: u8,
+    pub map: usize,
+    pub x: i32,
+    pub y: i32,
+    pub chests: Option<[u8; 8]>,
+}
+impl SpecialRoom {
+    /// The forest (rooms 97-100), coliseum teams and conveyor belts are not ported.
+    pub fn supported(&self) -> bool {
+        matches!(self.kind, 0 | 1 | 3 | 4 | 6)
+    }
+}
+/// `$5C1C` and handlers `$5C42`-`$5F4C`. Rooms with three layouts choose by
+/// the stale `C899 % 3`, after any chest rolls.
+pub fn special_room(rng: &mut RomRng, row: usize, contents: usize) -> SpecialRoom {
+    let kind = select_index(rng, &FLOOR_TYPE_SELECTION2[row]);
+    let mut chests = None;
+    let three = |rng: &RomRng, rooms: [(usize, i32, i32); 3]| rooms[usize::from(rng.high() % 3)];
+    let (map, x, y) = match kind {
+        0 | 1 => {
+            let mut c = [0xff; 8];
+            if kind == 0 {
+                for chest in &mut c {
+                    *chest = select_index(rng, &FLOOR_LAYOUT_DATA[contents]);
+                }
+            } else {
+                let slot = usize::from(rng.next_high() & 3);
+                c[slot] = RARE_CHEST_ITEMS[usize::from(rng.next_high() & 15)];
+            }
+            chests = Some(c);
+            three(rng, [(0x5a, 4, 4), (0x5b, 4, 4), (0x5c, 6, 4)])
+        }
+        2 => (0x53, 4, 6),
+        3 => (0x51, 4, 6),
+        4 => (0x50, 4, 6),
+        5 => (0x52, 6, 6),
+        6 => three(rng, [(0x57, 15, 11), (0x58, 1, 2), (0x59, 1, 2)]),
+        _ => three(rng, [(0x54, 13, 13), (0x55, 4, 22), (0x56, 14, 11)]),
+    };
+    SpecialRoom {
+        kind,
+        map,
+        x,
+        y,
+        chests,
     }
 }
 /// Wandering-NPC bytes `C92B`-`C92E`: kind, sub-kind, the floor-performance

@@ -115,6 +115,10 @@ impl Game {
             }
             return true;
         }
+        if exit.gate == 0x80 {
+            self.resume_gate_dive();
+            return true;
+        }
         if exit.gate == 0 && ROM_ROOMS.iter().any(|r| r.id == exit.destination) {
             let index = exit.screen & 15;
             let nx = i32::from(index % 4) * 10 + i32::from(exit.spawn_x);
