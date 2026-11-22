@@ -53,11 +53,20 @@
   samples the bottom-right tile of each 16-pixel cell in the 32×16 tile buffer.
   A sampled ID below `$30` blocks movement; `$34–$37` and `$38–$3B` select
   distinct encounter drains. Screen-edge crossings and pickups skip the drain.
-- The native carve consumes `MazePieceTable`, `MazeCellOrder`, `MazeShapeModes`,
-  encounter-pool maze size, and mode-2 patterns. Visit/constraint/refit structure
-  follows the reference. RNG calls, arrival choice, stairs, and loot placement
-  have not been matched against an emulator trace. Reachability alone does not
-  establish byte accuracy.
+- Field randomness uses the cartridge generator `$00:$12D0`: `s = 5s + $1357`,
+  high byte in `C899`, low byte in `C89A`. Only explicit calls advance it.
+  Rolls through `$1E0D` divide the byte-swapped word (`C89A:C899`); most others
+  read `C899`, sometimes stale without a new call (first-cell mask, object count,
+  ground gold, special-room bit 4). `src/gates.rs` ports `$16:$605B`-`$63AE`
+  in call order: shape, carve, a refit that rolls even single-candidate pieces,
+  variants, stairs `$66AE` with the 3×3 test `$6C96`, NPC `$6585` and its keep
+  rule, arrival `$661B`, items `$6432`, and rebuilds after 63 failed tries.
+  `$6E14` seeds the encounter counter before the build and matches inclusively.
+  `tests/test_rom_gate_floor.py` executes the unmodified routine with only the
+  far-call trampoline and `$14CF` screen loader stubbed. Over 548 floors it
+  compares every resulting WRAM byte: grid, placements, NPC state, the `D793`
+  list and the final RNG state. The port seeds the generator once per gate
+  entry, because battles and field NPCs still use a native RNG.
 - Item records `$03:$71DA` and names `$41:$48E7` supply field powers, consumption
   chances, prices, and flags. Battle item effects read skill `item_id + $AF`.
   Supported effects cover healing, MP, cures, revival, stat seeds, and escape.
@@ -1150,4 +1159,10 @@ Floor object kinds are selected from the first nine cumulative entries of
 `$16:$7326` rows. Kind 7 has gold subtype zero. `$01:$5AC5` gives 7–19G in tier 1,
 40–69G in tier 2, and `(pool+10)*depth*(50+RNG_byte%50)/100` in tier 3, using a
 24-bit intermediate. The Python oracle executes its multiplication/division
-helpers unchanged over 384 cases. Placement still uses native reachable cells.
+helpers unchanged over 384 cases. Placement follows `$6432` (see above). Each
+new tile runs `$5A66` (taken bit 7; kinds with bits `$78` also get bit 5 and
+sub-kind `$20`), `$5A29` (all taken, `C92D=4`) and `$5A4D` (200 steps without a
+pickup, `C92D=7`). The next floor's NPC keep rule reads `C92D`. Exploration
+codes 5/6 (`$0B:$46DA`), special rooms (`$16:$5C1C`), and NPC sprites and
+movement are not yet ported. Kind 8 (sub-kind `$FF`) gives a native "nothing"
+message in place of text `$0217`.

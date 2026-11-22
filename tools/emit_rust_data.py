@@ -115,7 +115,7 @@ def main():
         rows=gates[key]['values']; array(name,rows,f'[u8;{len(rows[0])}]')
     for key,name in [('maze_screen_table','MAZE_COLLISION_TILES'),('maze_screen_table_b','MAZE_COLLISION_TILES_B')]:
         array(name,gates[key]['collision_tiles'],'[u8;80]')
-    for key,name in [('maze_cell_order','MAZE_CELL_ORDER'),('maze_shape_modes','MAZE_SHAPE_MODES'),('maze_npc_chance','MAZE_NPC_CHANCE'),('encounter_rate_modifiers','ENCOUNTER_RATE_MODIFIERS')]:
+    for key,name in [('maze_cell_order','MAZE_CELL_ORDER'),('maze_shape_modes','MAZE_SHAPE_MODES'),('maze_npc_chance','MAZE_NPC_CHANCE'),('maze_item_sub_kind','MAZE_ITEM_SUB_KIND'),('encounter_rate_modifiers','ENCOUNTER_RATE_MODIFIERS')]:
         array(name,[r[0] for r in gates[key]['values']],'u8')
     table('ITEMS','Item',[('name',"&'static str"),*[(k,'i32') for k in ('price','group','consume_chance','field_use','target','power','flags')]], [dict(name=r['name'],price=r['price'],group=r['group'],consume_chance=r['consume_chance'],field_use=r['field_use'],target=r['target'],power=r['power'],flags=r['flags']) for r in docs['items']['items']])
     out.append(f"pub static BATTLE_TEXT: [&str;{len(docs['battle_text']['messages'])}] = {literal(docs['battle_text']['messages'])};")

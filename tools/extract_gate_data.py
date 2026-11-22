@@ -57,6 +57,7 @@ def main() -> int:
         "floor_layout_data": (0x7436, 16, 48),
         "maze_patterns": (0x7736, 21, 16),
         "maze_npc_chance": (0x7886, 16, 1),
+        "maze_item_sub_kind": (0x7426, 16, 1),
         "maze_screen_table": (0x7896, 256, 2),
         "maze_screen_table_b": (0x7A96, 256, 2),
         "encounter_rate_data": (0x6FAB, 16, 8),
@@ -118,6 +119,8 @@ def main() -> int:
     if decoded["maze_cell_order"]["values"] != [[x] for x in (5, 6, 10, 9, 8, 4, 0, 1,
                                                                  2, 3, 7, 11, 15, 14, 13, 12)]:
         raise ValueError("unexpected maze cell visit order")
+    if [row[0] for row in decoded["maze_item_sub_kind"]["values"]][7:9] != [0, 0xFF]:
+        raise ValueError("unexpected floor-object sub-kind table")
     if rom[bank_offset(0x7055) + 16 * 4] != 0xFF:
         raise ValueError("maze-piece terminator is missing")
 
@@ -128,6 +131,7 @@ def main() -> int:
             "gate_floor_data": "32 rows [floor_type_1, floor_type_2, floor_type_3, last_floor, boss_map_type, boss_x, boss_y, boss_depth_tier]",
             "floor_type_selection": "cumulative percent rows; zero skips an index, 100 guarantees selection",
             "floor_type_selection_3": "16 rows; the following address begins MazeItemSubKind",
+            "maze_item_sub_kind": "object kind & 15 -> 1 rolls FloorLayoutData, 0 gold, FF empty",
             "maze_piece_data": "16 rows [openings, piece, weight_class, unused], followed by FF",
             "maze_patterns": "21 prebuilt 4x4 screen grids, packed as 16 bytes each",
             "maze_screen_tables": "256 [layout_id, bank] pairs each",

@@ -42,6 +42,33 @@ fn main() {
                 game.story.set(0xc935, v[0] as u8);
                 println!("{}", game.gate_pool_index());
             }
+            "--gate-floor" => {
+                use dwm_port::{gates::*, rng::RomRng};
+                let mut game = dwm_port::game::Game::default();
+                let mut rng = RomRng { state: v[0] as u16 };
+                let mut npc = FloorNpcState {
+                    performance: v[4] as u8,
+                    sub_kind: v[5] as u8,
+                    ..FloorNpcState::default()
+                };
+                let floor =
+                    generate_maze_floor(&mut rng, v[1] as u8, v[2] as usize, v[3] as u8, &mut npc);
+                game.set_rom_rng(rng);
+                game.set_floor_npc_state(npc);
+                game.store_maze_floor(&floor);
+                let ram = [0xc899..=0xc89a, 0xc926..=0xc92e, 0xc93f..=0xc960]
+                    .into_iter()
+                    .chain([0xc962..=0xc967, 0xc96f..=0xc972, 0xd793..=0xd793 + 4 * 16])
+                    .flatten()
+                    .map(|a| game.story.get(a).to_string())
+                    .collect::<Vec<_>>();
+                println!("{}", ram.join(" "));
+            }
+            "--encounter-counter" => {
+                let mut rng = dwm_port::rng::RomRng { state: v[0] as u16 };
+                let counter = dwm_port::gates::encounter_counter(&mut rng);
+                println!("{} {}", counter, rng.state);
+            }
             "--gate-terrain" => println!(
                 "{}",
                 dwm_port::gates::cumulative_index(

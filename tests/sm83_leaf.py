@@ -151,6 +151,10 @@ class LeafCpu:
                 value=self.reg[7]
                 self.reg[7]=((value<<1)|int(self.carry))&255
                 self.zero,self.carry=False,bool(value&128)
+            elif op == 0x1F:
+                value=self.reg[7]
+                self.reg[7]=(value>>1)|(int(self.carry)<<7)
+                self.zero,self.carry=False,bool(value&1)
             elif op == 0x0F:
                 value=self.reg[7]
                 self.reg[7]=(value>>1)|((value&1)<<7)

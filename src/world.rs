@@ -1,66 +1,7 @@
 //! ROM-derived screen layouts and native exploration/encounter flow.
 #![forbid(unsafe_code)]
 use crate::{data::*, game::*};
-use std::collections::VecDeque;
-const DX: [i32; 4] = [0, 0, -1, 1];
-const DY: [i32; 4] = [-1, 1, 0, 0];
-const BIT: [u8; 4] = [8, 4, 2, 1];
-const OPPOSITE: [u8; 4] = [4, 8, 1, 2];
-fn constraints(cells: &[u8; 16], cell: usize) -> (u8, u8) {
-    let (mut required, mut forbidden) = (0, 0);
-    for d in 0..4 {
-        let (nx, ny) = (cell as i32 % 4 + DX[d], cell as i32 / 4 + DY[d]);
-        if !(0..4).contains(&nx) || !(0..4).contains(&ny) {
-            forbidden |= BIT[d];
-            continue;
-        }
-        let neighbor = cells[(ny * 4 + nx) as usize];
-        if neighbor == 255 {
-            continue;
-        }
-        if MAZE_PIECES[(neighbor >> 4) as usize].openings & OPPOSITE[d] != 0 {
-            required |= BIT[d];
-        } else {
-            forbidden |= BIT[d];
-        }
-    }
-    (required, forbidden)
-}
 impl Game {
-    fn pick_piece(&mut self, required: u8, forbidden: u8) -> u8 {
-        let mut counts = [0; 5];
-        for p in MAZE_PIECES {
-            if p.openings & required == required && p.openings & forbidden == 0 {
-                counts[p.weight_class as usize] += 1;
-            }
-        }
-        let mut weights = [0; 16];
-        let mut total = 0;
-        for (i, p) in MAZE_PIECES.iter().enumerate() {
-            if p.openings & required != required
-                || p.openings & forbidden != 0
-                || p.weight_class == 0
-            {
-                continue;
-            }
-            weights[i] = 20 * i32::from(p.weight_class) / counts[p.weight_class as usize];
-            total += weights[i];
-        }
-        if total == 0 {
-            return 15;
-        }
-        let mut roll = self.rng.range(0, total - 1);
-        for (i, w) in weights.into_iter().enumerate() {
-            if w == 0 {
-                continue;
-            }
-            if roll <= w {
-                return MAZE_PIECES[i].piece;
-            }
-            roll -= w;
-        }
-        15
-    }
     pub fn map_tile(&self, x: i32, y: i32) -> u8 {
         if self.scene == Scene::Dungeon {
             self.dungeon_map[y as usize][x as usize]
@@ -85,58 +26,33 @@ impl Game {
             && (y as usize) < h
             && !matches!(self.map_tile(x, y), b'#' | b'h' | b'K')
     }
+    /// `$16:$5B4E` terrain selection, `$6E14` counter seed and `$605B` floor
+    /// generation, in the ROM's call order on the cartridge RNG.
     pub fn build_dungeon_floor(&mut self) {
         self.select_gate_floor();
-        let mut map = vec![vec![b'#'; 40]; 32];
-        let mut cells = [255; 16];
-        let shape = MAZE_SHAPE_MODES[self.rng.index(5)];
-        if shape == 2 {
-            cells = MAZE_PATTERNS[self.rng.index(MAZE_PATTERNS.len())];
-        } else {
-            let count = self.gate_pool().maze_size.clamp(3, 15);
-            let mut first = 0;
-            if count < 8 {
-                let mut roll = self.rng.range(0, 255);
-                loop {
-                    roll += 1;
-                    first = (roll & 5) as u8;
-                    if first != 0 {
-                        break;
-                    }
-                }
-            }
-            cells[MAZE_CELL_ORDER[0] as usize] = self.pick_piece(first, 0) << 4;
-            for &cell in MAZE_CELL_ORDER.iter().take(count + 1).skip(1) {
-                let cell = cell as usize;
-                let (r, f) = constraints(&cells, cell);
-                if r != 0 {
-                    cells[cell] = self.pick_piece(r, f) << 4;
-                }
-            }
-            for cell in MAZE_CELL_ORDER {
-                let (r, _) = constraints(&cells, cell as usize);
-                if let Some(p) = MAZE_PIECES.iter().find(|p| p.openings == r) {
-                    cells[cell as usize] = p.piece << 4;
-                }
-            }
-            for cell in &mut cells {
-                *cell = (*cell & 0xf0)
-                    | if shape == 1 {
-                        12
-                    } else {
-                        self.rng.range(0, 11) as u8
-                    };
-            }
-        }
+        self.seed_encounter_counter();
+        let mut rng = self.rom_rng();
+        let mut npc = self.floor_npc_state();
+        let size = self.gate_pool().maze_size as u8;
+        self.story.set(0xc93d, size);
+        let contents = self.gate_config().floor_type3;
+        let progress = self.story.get(0xcab4);
+        let floor = crate::gates::generate_maze_floor(&mut rng, size, contents, progress, &mut npc);
+        self.set_rom_rng(rng);
+        self.set_floor_npc_state(npc);
+        self.store_maze_floor(&floor);
+        let cells = floor.cells;
+        let pattern = floor.shape == 2;
         self.rom_maze_cells = Some(cells);
-        self.rom_maze_pattern = shape == 2;
+        self.rom_maze_pattern = pattern;
         self.reset_walking();
         self.follower_path.clear();
-        for cell in 0..16 {
-            let tiles = if shape == 2 {
-                &MAZE_COLLISION_TILES_B[cells[cell] as usize]
+        let mut map = vec![vec![b'#'; 40]; 32];
+        for (cell, &screen) in cells.iter().enumerate() {
+            let tiles = if pattern {
+                &MAZE_COLLISION_TILES_B[screen as usize]
             } else {
-                &MAZE_COLLISION_TILES[cells[cell] as usize]
+                &MAZE_COLLISION_TILES[screen as usize]
             };
             for y in 0..8 {
                 for x in 0..10 {
@@ -154,68 +70,25 @@ impl Game {
             }
         }
         self.dungeon_map = map;
-        self.player_x = 0;
-        self.player_y = 0;
-        'arrival: for y in 0..32 {
-            for x in 0..40 {
-                if self.walkable(x, y) {
-                    self.player_x = x;
-                    self.player_y = y;
-                    break 'arrival;
-                }
-            }
-        }
+        let (sx, sy) =
+            crate::gates::MazeFloor::absolute(floor.stairs.0, floor.stairs.1, floor.stairs.2);
+        (self.stairs_x, self.stairs_y) = (sx, sy);
+        self.dungeon_map[sy as usize][sx as usize] = b'S';
+        (self.player_x, self.player_y) =
+            crate::gates::MazeFloor::absolute(floor.arrival.0, floor.arrival.1, floor.arrival.2);
         self.reset_camera();
-        let mut reached = [[false; 40]; 32];
-        let mut pending = VecDeque::from([(self.player_x, self.player_y)]);
-        reached[self.player_y as usize][self.player_x as usize] = true;
-        self.stairs_x = self.player_x;
-        self.stairs_y = self.player_y;
-        while let Some((x, y)) = pending.pop_front() {
-            self.stairs_x = x;
-            self.stairs_y = y;
-            for d in 0..4 {
-                let (nx, ny) = (x + DX[d], y + DY[d]);
-                if !self.walkable(nx, ny) || reached[ny as usize][nx as usize] {
-                    continue;
-                }
-                reached[ny as usize][nx as usize] = true;
-                pending.push_back((nx, ny));
-            }
-        }
-        self.dungeon_map[self.stairs_y as usize][self.stairs_x as usize] = b'S';
-        self.floor_items.clear();
-        let contents = FLOOR_TYPE_SELECTION3[self.gate_config().floor_type3];
-        let count = i32::from(contents[9]) + self.rng.range(0, i32::from(contents[10]));
-        let mut spots = vec![];
-        for y in 1..31 {
-            for x in 1..39 {
-                if reached[y as usize][x as usize]
-                    && (x, y) != (self.stairs_x, self.stairs_y)
-                    && (x, y) != (self.player_x, self.player_y)
-                {
-                    spots.push((x, y));
-                }
-            }
-        }
-        self.rng.shuffle(&mut spots);
-        let loot = FLOOR_LAYOUT_DATA[self.gate_config().floor_type3];
-        for &(x, y) in spots.iter().take(count as usize) {
-            if self.story.enabled
-                && crate::gates::cumulative_index(&contents[..9], self.rng.word()) == 7
-            {
-                self.floor_items.push(GroundItem { x, y, item: 0 });
-                continue;
-            }
-            let roll = self.rng.range(0, 99);
-            for (id, &chance) in loot.iter().enumerate().take(ITEMS.len()).skip(1) {
-                if chance == 0 || (i32::from(chance) < roll && chance != 100) {
-                    continue;
-                }
-                self.floor_items.push(GroundItem { x, y, item: id });
-                break;
-            }
-        }
+        // Sub-kind 0 is gold, $FF an empty object; other values are item IDs.
+        self.floor_items = floor
+            .items
+            .iter()
+            .filter(|r| r[1] != 0xff && usize::from(r[1]) < ITEMS.len())
+            .filter(|r| r[1] != 0 || self.story.enabled)
+            .map(|r| GroundItem {
+                x: i32::from(r[2]),
+                y: i32::from(r[3]),
+                item: usize::from(r[1]),
+            })
+            .collect();
     }
     pub fn enter_dungeon(&mut self) {
         if !self.party.iter().any(|m| m.hp > 0) {
@@ -225,8 +98,11 @@ impl Game {
         self.play_music(0x34);
         self.scene = Scene::Dungeon;
         self.steps_since_fight = 0;
+        // The cartridge RNG's state on entry depends on every earlier call;
+        // the port draws it once here, then generation follows the ROM.
+        let seed = self.rng.word();
+        self.set_rom_rng(crate::rng::RomRng { state: seed });
         self.build_dungeon_floor();
-        self.seed_encounter_counter();
         self.status = "THE GATE STIRS. FIND YOUR WAY THROUGH.".into();
         self.save_game();
     }
@@ -245,12 +121,9 @@ impl Game {
         self.save_game();
     }
     pub fn seed_encounter_counter(&mut self) {
-        let roll = self.rng.range(0, 100);
-        self.encounter_counter = ENCOUNTER_COUNTERS
-            .iter()
-            .find(|e| e.threshold == 255 || roll < e.threshold)
-            .unwrap_or(ENCOUNTER_COUNTERS.last().unwrap())
-            .counter;
+        let mut rng = self.rom_rng();
+        self.encounter_counter = crate::gates::encounter_counter(&mut rng);
+        self.set_rom_rng(rng);
     }
     pub fn draw_chance_code(&mut self, chances: &[u8]) -> usize {
         let roll = self.rng.range(0, 99);
@@ -353,9 +226,19 @@ impl Game {
             return;
         }
         let found = self.floor_items.iter().position(|i| i.x == nx && i.y == ny);
+        let bag_full = self.bag.len() >= 20;
+        let empty = self.step_floor_objects(nx, ny, bag_full);
+        if empty && found.is_none() {
+            self.battle_message = "There was nothing there.".into();
+            self.return_scene = Scene::Dungeon;
+            self.scene = Scene::Message;
+            self.save_game();
+            return;
+        }
         if let Some(slot) = found {
             if self.floor_items[slot].item == 0 {
-                let roll = self.rng.byte();
+                // $01:$5AC5 reads wRNG1 as left by the last call; it draws nothing.
+                let roll = self.rom_rng().high();
                 let amount = crate::gates::ground_gold(
                     self.gate_config().depth_tier,
                     self.gate_pool_index(),

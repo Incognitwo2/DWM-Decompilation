@@ -117,8 +117,10 @@ animations/cues, several optional services and some audio behavior still differ.
 The staff roll uses original credits and portraits with native page timing.
 Wild encounter formations, special floor variants and later side content remain
 unfinished. Full frame-by-frame equivalence has not been established.
-The maze generator uses ROM visit order, piece weights, refit rules, shape modes
-and patterns; RNG sequencing and placement still differ.
+Maze floors, stairs, arrival, wandering-NPC slots and floor objects come from a
+port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
+produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate
+entry, and NPC sprites and special rooms are not drawn yet.
 Hold an arrow or WASD key to walk with the ROM's ¾-pixel velocity. Each step
 finishes at the next tile center before input/collision are sampled again;
 turns have the original short pause. This avoids decorative carpet tiles

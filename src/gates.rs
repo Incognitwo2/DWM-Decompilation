@@ -1,6 +1,6 @@
 //! Gate selection and depth bands from $16:$70A6 and $01:$69E1.
 #![forbid(unsafe_code)]
-use crate::{data::*, game::*};
+use crate::{data::*, game::*, rng::RomRng};
 pub fn cumulative_index(row: &[u8], word: u16) -> usize {
     let roll = (word % 100) as u8;
     row.iter()
@@ -16,6 +16,114 @@ pub fn ground_gold(tier: usize, pool: usize, depth: usize, roll: u8) -> u32 {
     }
 }
 impl Game {
+    pub fn rom_rng(&self) -> RomRng {
+        RomRng {
+            state: u16::from_be_bytes([self.story.get(0xc899), self.story.get(0xc89a)]),
+        }
+    }
+    pub fn set_rom_rng(&mut self, rng: RomRng) {
+        let [high, low] = rng.state.to_be_bytes();
+        self.story.set(0xc899, high);
+        self.story.set(0xc89a, low);
+    }
+    pub fn floor_npc_state(&self) -> FloorNpcState {
+        FloorNpcState {
+            kind: self.story.get(0xc92b),
+            sub_kind: self.story.get(0xc92c),
+            performance: self.story.get(0xc92d),
+            steps: self.story.get(0xc92e),
+        }
+    }
+    pub fn set_floor_npc_state(&mut self, npc: FloorNpcState) {
+        self.story.set(0xc92b, npc.kind);
+        self.story.set(0xc92c, npc.sub_kind);
+        self.story.set(0xc92d, npc.performance);
+        self.story.set(0xc92e, npc.steps);
+    }
+    /// The `D793` floor-object list as `[kind, sub_kind, x, y]` records.
+    pub fn floor_objects(&self) -> Vec<[u8; 4]> {
+        (0..32u16)
+            .map(|i| std::array::from_fn(|b| self.story.get(0xd793 + i * 4 + b as u16)))
+            .take_while(|r: &[u8; 4]| r[0] != 0xff)
+            .collect()
+    }
+    /// `$01:$53AF`'s per-tile pass on a maze floor: `$5A66` marks the `D793`
+    /// object here taken (bit 7; objects with kind bits $78 also get bit 5 and
+    /// sub-kind $20) unless a bag item does not fit, then `$5A29` and `$5A4D`
+    /// update the performance code. Returns whether the object was empty ($FF).
+    pub fn step_floor_objects(&mut self, x: i32, y: i32, bag_full: bool) -> bool {
+        if self.story.get(0xc969) == 0 {
+            return false;
+        }
+        let objects = self.floor_objects();
+        let mut empty = false;
+        if let Some(i) = objects
+            .iter()
+            .position(|r| r[0] & 0x80 == 0 && (i32::from(r[2]), i32::from(r[3])) == (x, y))
+        {
+            let at = 0xd793 + i as u16 * 4;
+            let [kind, sub_kind, ..] = objects[i];
+            self.story.set(0xc92e, 0);
+            empty = sub_kind == 0xff;
+            let item = sub_kind != 0 && !empty;
+            if !(item && bag_full) {
+                self.story.set(at, kind | 0x80);
+                if kind & 0x78 != 0 {
+                    self.story.set(at, kind | 0xa0);
+                    self.story.set(at + 1, 0x20);
+                }
+            } else if kind & 0x78 != 0 {
+                self.story.set(at, kind | 0x20);
+            }
+        }
+        let objects = self.floor_objects();
+        if !objects.is_empty() && objects.iter().all(|r| r[0] & 0x80 != 0) {
+            self.story.set(0xc92d, 4);
+        }
+        let steps = self.story.get(0xc92e).wrapping_add(1);
+        if steps >= 200 {
+            self.story.set(0xc92e, 0);
+            self.story.set(0xc92d, 7);
+        } else {
+            self.story.set(0xc92e, steps);
+        }
+        empty
+    }
+    /// Records a maze floor in the ROM's WRAM layout.
+    pub fn store_maze_floor(&mut self, floor: &MazeFloor) {
+        self.story.set(0xc93f, floor.shape);
+        for (i, &cell) in floor.cells.iter().enumerate() {
+            self.story.set(0xc940 + i as u16, cell);
+            self.story.set(0xc950 + i as u16, 0);
+        }
+        let origin = |screen: u8| (u16::from(screen % 4) * 160, u16::from(screen / 4) * 128);
+        let pixel = |screen: u8, x: u8, y: u8| {
+            let (ox, oy) = origin(screen);
+            (ox + u16::from(x) * 16 + 8, oy + u16::from(y) * 16 + 8)
+        };
+        let (screen, x, y) = floor.stairs;
+        self.story.set(0xc960, screen);
+        let offset = (u16::from(y) * 2) * 32 + u16::from(x) * 2;
+        let (px, py) = pixel(screen, x, y);
+        for (at, word) in [(0xc962, offset), (0xc964, px), (0xc966, py)] {
+            self.story.set(at, word as u8);
+            self.story.set(at + 1, (word >> 8) as u8);
+        }
+        self.story.set(0xc926, floor.npc_screen);
+        let (px, py) = pixel(floor.npc.0, floor.npc.1, floor.npc.2);
+        let (screen, x, y) = floor.arrival;
+        let (ax, ay) = pixel(screen, x, y);
+        for (at, word) in [(0xc927, px), (0xc929, py), (0xc96f, ax), (0xc971, ay)] {
+            self.story.set(at, word as u8);
+            self.story.set(at + 1, (word >> 8) as u8);
+        }
+        for (i, record) in floor.items.iter().enumerate() {
+            for (b, &v) in record.iter().enumerate() {
+                self.story.set(0xd793 + (i * 4 + b) as u16, v);
+            }
+        }
+        self.story.set(0xd793 + floor.items.len() as u16 * 4, 0xff);
+    }
     pub fn active_gate(&self) -> usize {
         usize::from(self.story.get(0xc935)).min(GATE_FLOOR_CONFIGS.len() - 1)
     }
@@ -56,7 +164,9 @@ impl Game {
         self.story.set(0xc93b, config.boss_map_type as u8);
         self.story.set(0xc93c, config.depth_tier as u8);
         let row = FLOOR_TYPE_SELECTION1[config.floor_type1];
-        let terrain = cumulative_index(&row, self.rng.word());
+        let mut rng = self.rom_rng();
+        let terrain = cumulative_index(&row, rng.next_swapped());
+        self.set_rom_rng(rng);
         self.story.set(0xc936, terrain as u8);
         self.story.set(0xc968, terrain as u8);
         self.story.set(0xc969, 1);
@@ -89,10 +199,364 @@ impl Game {
                 self.start_battle(Some(self.gate_boss().fight_eid), true);
                 self.open_encounter(false);
             }
+            self.seed_encounter_counter();
         } else {
             self.build_dungeon_floor();
         }
-        self.seed_encounter_counter();
         self.save_game();
     }
+}
+/// Wandering-NPC bytes `C92B`-`C92E`: kind, sub-kind, the floor-performance
+/// code read by the next floor (4 all objects taken, 5/6 exploration, 7 200
+/// steps without a pickup) and the step counter behind code 7.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FloorNpcState {
+    pub kind: u8,
+    pub sub_kind: u8,
+    pub performance: u8,
+    pub steps: u8,
+}
+/// One `$16:$605B` floor: grid `C940`, placements, and the `D793` object list.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MazeFloor {
+    pub shape: u8,
+    pub cells: [u8; 16],
+    /// (screen, metatile x, metatile y) within the screen.
+    pub stairs: (u8, u8, u8),
+    /// `C926`; $FF when no NPC is kept.
+    pub npc_screen: u8,
+    /// The picked NPC spot; `C927`-`C92A` keep it even when the NPC is dropped.
+    pub npc: (u8, u8, u8),
+    pub arrival: (u8, u8, u8),
+    /// `[kind, sub_kind, absolute x, absolute y]` records.
+    pub items: Vec<[u8; 4]>,
+}
+impl MazeFloor {
+    pub fn absolute(screen: u8, x: u8, y: u8) -> (i32, i32) {
+        (
+            i32::from(screen % 4) * 10 + i32::from(x),
+            i32::from(screen / 4) * 8 + i32::from(y),
+        )
+    }
+}
+/// `$16:$5FC0`: the first index whose cumulative entry is 100 or reaches the roll.
+fn select_index(rng: &mut RomRng, row: &[u8]) -> u8 {
+    cumulative_index(row, rng.next_swapped()) as u8
+}
+/// `$16:$6744`: required (B) and forbidden (C) openings from placed neighbours.
+fn cell_constraints(cells: &[u8; 16], cell: u8) -> (u8, u8) {
+    let (mut required, mut forbidden) = (0, 0);
+    let opens = |v: u8, bit: u8| MAZE_PIECES[usize::from(v & 15)].openings & bit != 0;
+    let mut side = |neighbor: Option<u8>, own: u8, theirs: u8| match neighbor {
+        Some(n) if cells[usize::from(n)] == 0xff => {}
+        Some(n) if opens(cells[usize::from(n)], theirs) => required |= own,
+        _ => forbidden |= own,
+    };
+    side(cell.checked_sub(4), 8, 4);
+    side(Some(cell + 4).filter(|&n| n < 16), 4, 8);
+    side((cell & 3 != 0).then(|| cell - 1), 2, 1);
+    side((cell & 3 != 3).then_some(cell + 1), 1, 2);
+    (required, forbidden)
+}
+/// `$16:$6800`: weighted piece choice; always draws one RNG value.
+fn pick_piece(rng: &mut RomRng, required: u8, forbidden: u8) -> u8 {
+    let rows: Vec<_> = MAZE_PIECES
+        .iter()
+        .filter(|p| p.openings & forbidden == 0 && p.openings & required == required)
+        .collect();
+    let mut counts = [0u8; 5];
+    for p in &rows {
+        counts[usize::from(p.weight_class)] += 1;
+    }
+    let mut shares = [0u8; 5];
+    for class in 1..5 {
+        shares[class] = crate::rng::div8(20 * class as u8, counts[class]).0;
+    }
+    let mut sum = 0u8;
+    let running: Vec<_> = rows
+        .iter()
+        .map(|p| {
+            sum = sum.wrapping_add(shares[usize::from(p.weight_class)]);
+            (p.piece, sum)
+        })
+        .collect();
+    let word = rng.next_swapped();
+    let roll = if sum == 0 {
+        0
+    } else {
+        (word % u16::from(sum)) as u8
+    };
+    for (piece, total) in running {
+        if total == 0xff {
+            break;
+        }
+        if total >= roll {
+            return piece;
+        }
+    }
+    15
+}
+fn tile_class(floor: &MazeFloor, screen: u8, x: u8, y: u8) -> u8 {
+    let tiles = if floor.shape == 2 {
+        &MAZE_COLLISION_TILES_B
+    } else {
+        &MAZE_COLLISION_TILES
+    };
+    tiles[usize::from(floor.cells[usize::from(screen)])][usize::from(y) * 10 + usize::from(x)] >> 2
+}
+fn screen_used(floor: &MazeFloor, screen: u8) -> bool {
+    floor.cells[usize::from(screen)] & 0xf0 != 0xf0
+}
+/// The spot pickers `$66AE` (stairs), `$6585` (NPC), `$661B` (arrival) and `$63AF` (items).
+/// `limited` pickers move to the next used screen after 64 rejected positions.
+fn pick_spot(
+    rng: &mut RomRng,
+    floor: &MazeFloor,
+    span: (u8, u8, u8),
+    top_class: u8,
+    limited: bool,
+) -> Option<(u8, u8, u8)> {
+    let (x_span, y_span, base) = span;
+    let mut b = rng.next_high();
+    for _ in 0..64 {
+        let screen = loop {
+            b = b.wrapping_add(1);
+            if screen_used(floor, b & 15) {
+                break b & 15;
+            }
+        };
+        // The item picker has no limit; the cap only stops a native hang.
+        for _ in 0..if limited { 64 } else { 1 << 16 } {
+            let x = crate::rng::div8(rng.next_high(), x_span).1 + base;
+            let y = crate::rng::div8(rng.next_high(), y_span).1 + base;
+            if (0x0c..=top_class).contains(&tile_class(floor, screen, x, y)) {
+                return Some((screen, x, y));
+            }
+        }
+        if !limited {
+            return None;
+        }
+        b = screen;
+    }
+    None
+}
+/// `$16:$6C96`: the 3x3 around a blocking spot must stay passable.
+fn passable(floor: &MazeFloor, screen: u8, x: u8, y: u8) -> bool {
+    let b = |dx: i8, dy: i8| {
+        let class = tile_class(
+            floor,
+            screen,
+            x.wrapping_add_signed(dx),
+            y.wrapping_add_signed(dy),
+        );
+        !(0x0c..=0x0e).contains(&class)
+    };
+    let n = [
+        b(-1, -1),
+        b(0, -1),
+        b(1, -1),
+        b(-1, 0),
+        b(0, 0),
+        b(1, 0),
+        b(-1, 1),
+        b(0, 1),
+        b(1, 1),
+    ];
+    !(n[3] && (n[2] || n[5] || n[8])
+        || n[7] && (n[0] || n[1] || n[2])
+        || n[1] && (n[6] || n[7] || n[8])
+        || n[5] && (n[0] || n[3] || n[6])
+        || n[0] && (!n[1] && n[2] || !n[3] && n[6] || n[8])
+        || n[2] && (!n[1] && n[0] || !n[5] && n[8] || n[6])
+        || n[6] && (!n[3] && n[0] || !n[7] && n[8] || n[2])
+        || n[8] && (!n[5] && n[2] || !n[7] && n[6] || n[0]))
+}
+fn carve(rng: &mut RomRng, size: u8) -> MazeFloor {
+    let mut floor = MazeFloor {
+        shape: MAZE_SHAPE_MODES[usize::from(rng.next_high() % 5)],
+        cells: [0xff; 16],
+        ..MazeFloor::default()
+    };
+    if floor.shape == 2 {
+        floor.cells = MAZE_PATTERNS[usize::from(rng.next_high() % 21)];
+        return floor;
+    }
+    let count = size.wrapping_add(1);
+    let mut first = 0;
+    if count < 9 {
+        first = rng.high();
+        loop {
+            first = first.wrapping_add(1);
+            if first & 5 != 0 {
+                break;
+            }
+        }
+        first &= 5;
+    }
+    let piece = loop {
+        let p = pick_piece(rng, first, 0);
+        if p != 15 {
+            break p;
+        }
+    };
+    floor.cells[usize::from(MAZE_CELL_ORDER[0])] = piece;
+    for &cell in &MAZE_CELL_ORDER[1..=usize::from(size).min(15)] {
+        let (r, f) = cell_constraints(&floor.cells, cell);
+        floor.cells[usize::from(cell)] = if r == 0 { 0xff } else { pick_piece(rng, r, f) };
+    }
+    for &cell in &MAZE_CELL_ORDER {
+        let (r, _) = cell_constraints(&floor.cells, cell);
+        floor.cells[usize::from(cell)] = if r == 0 {
+            15
+        } else {
+            pick_piece(rng, r, r ^ 15)
+        };
+    }
+    for cell in &mut floor.cells {
+        let variant = if floor.shape == 1 {
+            12
+        } else {
+            rng.next_high() % 12
+        };
+        *cell = cell.rotate_left(4).wrapping_add(variant);
+    }
+    floor
+}
+/// `$16:$605B`-`$63AE`. `size` is the pool's maze size (`C93D`), `contents`
+/// the floor_type_3 row (`C938`), `progress` the arena tier `CAB4`.
+pub fn generate_maze_floor(
+    rng: &mut RomRng,
+    size: u8,
+    contents: usize,
+    progress: u8,
+    npc: &mut FloorNpcState,
+) -> MazeFloor {
+    let size = size.clamp(3, 15);
+    'build: loop {
+        let mut floor = carve(rng, size);
+        let mut tries = 64u8;
+        floor.stairs = loop {
+            tries -= 1;
+            if tries == 0 {
+                continue 'build;
+            }
+            let Some(s) = pick_spot(rng, &floor, (6, 4, 2), 0x0e, true) else {
+                continue 'build;
+            };
+            if passable(&floor, s.0, s.1, s.2) {
+                break s;
+            }
+        };
+        tries = 64;
+        let spot = loop {
+            tries -= 1;
+            if tries == 0 {
+                continue 'build;
+            }
+            let Some(s) = pick_spot(rng, &floor, (8, 6, 1), 0x0e, true) else {
+                continue 'build;
+            };
+            if s.0 != floor.stairs.0 {
+                break s;
+            }
+        };
+        floor.npc_screen = spot.0;
+        floor.npc = spot;
+        if progress <= 1 {
+            npc.performance = 0;
+        }
+        npc.kind = npc.performance;
+        let keep = if (4..=7).contains(&npc.performance) {
+            rng.next_high() & 1 == 0
+        } else if rng.next_high() < MAZE_NPC_CHANCE[contents] {
+            npc.sub_kind = rng.next_high() % 5;
+            npc.kind = rng.next_high() & 3;
+            true
+        } else {
+            false
+        };
+        if !keep {
+            *npc = FloorNpcState::default();
+            floor.npc_screen = 0xff;
+        }
+        npc.performance = 0;
+        tries = 64;
+        floor.arrival = loop {
+            tries -= 1;
+            if tries == 0 {
+                continue 'build;
+            }
+            let Some(mut s) = pick_spot(rng, &floor, (8, 6, 1), 0x0d, true) else {
+                continue 'build;
+            };
+            if s.0 == floor.stairs.0 {
+                let Some(again) = pick_spot(rng, &floor, (8, 6, 1), 0x0d, true) else {
+                    continue 'build;
+                };
+                s = again;
+            }
+            if s != floor.stairs && s.0 != floor.npc_screen {
+                break s;
+            }
+        };
+        place_items(rng, &mut floor, contents);
+        return floor;
+    }
+}
+fn place_items(rng: &mut RomRng, floor: &mut MazeFloor, contents: usize) {
+    let row = FLOOR_TYPE_SELECTION3[contents];
+    let mut count = row[9].wrapping_add(crate::rng::div8(rng.high(), row[10].wrapping_add(1)).1);
+    if floor.cells.iter().filter(|&&c| c & 0xf0 != 0xf0).count() < 6 {
+        count = (count >> 1) & 0x7f;
+    }
+    let mut per_screen = [0u8; 16];
+    for _ in 0..count {
+        let mut kind = select_index(rng, &row);
+        if ((rng.next_swapped() % 100) as u8) < row[11] {
+            kind += 0x10;
+        }
+        for _ in 1..16 {
+            let pick = |rng: &mut RomRng| pick_spot(rng, floor, (8, 6, 1), 0x0d, false);
+            let Some(mut s) = pick(rng) else { return };
+            for avoid in [floor.stairs.0, floor.arrival.0] {
+                if s.0 == avoid {
+                    let Some(again) = pick(rng) else { return };
+                    s = again;
+                }
+            }
+            if per_screen[usize::from(s.0)] != 0 {
+                let Some(again) = pick(rng) else { return };
+                s = again;
+            }
+            let (x, y) = MazeFloor::absolute(s.0, s.1, s.2);
+            if kind & 0xf0 != 0 && !passable(floor, s.0, s.1, s.2)
+                || s == floor.stairs
+                || s == floor.arrival
+                || floor
+                    .items
+                    .iter()
+                    .any(|i| (i[2] / 10) + (i[3] / 8) * 4 == s.0 && i[3] % 8 == s.2)
+                || s.0 == floor.npc_screen
+                || per_screen[usize::from(s.0)] == 3
+            {
+                continue;
+            }
+            per_screen[usize::from(s.0)] += 1;
+            let mut sub_kind = MAZE_ITEM_SUB_KIND[usize::from(kind & 15)];
+            if sub_kind == 1 {
+                sub_kind = select_index(rng, &FLOOR_LAYOUT_DATA[contents]);
+            }
+            floor.items.push([kind, sub_kind, x as u8, y as u8]);
+            break;
+        }
+    }
+}
+/// `$16:$6E14`: re-seeds the random-encounter counter at every gate room load.
+pub fn encounter_counter(rng: &mut RomRng) -> i32 {
+    let roll = (rng.next_swapped() % 101) as i32;
+    ENCOUNTER_COUNTERS
+        .iter()
+        .find(|e| roll <= e.threshold)
+        .unwrap_or(ENCOUNTER_COUNTERS.last().unwrap())
+        .counter
 }

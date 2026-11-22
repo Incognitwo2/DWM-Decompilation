@@ -66,6 +66,49 @@ impl Rng {
         }
     }
 }
+/// The cartridge generator at `$00:$12D0`: `s = 5s + $1357` (mod 2^16).
+/// `C899` (wRNG1) holds the high byte and `C89A` the low byte. Nothing steps
+/// it per frame; only explicit calls advance it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RomRng {
+    pub state: u16,
+}
+impl RomRng {
+    pub fn step(&mut self) {
+        self.state = self.state.wrapping_mul(5).wrapping_add(0x1357);
+    }
+    /// wRNG1 (`C899`), the byte most callers read after a call.
+    pub fn high(self) -> u8 {
+        (self.state >> 8) as u8
+    }
+    /// HL after `ld l,[C899]; ld h,[C89A]`, the 16-bit dividend of `$1E0D` rolls.
+    pub fn swapped(self) -> u16 {
+        self.state.rotate_left(8)
+    }
+    pub fn next_high(&mut self) -> u8 {
+        self.step();
+        self.high()
+    }
+    pub fn next_swapped(&mut self) -> u16 {
+        self.step();
+        self.swapped()
+    }
+}
+/// `$00:$1DFB`: B / A as (quotient, remainder). A zero divisor yields $FF.
+pub fn div8(dividend: u8, divisor: u8) -> (u8, u8) {
+    let (mut b, mut a) = (dividend, 0u8);
+    for _ in 0..8 {
+        let into = b >> 7;
+        b <<= 1;
+        let carry = a >> 7;
+        a = (a << 1) | into;
+        if carry != 0 || a >= divisor {
+            a = a.wrapping_sub(divisor);
+            b |= 1;
+        }
+    }
+    (b, a)
+}
 impl Default for Rng {
     fn default() -> Self {
         let mut bytes = [0; 4];
@@ -94,6 +137,19 @@ mod tests {
             [r.next_u32(), r.next_u32(), r.next_u32()],
             [3499211612, 581869302, 3890346734]
         );
+    }
+    #[test]
+    fn rom_generator_and_divider() {
+        let mut r = RomRng { state: 0 };
+        assert_eq!(r.next_high(), 0x13);
+        assert_eq!(r.state, 0x1357);
+        assert_eq!(r.swapped(), 0x5713);
+        for n in 0..=255u8 {
+            for d in 1..=255u8 {
+                assert_eq!(div8(n, d), (n / d, n % d));
+            }
+        }
+        assert_eq!(div8(7, 0).0, 0xff);
     }
     #[test]
     fn ranges() {

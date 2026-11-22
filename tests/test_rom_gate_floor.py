@@ -1,0 +1,104 @@
+"""Run the original maze generator ($16:$605B) and compare every WRAM result."""
+import os
+import random
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+from sm83_leaf import LeafCpu
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from rom_lz import decode_stream  # noqa: E402
+
+RAM = ([*range(0xC899, 0xC89B), *range(0xC926, 0xC92F), *range(0xC93F, 0xC961),
+        *range(0xC962, 0xC968), *range(0xC96F, 0xC973), *range(0xD793, 0xD794 + 4 * 16)])
+
+
+def rom_word(rom, bank, address):
+    at = bank * 0x4000 + address - 0x4000
+    return rom[at] | rom[at + 1] << 8
+
+
+class RomGateFloorChecks(unittest.TestCase):
+    def setUp(self):
+        self.probe = Path(os.environ.get("DWM_COMBAT_PROBE", ROOT / "target/debug/combat-probe"))
+        if not self.probe.exists():
+            self.skipTest("Run make check to build the native probe")
+        self.rom = (ROOT / "Dragon_Warrior_Monsters.gbc").read_bytes()
+        self.screens = {}
+
+    def screen(self, table, cell):
+        at = 0x16 * 0x4000 + table - 0x4000 + cell * 2
+        key = (self.rom[at], self.rom[at + 1])
+        if key not in self.screens:
+            self.screens[key] = decode_stream(self.rom, key[1], key[0])
+        return self.screens[key]
+
+    def original(self, seed, size, contents, progress, performance, sub_kind):
+        cpu = LeafCpu(self.rom, 0x16)
+        m = cpu.mem
+        m[0xC899], m[0xC89A] = seed >> 8, seed & 255
+        m[0xC93D], m[0xC938], m[0xCAB4] = size, contents, progress
+        m[0xC92D], m[0xC92C] = performance, sub_kind
+        m[0xC969], m[0xC968] = 1, 0
+        m[0xFF9D:0xFFA1] = bytes((0x80, 0x02, 0x00, 0x02))  # 640x512 gate map
+
+        def load_screen(c):
+            # $0B entry 8 selects the screen; $14CF decompresses it into $C300.
+            table = 0x7A96 if m[0xC93F] == 2 else 0x7896
+            m[0xC300:0xC500] = bytes(self.screen(table, m[0xC940 + m[0xC925]]))
+
+        cpu.stubs[0x0010] = lambda c: None  # far-call trampoline
+        cpu.stubs[0x14CF] = load_screen
+        cpu.run(0x605B, budget=20_000_000)
+        return [m[a] for a in RAM]
+
+    def test_screen_origins_follow_rom0_table(self):
+        for screen in range(16):
+            got = [self.rom[0x2DA7 + screen * 4 + i] for i in range(4)]
+            want = list((screen % 4 * 160).to_bytes(2, "little") + (screen // 4 * 128).to_bytes(2, "little"))
+            self.assertEqual(got, want)
+
+    def test_generated_floors_match_original_generator(self):
+        rng = random.Random(0x605B)
+        cases = []
+        for contents in range(16):
+            for size in (3, 8, 15):
+                cases.append((rng.randrange(65536), size, contents, rng.choice((0, 1, 2, 5)),
+                              rng.choice((0, 0, 4, 5, 6, 7)), rng.randrange(5)))
+        cases += [(rng.randrange(65536), rng.randrange(3, 16), rng.randrange(16), rng.randrange(8),
+                   rng.randrange(8), rng.randrange(5)) for _ in range(500)]
+        expected = [self.original(*case) for case in cases]
+        run = subprocess.run([str(self.probe), "--gate-floor"],
+                             input="".join("%d %d %d %d %d %d\n" % c for c in cases),
+                             capture_output=True, text=True, check=True)
+        got = [list(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(len(got), len(cases))
+        at = RAM.index
+        self.assertGreater(sum(e[at(0xC93F)] == 2 for e in expected), 100)
+        self.assertGreater(sum(e[at(0xC926)] != 0xFF for e in expected), 50)
+        self.assertGreater(sum(any(e[at(0xD793) + 4 * i] & 0x10 for i in range(16)
+                                   if e[at(0xD793) + 4 * i] != 0xFF) for e in expected), 50)
+        for case, want, have in zip(cases, expected, got):
+            self.assertEqual(have, want, f"seed/size/contents/progress/performance/sub={case}")
+
+    def test_encounter_counter_seed_matches_original(self):
+        seeds = list(range(0, 65536, 97))
+        expected = []
+        for seed in seeds:
+            cpu = LeafCpu(self.rom, 0x16)
+            cpu.mem[0xC899], cpu.mem[0xC89A] = seed >> 8, seed & 255
+            cpu.run(0x6E14)
+            expected.append((cpu.mem[0xCA39] | cpu.mem[0xCA3A] << 8,
+                             cpu.mem[0xC899] << 8 | cpu.mem[0xC89A]))
+        run = subprocess.run([str(self.probe), "--encounter-counter"],
+                             input="".join("%d\n" % s for s in seeds),
+                             capture_output=True, text=True, check=True)
+        got = [tuple(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(got, expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
