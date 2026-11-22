@@ -112,7 +112,7 @@ sky are extracted locally from the ROM. Match opponents, pending commands,
 registration and cinematic progress survive saving/loading.
 
 This remains an incomplete reimplementation. Automatic tactics, spirit-birth
-presentation, cinematic timing, shop window layout, typewriter text, battle
+presentation, cinematic timing, typewriter text, battle
 animations/cues, several optional services and some audio behavior still differ.
 The staff roll uses original credits and portraits with native page timing.
 Wild encounter formations, special floor variants and later side content remain

@@ -131,33 +131,53 @@ impl Canvas<'_> {
         let mut backdrop = g.clone();
         backdrop.scene = Scene::Farm;
         self.map(&backdrop);
-        self.window(96, 0, 8, 4);
-        self.ui_text(104, 8, format!("{:>5}G", g.gold()));
+        // `$09:$465A`: the menu (`$6F3C`, 8×7) and gold (`$6F1F`, 8×3: a
+        // "G" tile, then the amount from column 14) stay under the list.
+        self.window(0, 0, 8, 7);
+        for (i, label) in ["BUY", "SELL", "EXIT"].iter().enumerate() {
+            let y = 8 + i as i32 * 16;
+            self.ui_text(16, y, label);
+            if g.shop_phase() == 0 && i == g.shop_cursor() {
+                self.ui_text(8, y, ">");
+            }
+        }
+        self.window(96, 0, 8, 3);
+        self.ui_text(104, 8, "G");
+        self.ui_text(112, 8, format!("{:>5}", g.gold()));
         if g.shop_phase() == 0 {
-            self.window(0, 0, 10, 8);
-            for (i, label) in ["BUY", "SELL", "EXIT"].iter().enumerate() {
-                let y = 8 + i as i32 * 16;
-                self.ui_text(16, y, label);
-                if i == g.shop_cursor() {
-                    self.ui_text(8, y, ">");
-                }
+            return;
+        }
+        // `$6F7D` (19×9 from column 1, row 4): four rows of names from
+        // column 3, prices from column 13 with a "G" tile (`$4824`).
+        self.window(8, 32, 19, 9);
+        let stock = g.shop_stock();
+        let first = g.shop_cursor() / crate::shop::SHOP_PAGE * crate::shop::SHOP_PAGE;
+        for (row, &id) in stock
+            .iter()
+            .skip(first)
+            .take(crate::shop::SHOP_PAGE)
+            .enumerate()
+        {
+            let y = 40 + row as i32 * 16;
+            self.ui_text(24, y, truncate(ITEMS[id].name, 9));
+            self.ui_text(104, y, format!("{:>5}G", g.shop_unit_price(id)));
+            if first + row == g.shop_cursor() {
+                self.ui_text(16, y, ">");
             }
-        } else {
-            self.window(0, 32, 20, 12);
-            let stock = g.shop_stock();
-            let first = g.shop_cursor().saturating_sub(4);
-            for (row, &id) in stock.iter().skip(first).take(5).enumerate() {
-                let y = 40 + row as i32 * 16;
-                self.ui_text(16, y, truncate(ITEMS[id].name, 11));
-                self.ui_text(112, y, format!("{:>5}", g.shop_unit_price(id)));
-                if first + row == g.shop_cursor() {
-                    self.ui_text(8, y, ">");
-                }
+        }
+        if g.shop_phase() >= 2 {
+            // `$7033` (buy, 4×3) or `$7044` (sell, 7×3) at row 10: two
+            // digits, the edited one underlined (`$456D`).
+            let selling = g.shop_selling();
+            self.window(0, 80, if selling { 7 } else { 4 }, 3);
+            let quantity = g.shop_quantity();
+            self.ui_text(8, 88, format!("{:02}", quantity));
+            if selling {
+                self.ui_text(24, 88, "/");
+                self.ui_text(32, 88, format!("{:02}", g.shop_max_quantity()));
             }
-            if g.shop_phase() >= 2 {
-                self.window(72, 96, 11, 6);
-                self.ui_text(80, 104, "How many?");
-                self.ui_text(112, 120, format!("{:>2}", g.shop_quantity()));
+            if g.story.frame & 16 == 0 {
+                self.ui_text(8 + g.shop_digit() as i32 * 8, 94, "_");
             }
         }
     }

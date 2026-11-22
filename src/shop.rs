@@ -7,6 +7,10 @@ const CURSOR: u16 = 0xf202;
 const QUANTITY: u16 = 0xf203;
 const SELL: u16 = 0xf204;
 const ITEM: u16 = 0xf206;
+/// `$C8DC`: the quantity digit being edited (0 tens, 1 units).
+const DIGIT: u16 = 0xf207;
+/// `$09:$47CD`/`$480A`: four items per page (`$C8E3` page, `$C8E2` row).
+pub const SHOP_PAGE: usize = 4;
 impl Game {
     pub fn gold(&self) -> u32 {
         (0..3)
@@ -33,6 +37,21 @@ impl Game {
     }
     pub fn shop_selling(&self) -> bool {
         self.story.get(SELL) != 0
+    }
+    pub fn shop_digit(&self) -> usize {
+        usize::from(self.story.get(DIGIT).min(1))
+    }
+    /// The quantity limit: 20 when buying (`$494C` `c = $14`), the number
+    /// held when selling (`$4D4C`).
+    pub fn shop_max_quantity(&self) -> usize {
+        if self.shop_selling() {
+            self.bag
+                .iter()
+                .filter(|&&id| id == self.shop_item())
+                .count()
+        } else {
+            20
+        }
     }
     pub fn shop_item(&self) -> usize {
         usize::from(self.story.get(ITEM))
@@ -134,41 +153,57 @@ impl Game {
                     self.story.set(PHASE, 0);
                     return;
                 }
-                let mut cursor = self.shop_cursor().min(stock.len() - 1);
+                // `$09:$4256`: up/down move within the page, left/right flip
+                // pages (wrapping) and keep the row when the page has it.
+                let cursor = self.shop_cursor().min(stock.len() - 1);
+                let pages = stock.len().div_ceil(SHOP_PAGE);
+                let (mut page, mut row) = (cursor / SHOP_PAGE, cursor % SHOP_PAGE);
+                let rows = |page: usize| (stock.len() - page * SHOP_PAGE).min(SHOP_PAGE);
                 if up {
-                    cursor = (cursor + stock.len() - 1) % stock.len();
+                    row = (row + rows(page) - 1) % rows(page);
                 } else if down {
-                    cursor = (cursor + 1) % stock.len();
+                    row = (row + 1) % rows(page);
+                } else if matches!(key, LEFT | 97) {
+                    page = (page + pages - 1) % pages;
+                    row = row.min(rows(page) - 1);
+                } else if matches!(key, RIGHT | 100) {
+                    page = (page + 1) % pages;
+                    row = row.min(rows(page) - 1);
                 }
+                let cursor = page * SHOP_PAGE + row;
                 self.story.set(CURSOR, cursor as u8);
                 if confirm {
                     self.story.set(ITEM, stock[cursor] as u8);
                     self.story.set(QUANTITY, 1);
+                    self.story.set(DIGIT, 1);
                     self.story.set(PHASE, 2);
                     self.shop_text(if self.shop_selling() { 12 } else { 5 });
                 }
             }
             2 => {
-                let max = if self.shop_selling() {
-                    self.bag
-                        .iter()
-                        .filter(|&&id| id == self.shop_item())
-                        .count()
-                } else {
-                    20
-                };
-                let mut quantity = self.shop_quantity().clamp(1, max.max(1));
-                if up || matches!(key, RIGHT | 100) {
-                    quantity = quantity % max.max(1) + 1;
-                } else if down || matches!(key, LEFT | 97) {
-                    quantity = if quantity <= 1 {
-                        max.max(1)
+                // `$09:$434A`: two digits; left/right pick one, up/down roll it
+                // (`$43FE`/`$43B7`), then the total is capped at the limit.
+                let max = self.shop_max_quantity();
+                let mut quantity = self.shop_quantity().min(max);
+                let digit = self.shop_digit();
+                if matches!(key, LEFT | 97 | RIGHT | 100) {
+                    self.story.set(DIGIT, (digit ^ 1) as u8);
+                } else if up || down {
+                    let mut digits = [quantity / 10 % 10, quantity % 10];
+                    digits[digit] = if up {
+                        (digits[digit] + 1) % 10
                     } else {
-                        quantity - 1
+                        (digits[digit] + 9) % 10
                     };
+                    quantity = digits[0] * 10 + digits[1];
+                    // `$43DF`: rolling the units down to a zero total gives 9.
+                    if down && quantity == 0 && digit != 0 {
+                        quantity = 9;
+                    }
+                    quantity = quantity.min(max);
                 }
                 self.story.set(QUANTITY, quantity as u8);
-                if confirm {
+                if confirm && quantity > 0 {
                     self.story.set(PHASE, 3);
                     let quote = format!(
                         "{} X {}\nis {}G.",
