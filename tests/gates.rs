@@ -221,3 +221,28 @@ fn special_rooms_open_their_chests_and_continue_the_dive() {
     assert_eq!(g.dungeon_depth, 4);
     assert!(g.walkable(g.player_x, g.player_y));
 }
+
+#[test]
+fn exploring_every_screen_of_a_floor_sets_the_exploration_code() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.rom_room = Some(35);
+    g.enter_gate(1);
+    assert_eq!(g.story.get(0xc969), 1);
+    let used: Vec<i32> = (0..16)
+        .filter(|&i| g.story.get(0xc940 + i as u16) & 0xf0 != 0xf0)
+        .collect();
+    assert!(used.iter().any(|&i| g.story.get(0xc950 + i as u16) == 1));
+    g.story.set(0xc92d, 0);
+    for &i in &used[1..] {
+        g.mark_screen_explored(i % 4 * 10 + 3, i / 4 * 8 + 3);
+    }
+    g.mark_screen_explored(used[0] % 4 * 10, used[0] / 4 * 8);
+    g.note_floor_exploration();
+    let want = match used.len() {
+        16 => 5,
+        2 => 6,
+        _ => 0,
+    };
+    assert_eq!(g.story.get(0xc92d), want, "{} screens", used.len());
+}

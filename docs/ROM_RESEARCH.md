@@ -1277,8 +1277,13 @@ Floor object kinds are selected from the first nine cumulative entries of
 helpers unchanged over 384 cases. Placement follows `$6432` (see above). Each
 new tile runs `$5A66` (taken bit 7; kinds with bits `$78` also get bit 5 and
 sub-kind `$20`), `$5A29` (all taken, `C92D=4`) and `$5A4D` (200 steps without a
-pickup, `C92D=7`). The next floor's NPC keep rule reads `C92D`. Exploration
-codes 5/6 (`$0B:$46DA`) are not yet ported.
+pickup, `C92D=7`). The next floor's NPC keep rule reads `C92D`. Loading a maze
+screen sets its `C950+n` flag (`$0B:$4207`/`$422D`; `$16:$6074` clears them).
+On the stairs (`$46A7`), `$46DA` counts the grid cells whose high nibble is not
+`$F`. If one of them is unexplored it returns; otherwise `C92D` becomes 5 when
+all 16 are used and 6 when exactly 2 are. The oracle runs it on 600 grids.
+Natively the flag is set when the player steps onto a screen, which is when the
+ROM loads that screen.
 
 Special rooms: on floors 3, 6, 9... of gates other than 0, a set bit 4 in the
 stale `C899` takes `$5C1C`. It rolls `FloorTypeSelectionTable2[C937]` and

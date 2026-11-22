@@ -109,6 +109,18 @@ fn main() {
                     r.kind, r.map, r.x, r.y, chests, rng.state
                 );
             }
+            "--exploration" => {
+                // 16 grid cells, 16 explored flags, prior C92D.
+                let mut game = dwm_port::game::Game::default();
+                game.story.set(0xc969, 1);
+                for i in 0..16 {
+                    game.story.set(0xc940 + i as u16, v[i] as u8);
+                    game.story.set(0xc950 + i as u16, v[16 + i] as u8);
+                }
+                game.story.set(0xc92d, v[32] as u8);
+                game.note_floor_exploration();
+                println!("{}", game.story.get(0xc92d));
+            }
             "--encounter-counter" => {
                 let mut rng = dwm_port::rng::RomRng { state: v[0] as u16 };
                 let counter = dwm_port::gates::encounter_counter(&mut rng);

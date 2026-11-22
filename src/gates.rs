@@ -183,6 +183,7 @@ impl Game {
         self.enter_dungeon();
     }
     pub fn advance_gate_floor(&mut self) {
+        self.note_floor_exploration();
         self.dungeon_depth += 1;
         self.steps_since_fight = 0;
         let config = *self.gate_config();
@@ -205,6 +206,33 @@ impl Game {
             self.build_dungeon_floor();
         }
         self.save_game();
+    }
+    /// `$0B:$4207`/`$422D`: loading a maze screen marks it explored in `C950`.
+    pub fn mark_screen_explored(&mut self, x: i32, y: i32) {
+        if self.story.get(0xc969) != 0 && (0..40).contains(&x) && (0..32).contains(&y) {
+            self.story.set(0xc950 + (y / 8 * 4 + x / 10) as u16, 1);
+        }
+    }
+    /// `$0B:$46DA` on the stairs: with every used screen explored, `C92D` becomes
+    /// 5 for a 16-screen floor or 6 for a 2-screen floor.
+    pub fn note_floor_exploration(&mut self) {
+        if self.story.get(0xc969) == 0 {
+            return;
+        }
+        let mut used = 0;
+        for i in 0..16 {
+            if self.story.get(0xc940 + i) & 0xf0 != 0xf0 {
+                if self.story.get(0xc950 + i) == 0 {
+                    return;
+                }
+                used += 1;
+            }
+        }
+        match used {
+            16 => self.story.set(0xc92d, 5),
+            2 => self.story.set(0xc92d, 6),
+            _ => {}
+        }
     }
     /// `$16:$5FE4` with `C969 = 0`: no wandering NPC in authored rooms.
     pub fn clear_gate_npc(&mut self) {

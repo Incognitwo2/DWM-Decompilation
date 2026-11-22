@@ -78,6 +78,7 @@ impl Game {
         (self.player_x, self.player_y) =
             crate::gates::MazeFloor::absolute(floor.arrival.0, floor.arrival.1, floor.arrival.2);
         self.reset_camera();
+        self.mark_screen_explored(self.player_x, self.player_y);
         self.spawn_gate_npc();
         // Sub-kind 0 is gold, $FF an empty object; other values are item IDs.
         self.floor_items = floor
@@ -227,6 +228,7 @@ impl Game {
             self.status = "THE KING'S GATE IS TO THE EAST.".into();
             return;
         }
+        self.mark_screen_explored(nx, ny);
         let found = self.floor_items.iter().position(|i| i.x == nx && i.y == ny);
         let bag_full = self.bag.len() >= 20;
         let empty = self.step_floor_objects(nx, ny, bag_full);

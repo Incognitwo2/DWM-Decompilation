@@ -163,6 +163,31 @@ class RomGateFloorChecks(unittest.TestCase):
                 want, have = want[:1], have[:1]
             self.assertEqual(have, want, f"seed/row/contents={case}")
 
+    def test_exploration_codes_match_original(self):
+        """$0B:$46DA over grids with 1-16 used screens and partial exploration."""
+        rng = random.Random(0x46DA)
+        cases = []
+        for _ in range(600):
+            used = rng.sample(range(16), rng.choice((1, 2, 2, 3, 8, 15, 16, 16)))
+            cells = [rng.randrange(15) << 4 | rng.randrange(13) if i in used else 0xF0 | rng.randrange(13)
+                     for i in range(16)]
+            seen = [int(i in used and rng.random() < 0.97) or int(rng.random() < 0.3) for i in range(16)]
+            cases.append(cells + seen + [rng.randrange(8)])
+        expected = []
+        for case in cases:
+            cpu = LeafCpu(self.rom, 0x0B)
+            cpu.mem[0xC969] = 1
+            cpu.mem[0xC940:0xC960] = bytes(case[:32])
+            cpu.mem[0xC92D] = case[32]
+            cpu.run(0x46DA)
+            expected.append(cpu.mem[0xC92D])
+        run = subprocess.run([str(self.probe), "--exploration"],
+                             input="".join(" ".join(map(str, c)) + "\n" for c in cases),
+                             capture_output=True, text=True, check=True)
+        got = list(map(int, run.stdout.split()))
+        self.assertEqual(got, expected)
+        self.assertTrue({5, 6} <= set(expected))
+
     def test_encounter_counter_seed_matches_original(self):
         seeds = list(range(0, 65536, 97))
         expected = []
