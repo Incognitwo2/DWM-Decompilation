@@ -131,6 +131,40 @@ impl Canvas<'_> {
             }
         }
     }
+    /// Draws ROM window stream `bank:address` (`$40C9`) and returns its
+    /// pixel origin. Tiles the game fills in at runtime (names, numbers and
+    /// item lists) are left blank for the caller to draw.
+    fn rom_window(&mut self, bank: u8, address: u16, sheet: LetterSheet) -> (i32, i32) {
+        let Some(w) = ROM_WINDOWS
+            .iter()
+            .find(|w| w.bank == bank && w.address == address)
+        else {
+            return (0, 0);
+        };
+        let (x, y) = (i32::from(w.column) * 8, i32::from(w.row) * 8);
+        let width = usize::from(w.width);
+        self.fill(
+            x,
+            y,
+            i32::from(w.width) * 8,
+            i32::from(w.height) * 8,
+            self.ui_color(1),
+        );
+        for (i, &tile) in w.tiles.iter().enumerate() {
+            let (tx, ty) = (x + (i % width) as i32 * 8, y + (i / width) as i32 * 8);
+            let t = usize::from(tile);
+            match (sheet, tile) {
+                (_, 0xe0) => {}
+                (_, 0xd0..) => self.ui_tile(tx, ty, ROM_WINDOW_TILES, t - 0xd0),
+                (LetterSheet::Field, 0..=0x16) => self.ui_tile(tx, ty, ROM_FIELD_MENU_LETTERS, t),
+                (LetterSheet::Shop, 0xa4..=0xab) => {
+                    self.ui_tile(tx, ty, ROM_SHOP_LETTERS, t - 0x80)
+                }
+                _ => {}
+            }
+        }
+        (x, y)
+    }
     fn window(&mut self, x: i32, y: i32, cols: i32, rows: i32) {
         self.fill(x, y, cols * 8, rows * 8, self.ui_color(1));
         for row in 0..rows {
@@ -162,12 +196,16 @@ impl Canvas<'_> {
         let mut backdrop = g.clone();
         backdrop.scene = g.return_scene;
         self.map(&backdrop);
-        // `$07:$704D`: 12×5, labels in columns 2 and 7 of rows 1 and 3.
+        // `$07:$704D`: 12×5, labels in columns 2 and 7 of rows 1 and 3. The
+        // port's options page reuses the frame with native labels.
         self.window(0, 0, 12, 5);
+        if !g.field_options {
+            self.rom_window(7, 0x704d, LetterSheet::Field);
+        }
         let labels = if g.field_options {
             ["SAVE", "MAP", "FARM", "BACK"]
         } else {
-            ["INFO", "SKIL", "ITEM", "OPTN"]
+            ["", "", "", ""]
         };
         for (i, label) in labels.iter().enumerate() {
             let (x, y) = (16 + (i / 2) as i32 * 40, 8 + (i % 2) as i32 * 16);
@@ -183,23 +221,18 @@ impl Canvas<'_> {
         self.map(&backdrop);
         // `$09:$465A`: the menu (`$6F3C`, 8×7) and gold (`$6F1F`, 8×3: a
         // "G" tile, then the amount from column 14) stay under the list.
-        self.window(0, 0, 8, 7);
-        for (i, label) in ["BUY", "SELL", "EXIT"].iter().enumerate() {
-            let y = 8 + i as i32 * 16;
-            self.menu_text(16, y, LetterSheet::Shop, label);
-            if g.shop_phase() == 0 && i == g.shop_cursor() {
-                self.menu_text(8, y, LetterSheet::Shop, ">");
-            }
+        self.rom_window(9, 0x6f3c, LetterSheet::Shop);
+        if g.shop_phase() == 0 {
+            self.menu_text(8, 8 + g.shop_cursor() as i32 * 16, LetterSheet::Shop, ">");
         }
-        self.window(96, 0, 8, 3);
-        self.menu_text(104, 8, LetterSheet::Shop, "G");
+        self.rom_window(9, 0x6f1f, LetterSheet::Shop);
         self.menu_text(112, 8, LetterSheet::Shop, format!("{:>5}", g.gold()));
         if g.shop_phase() == 0 {
             return;
         }
         // `$6F7D` (19×9 from column 1, row 4): four rows of names from
         // column 3, prices from column 13 with a "G" tile (`$4824`).
-        self.window(8, 32, 19, 9);
+        self.rom_window(9, 0x6f7d, LetterSheet::Shop);
         let stock = g.shop_stock();
         let first = g.shop_cursor() / crate::shop::SHOP_PAGE * crate::shop::SHOP_PAGE;
         for (row, &id) in stock
@@ -224,11 +257,11 @@ impl Canvas<'_> {
             // `$7033` (buy, 4×3) or `$7044` (sell, 7×3) at row 10: two
             // digits, the edited one underlined (`$456D`).
             let selling = g.shop_selling();
-            self.window(0, 80, if selling { 7 } else { 4 }, 3);
+            // The sell box's `$E5` tile is the "/" of the shared sheet.
+            self.rom_window(9, if selling { 0x7044 } else { 0x7033 }, LetterSheet::Shop);
             let quantity = g.shop_quantity();
             self.menu_text(8, 88, LetterSheet::Shop, format!("{:02}", quantity));
             if selling {
-                self.menu_text(24, 88, LetterSheet::Shop, "/");
                 self.menu_text(
                     32,
                     88,
@@ -278,7 +311,11 @@ impl Canvas<'_> {
             if g.story.frame & 16 == 0 {
                 self.ui_text(144, y + 32, ">");
             }
-            if g.story.choice && g.story.page + 1 == g.story.pages.len() {
+            if g.story.choice && g.story.page + 1 == g.story.pages.len() && g.scene == Scene::Shop {
+                // `$09:$6EFA`: the shop's own YES/NO box, column 14 of row 8.
+                self.rom_window(9, 0x6efa, LetterSheet::Shop);
+                self.menu_text(120, 72 + g.story.answer as i32 * 16, LetterSheet::Shop, ">");
+            } else if g.story.choice && g.story.page + 1 == g.story.pages.len() {
                 self.window(104, 56, 7, 5);
                 self.ui_text(120, 64, "YES");
                 self.ui_text(120, 80, "NO");
@@ -1015,33 +1052,53 @@ impl Canvas<'_> {
         }
     }
     fn party(&mut self, g: &Game) {
-        self.menu_background("INFO");
-        for (i, m) in g.party.iter().enumerate() {
-            let y = 32 + i as i32 * 32;
-            self.ui_text(
-                16,
-                y,
-                format!("{} L{}", truncate(m.display_name(), 9), m.level),
-            );
-            self.ui_text(
-                16,
-                y + 8,
-                format!("H{:>3}/{:<3} M{:>3}", m.hp, m.stats.hp, m.mp),
-            );
-            self.ui_text(
-                16,
-                y + 16,
-                // WLD (`$07:$458C`) after ATK/DEF and the plus value.
-                format!(
-                    "A{:>3} D{:>3} +{} W{}",
-                    m.stats.attack, m.stats.defense, m.plus, m.wild
-                ),
-            );
+        let mut backdrop = g.clone();
+        backdrop.scene = g.return_scene;
+        self.map(&backdrop);
+        // `$07:$70AD`: INFO and up to three 4-tile names in column 2 of
+        // rows 3, 5 and 7, the cursor in column 1.
+        self.rom_window(7, 0x70ad, LetterSheet::Field);
+        for (i, m) in g.party.iter().take(3).enumerate() {
+            let y = 24 + i as i32 * 16;
+            self.ui_text(16, y, truncate(&upper(m.display_name()), 4));
             if i == g.party_choice {
-                self.ui_text(8, y, ">");
+                self.menu_text(8, y, LetterSheet::Field, ">");
             }
         }
-        self.ui_text(8, 128, "ENTER SET  X BACK");
+        let Some(m) = g.party.get(g.party_choice) else {
+            return;
+        };
+        // `$70F7` (column 7): the name, then the level after the `$12`
+        // "Lv" tile and ATK/DEF/AGL/INT/WLD after the colons of column 14.
+        // Native: the plus value fills the two runtime tiles of column 13.
+        self.rom_window(7, 0x70f7, LetterSheet::Field);
+        self.ui_text(64, 8, truncate(&upper(m.display_name()), 4));
+        if m.plus > 0 {
+            self.menu_text(104, 8, LetterSheet::Field, format!("+{}", m.plus.min(9)));
+        }
+        self.menu_text(136, 8, LetterSheet::Field, format!("{:>2}", m.level));
+        let values = [
+            m.stats.attack,
+            m.stats.defense,
+            m.stats.agility,
+            m.stats.intelligence,
+            i32::from(m.wild),
+        ];
+        for (row, value) in values.iter().enumerate() {
+            self.menu_text(
+                120,
+                24 + row as i32 * 16,
+                LetterSheet::Field,
+                format!("{value:>4}"),
+            );
+        }
+        // `$71AF` (column 7, row 13): HP and MP as current/maximum.
+        self.rom_window(7, 0x71af, LetterSheet::Field);
+        for (row, (now, max)) in [(m.hp, m.stats.hp), (m.mp, m.stats.mp)].iter().enumerate() {
+            let y = 112 + row as i32 * 16;
+            self.menu_text(96, y, LetterSheet::Field, format!("{now:>3}"));
+            self.menu_text(128, y, LetterSheet::Field, format!("{max:>3}"));
+        }
     }
     fn arena_registration(&mut self, g: &Game) {
         self.menu_background("ARENA");

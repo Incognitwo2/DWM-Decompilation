@@ -162,8 +162,8 @@ HUD; INFO, SKIL, ITEM and OPTN open over it. Options provide SAVE, MAP, FARM and
 BACK. Party, bag, storage, field skills and breeding use matching ROM-font
 windows. Pickup and unavailable-action notices appear in message boxes.
 
-These are ROM assets with native layouts and menu flow. The field menus and the
-shop use their screens' ROM letter sheets; original tactics and pixel-perfect UI
+These are ROM assets with native layouts and menu flow. The field menu, INFO
+screen and shop draw the ROM's own window streams and letter sheets; original tactics and pixel-perfect UI
 matching remain open. Text
 appears one character per two frames, and any button but Start finishes the page
 (ROM0 `$07CA`–`$07F0`), with per-character voice blips. Title and

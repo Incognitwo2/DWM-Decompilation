@@ -96,6 +96,21 @@ def emit(rom, destination):
     # the bank $09 shop $2E:$0E at $8800 (tiles $80+, letters from $A4).
     out.append('pub static ROM_FIELD_MENU_LETTERS: &[u8] = '+asset('field-menu-letters.2bpp',decode_stream(rom,0x2e,0x0d))+';')
     out.append('pub static ROM_SHOP_LETTERS: &[u8] = '+asset('shop-letters.2bpp',decode_stream(rom,0x2e,0x0e))+';')
+    # $40C9 window streams: a tilemap offset, then tiles with $D8 ending each
+    # row and $D9 the window.
+    out.append('#[derive(Clone, Copy, Debug)] pub struct RomWindow { pub bank:u8, pub address:u16, pub column:u8, pub row:u8, pub width:u8, pub height:u8, pub tiles:&\'static [u8] }')
+    out.append('pub static ROM_WINDOWS: &[RomWindow] = &[')
+    for bank,address in [(7,0x704D),(7,0x70AD),(7,0x70F7),(7,0x71AF),
+                         (9,0x6EFA),(9,0x6F1F),(9,0x6F3C),(9,0x6F7D),(9,0x7033),(9,0x7044)]:
+        at=bank*0x4000+address-0x4000
+        target=rom[at]|rom[at+1]<<8;at+=2;rows=[[]]
+        while rom[at]!=0xd9:
+            if rom[at]==0xd8:rows.append([])
+            else:rows[-1].append(rom[at])
+            at+=1
+        if len({len(r) for r in rows})!=1:raise ValueError(f'Ragged window {bank:02X}:{address:04X}')
+        out.append(f'RomWindow{{bank:{bank},address:{address},column:{target%32},row:{target//32},width:{len(rows[0])},height:{len(rows)},tiles:&{[t for r in rows for t in r]}}},')
+    out.append('];')
     for name,address,count in [('ROM_OBJECT_COLORS',0x5615,32),('ROM_UI_COLORS',0x5655,4)]:
         colors=palette(rom,address,count)
         out.append(f'pub static {name}: [[u8;3];{count}] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')
