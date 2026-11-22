@@ -280,15 +280,15 @@ fn main() {
                 ))
             ),
             "--action-ai" | "--ai-script" => {
-                // slot tactic class t*4 skills*8 round sides*2 counts*2 stale,
-                // 8 x (alive hp max_hp mp atk def agl max_mp state*8 skills*8
-                // ranks*27), then the words.
-                const SLOT: usize = 51;
-                const WORDS: usize = 21 + 8 * SLOT;
+                // slot tactic class t*4 skills*8 round sides*2 kind counts*2
+                // stale, 8 x (alive hp max_hp mp atk def agl max_mp base_def
+                // base_agl state*8 skills*8 ranks*27), then the words.
+                const SLOT: usize = 53;
+                const WORDS: usize = 22 + 8 * SLOT;
                 let b = |i: usize| v[i] as u8;
                 let w = |i: usize| v[i] as u16;
                 let slots = std::array::from_fn(|n| {
-                    let at = 21 + n * SLOT;
+                    let at = 22 + n * SLOT;
                     r::AiSlot {
                         // 0 absent, 1 fainted, 2 alive; +4 a flier,
                         // +8 metal, family in bits 4-7.
@@ -304,9 +304,11 @@ fn main() {
                         defense: w(at + 5),
                         agility: w(at + 6),
                         max_mp: w(at + 7),
-                        state: std::array::from_fn(|k| b(at + 8 + k)),
-                        skills: std::array::from_fn(|k| b(at + 16 + k)),
-                        ranks: std::array::from_fn(|k| b(at + 24 + k)),
+                        base_defense: w(at + 8),
+                        base_agility: w(at + 9),
+                        state: std::array::from_fn(|k| b(at + 10 + k)),
+                        skills: std::array::from_fn(|k| b(at + 18 + k)),
+                        ranks: std::array::from_fn(|k| b(at + 26 + k)),
                     }
                 });
                 let input = r::AiInput {
@@ -317,8 +319,9 @@ fn main() {
                     skills: std::array::from_fn(|k| b(7 + k)),
                     round: b(15),
                     side_flags: [b(16), b(17)],
-                    counts: [b(18), b(19)],
-                    stale: b(20),
+                    battle_kind: b(18),
+                    counts: [b(19), b(20)],
+                    stale: b(21),
                     slots,
                 };
                 if mode == "--ai-script" {

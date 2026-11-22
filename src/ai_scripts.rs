@@ -1222,6 +1222,161 @@ fn handler(v: &View, s: &mut Script, at: u16) {
         {
             s.minus(20)
         }
+        // Rejects when every opponent is airborne (`$DB06` bits 2-3).
+        0x6A0D
+            if matches!(
+                id,
+                0x3b..=0x40
+                    | 0x44..=0x4e
+                    | 0x50..=0x53
+                    | 0x55..=0x57
+                    | 0x67..=0x69
+                    | 0x70
+                    | 0x79..=0x7c
+                    | 0xd6..=0xd9
+            ) =>
+        {
+            unless_any_lacks(v, s, foe, 4, 0x0c)
+        }
+        // Rejects unless an opponent's AGL beats 3/10 of the actor's.
+        0x6A67 if id == 0x55 => {
+            let mark = input.slots[me].agility.wrapping_mul(3) / 10;
+            if !(foe..foe + 3).any(|c| v.alive(c) && mark < input.slots[c].agility) {
+                s.reject();
+            }
+        }
+        // Rejects when MP is above three quarters of max MP (`h/2 + h/4`).
+        0x6AB4 if matches!(id, 0x1a | 0x1b | 0x76) => {
+            let m = &input.slots[me];
+            let half = m.max_mp >> 1;
+            if half + (half >> 1) < m.mp {
+                s.reject();
+            }
+        }
+        // Rejects unless an opponent knows a strong group-1 spell. The second
+        // loop, meant to count the side's heals, compares the group byte
+        // instead of the skill and never counts.
+        0x6AF5 if id == 0x83 => {
+            let strong = |k: u8| matches!(k, 0x02 | 0x05 | 0x08 | 0x0b | 0x0e | 0x11..=0x13);
+            if !(foe..foe + 3).any(|c| {
+                v.alive(c)
+                    && input.slots[c]
+                        .skills
+                        .iter()
+                        .map_while(|&k| (group_of(k) != 0).then_some(k))
+                        .any(|k| group_of(k) == 1 && strong(k))
+            }) {
+                s.reject();
+            }
+        }
+        // DEF/AGL boosts reject once every ally sits at its cap: four times
+        // the stored base (twice from slot 3 on) or 999 DEF / 511 AGL.
+        0x4890 | 0x4902 if matches!((at, id), (0x4890, 0x1e | 0x1f) | (0x4902, 0x22 | 0x23)) => {
+            let room = (own..own + 3).any(|c| {
+                if !v.alive(c) {
+                    return false;
+                }
+                let m = &input.slots[c];
+                let (value, base, ceiling) = if at == 0x4890 {
+                    (m.defense, m.base_defense, 999)
+                } else {
+                    (m.agility, m.base_agility, 0x1ff)
+                };
+                let cap = if c < 3 {
+                    base.wrapping_shl(2)
+                } else {
+                    base.wrapping_shl(1)
+                };
+                value < cap && value < ceiling
+            });
+            if !room {
+                s.reject();
+            }
+        }
+        // `$4C41` jumps on the skill: metal slayers favour any metal-bodied
+        // opponent; the family slayers go through `$44A7`, whose loop steps
+        // back to its increment and so only tests the first opponent.
+        0x4C41 if matches!(id, 0x3f | 0x40 | 0x48..=0x4f | 0xd6..=0xd8) => {
+            let family = match id {
+                0x3f | 0x40 | 0x48 => None,
+                0x49..=0x4f => Some([1, 2, 3, 6, 7, 8, 7][usize::from(id - 0x49)]),
+                _ => Some([0, 5, 4][usize::from(id - 0xd6)]),
+            };
+            let hit = match family {
+                None => (foe..foe + 3).any(|c| v.alive(c) && input.slots[c].metal),
+                Some(f) => v.alive(foe) && input.slots[foe].family == f,
+            };
+            if hit {
+                s.plus(20);
+            }
+        }
+        // +20 at or below three quarters of max HP (`h/2 + h/4`).
+        0x6B89 if matches!(id, 0x3b | 0x3d) => {
+            let m = &input.slots[me];
+            let half = m.max_hp >> 1;
+            if half + (half >> 1) >= m.hp {
+                s.plus(20);
+            }
+        }
+        // Rejects unless the opponents' side or first opponent carries a
+        // removable state (the slot loop never advances).
+        0x6BCB if id == 0x80 => {
+            let first = |k: u16, mask: u8| v.state(foe, k) & mask != 0;
+            if v.ram(0xdb00 + foe as u16 / 4) & 0x2c == 0
+                && !(first(1, 0x3c)
+                    || first(2, 0x6f)
+                    || first(3, 0x40)
+                    || first(5, 0xcc)
+                    || first(6, 0x40))
+            {
+                s.reject();
+            }
+        }
+        // Rejects unless an opponent (down or absent too) knows a skill with
+        // a damage class (record byte 6).
+        0x6C0F if class2(input) && id == 0x26 => {
+            if !(foe..foe + 3).any(|c| {
+                input.slots[c]
+                    .skills
+                    .iter()
+                    .take_while(|&&k| k != 0xff)
+                    .any(|&k| SKILLS[usize::from(k)].damage_class != 0)
+            }) {
+                s.reject();
+            }
+        }
+        // The party may not use these in a fixed battle (`$DB73` = 1).
+        0x6C62
+            if me < 4
+                && input.battle_kind == 1
+                && matches!(id, 0x12..=0x14 | 0x69 | 0x6b | 0x71) =>
+        {
+            s.reject()
+        }
+        // Opponents other than slot 7 favour attacks and spells by 20.
+        0x6C8C
+            if (4..7).contains(&me)
+                && matches!(
+                    id,
+                    0x00..=0x14 | 0x3b..=0x40 | 0x42 | 0x44..=0x53 | 0x55..=0x69 | 0xd6..=0xd9
+                ) =>
+        {
+            s.plus(20)
+        }
+        // Rejects unless an opponent knows a breath (`$5C-$63`).
+        0x6CC0
+            if id == 0x24
+                && class2(input)
+                && !(foe..foe + 3).any(|c| {
+                    v.alive(c)
+                        && input.slots[c]
+                            .skills
+                            .iter()
+                            .any(|&k| matches!(k, 0x5c..=0x63))
+                }) =>
+        {
+            s.reject()
+        }
         _ => {}
     }
 }
@@ -1317,7 +1472,8 @@ const PORTED: &[u16] = &[
     0x5D4D, 0x5D8E, 0x5DE0, 0x5DFA, 0x5E10, 0x5E3E, 0x5E7E, 0x5EA4, 0x5EBB, 0x5EE5, 0x5F1F, 0x5F91,
     0x5FFD, 0x604A, 0x608E, 0x60C8, 0x6107, 0x6144, 0x6180, 0x61BC, 0x61F1, 0x622C, 0x6267, 0x62A8,
     0x6382, 0x63B0, 0x63E3, 0x6414, 0x6444, 0x6474, 0x649D, 0x64CC, 0x64FB, 0x6596, 0x6619, 0x667B,
-    0x66D4, 0x66FB, 0x6757, 0x67B1, 0x67D5, 0x6810, 0x6848, 0x695E, 0x6975, 0x69CB,
+    0x66D4, 0x66FB, 0x6757, 0x67B1, 0x67D5, 0x6810, 0x6848, 0x695E, 0x6975, 0x69CB, 0x6A0D, 0x6A67,
+    0x6AB4, 0x6AF5, 0x4890, 0x4902, 0x4C41, 0x6B89, 0x6BCB, 0x6C0F, 0x6C62, 0x6C8C, 0x6CC0,
 ];
 
 /// `$7865`: group `group`'s scripts for skill `id`, as the final `$DD26`

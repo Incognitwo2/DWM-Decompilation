@@ -3,7 +3,8 @@ use common::*;
 use dwm_port::{combat_rules as rules, data::*, rng::Rng};
 
 /// Opponents pick through the bank `$57` AI: only their own row skills or
-/// Attack, and with several usable skills each one turns up.
+/// Attack, and the group scripts' bonuses (`$4BCC`, `$4E36`, `$6C8C`) make
+/// the row's group spell win.
 #[test]
 fn opponents_pick_row_skills_through_the_action_ai() {
     let eid = ENEMIES
@@ -19,7 +20,7 @@ fn opponents_pick_row_skills_through_the_action_ai() {
         .expect("a class 1/2 row with two skills");
     let (mut g, _dir) = new_game();
     // Three party monsters: `$5D8E` docks group spells 20 against a lone
-    // opponent, which would leave Attack always heaviest.
+    // opponent.
     let first = g.party[0].clone();
     g.party.push(first.clone());
     g.party.push(first);
@@ -38,7 +39,7 @@ fn opponents_pick_row_skills_through_the_action_ai() {
         }
         seen.insert(pick);
     }
-    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(seen.iter().any(Option::is_some), "{seen:?}");
 }
 
 /// A skill-less class-0 opponent always attacks; the party under COMMAND keeps
@@ -55,6 +56,7 @@ fn class_zero_and_command_shortcuts() {
         side_flags: [0; 2],
         counts: [1, 1],
         stale: 0,
+        battle_kind: 0,
         slots: [rules::AiSlot {
             alive: true,
             hp: 10,

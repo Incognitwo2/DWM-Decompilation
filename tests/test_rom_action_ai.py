@@ -46,7 +46,8 @@ def setup(rom, case):
     for base, value in zip((0xDC44, 0xDC4C, 0xDC54, 0xDC5C), tendencies):
         m[base + slot] = value
     m[0xDB76] = rnd
-    m[0xDB00], m[0xDB01] = sides
+    m[0xDB00], m[0xDB01], m[0xDB73] = sides
+    cpu.bases = {}
     m[0xDB74], m[0xDB75] = counts
     m[0xDB6B] = stale
     for s, (alive, words7, state, skills, ranks) in enumerate(slots):
@@ -57,6 +58,7 @@ def setup(rom, case):
         m[0xDC3C + s] = alive >> 4
         for base, value in zip(WORD_BASES, words7):
             cpu.set_word(base + 2 * s, value)
+        cpu.bases[s] = words7[7:9]  # base DEF, base AGL for the stubs
         m[0xDB02 + 8 * s:0xDB0A + 8 * s] = bytes(state)
         for k, skill in enumerate(skills):
             m[0xDC64 + s * 16 + 2 * k] = 0 if skill == 0xFF else record(rom, skill, 1) >> 4
@@ -90,6 +92,9 @@ def stubs(rom, cpu, words):
             far_bank(rom, 0x52, 0x6A8A, c)
         elif target == 0x0301:
             c.mem[0xDA33] = c.mem[0xDA31]
+        elif target == 0x5707:
+            # $57:$424A: the stored base DEF of slot $DD72.
+            c.set_word(0xDD72, c.bases[c.mem[0xDD72]][0])
         else:
             raise AssertionError(f'unexpected far call {target:04X}')
 
@@ -97,6 +102,13 @@ def stubs(rom, cpu, words):
     # $1E0D runs from ROM: $7DBE divides 0 by 0 when nobody is alive.
     cpu.stubs[0x1DFB] = divide8
     cpu.stubs[0x0010] = far
+
+    def base_agility(c):
+        # $457D: the stored base AGL of slot A, in BC.
+        value = c.bases[c.reg[7]][1]
+        c.reg[0], c.reg[1] = value >> 8, value & 255
+
+    cpu.stubs[0x457D] = base_agility
     return used
 
 
@@ -197,7 +209,7 @@ def random_case(rng, skills_by_group):
                        for _ in range(4))
     rnd = rng.choice((0, 1, 1, 7))
     sides = tuple(rng.choice((0, 0, 0, 0, 1 << rng.randrange(8), rng.randrange(256)))
-                  for _ in range(2))
+                  for _ in range(2)) + (rng.choice((0, 0, 1, 2)),)
     counts = (rng.randint(1, 3), rng.randint(1, 3))
     stale = 0 if rng.random() < 0.8 else rng.randrange(1, 12)
     slots = []
@@ -215,6 +227,11 @@ def random_case(rng, skills_by_group):
         words7 = [hp, max_hp, rng.choice((rng.randrange(0, 120), 0, 1)),
                   rng.choice((rng.randrange(1, 1000), rng.randrange(1, 90))), defense, agility,
                   max_mp]
+        # Base DEF/AGL around the boost caps (x2, x4, 999, 511).
+        for stat in (defense, agility):
+            base = rng.choice((rng.randrange(1, 300), stat // 4, stat // 2, stat // 4 + 1,
+                               stat // 2 + 1, rng.randrange(120, 260)))
+            words7.append(base)
         state = [0] * 8
         for _ in range(rng.choice((0, 0, 1, 2, 3))):
             state[rng.randrange(8)] |= 1 << rng.randrange(8)
@@ -319,6 +336,10 @@ class RomActionAiChecks(unittest.TestCase):
             for _ in range(60):
                 case = random_case(rng, by_group)
                 case = case[:2] + (rng.choice((1, 2, 2)),) + case[3:]
+                if rng.random() < 0.05:
+                    # A called opponent (slot 7) acting.
+                    case[8][7][0] = case[8][7][0] & ~3 | 2
+                    case = (7,) + case[1:]
                 for entry in case[8]:
                     for k in range(8):
                         if rng.random() < 0.25:

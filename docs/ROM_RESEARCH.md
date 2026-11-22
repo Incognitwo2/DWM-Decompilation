@@ -464,22 +464,48 @@ plus half DEF. Otherwise Attack.
 - The first entry, `$6784`, only acts when `$D9ED` ≥ `$15`, which the per-actor
   counter does not reach in ordinary play.
 
-`$57:$4302` points the three groups at `$4308`, `$4358` and `$4404`: 40, 86 and
-more handlers in `$57:$45F2`-`$6784`. They hold the tactical heuristics.
+`$57:$4302` points the three groups at `$4308`, `$4358` and `$4404`: 39, 85 and
+40 entries, 131 distinct handlers in `$57:$45F2`-`$6CF2`. All are ported in
+`src/ai_scripts.rs`, one match arm per ROM address. They test the skill id, the
+actor's class (`$7C6E`: class 2 only), state bytes, packed resistance ranks,
+stat words, known skills, family (`$DC3C` → `$03:$0301` → `$DA33`) and
+`$DB8B` (metal body bit 0, flier bit 4). Most add a bonus or penalty (`$455F`,
+saturating) or reject. ROM quirks the port keeps:
+- `$7DBE` adds its running DEF total (0) back into each DEF, so the "average" is
+  0 for one or two living opponents and 0/0 = `$FFFF` (`$1E0D`) otherwise.
+  `$551B` likewise divides the ATK sum by its own high byte.
+- `$7D4D` falls through into `$7D54`, so the rank-sum bonuses (`$5FFD`-`$622C`)
+  always count the first opponent once more.
+- Loops that never advance: `$4E36`, `$6BCB` and `$44A7` (`$4C41`'s family
+  slayers) test only the first opponent.
+- Clobbered registers: `$4E76` doubles the first opponent's ATK, `$54BE` tests
+  slot foe+3 (`$62E0` reuses E), `$51DA`/`$52DC` lose the self-skip after
+  `$2F4B` zeroes D, and `$5739` scales the actor index twice ("slot 2·actor").
+- `$64FB` compares HP with the max HP word's *address*, so it rejects whenever
+  all three allies are alive; `$59F7` also matches the `$FF` list end;
+  `$6AF5`'s heal count compares the group byte and never counts.
+- `$DB61`-`$DB6A` (heal flags) and the `$DB58` word, which `$5660` reads
+  without writing, carry over between skills in one decision (`Scratch`). Each
+  native decision starts them at 0; the ROM keeps whatever earlier code left.
 
 `tests/test_rom_action_ai.py` runs `$7129`-`$7859` from the original bytes with
-the script lists cut to `$6784`, `$45F2`. `$58:$67BA` runs in a second bank copy.
-6,000 random cases match `combat_rules::ai_action`, covering the action and the
-number of RNG words drawn. They include exact guard-test ties, stale `$DB6B`
-values, seals, surprise rounds and every class and tactic.
+the script lists cut to the ported handlers (`combat-probe --ai-ported`).
+`$58:$67BA` runs in a second bank copy, and `$1E0D` runs from ROM. Three
+oracles agree with the port:
+- 6,000 random decisions (action and RNG words drawn);
+- 10,000 direct bonus/penalty totals per skill and group;
+- every handler alone, 60 cases each, on skill ids that pass its guard (found
+  by logging RAM reads past the id and class checks).
+Stubs stand in for the stored base DEF/AGL (`$57:$424A`, `$457D`) and the family
+lookup. Mutation runs confirm the checks are sensitive. Surviving mutants need
+rare shapes: `$5C5D`'s scan exits, `$5A4C`'s HP tie, and a living slot 3.
 
 Natively, `choose_enemy_skill` builds the input from the battle. Opponents use
 tactic `$FF` (battle setup's fill) and the INT low-byte class. The party keeps
-COMMAND.
+COMMAND. `$DB73` is 2 in the arena, 1 in a boss battle, else 0; base DEF/AGL
+come from the monster's unboosted stats.
 
 Not ported:
-- the tactical scripts after `$45F2` (so classes 1 and 2 weigh skills by record
-  weight and roll alone);
 - CHARGE/MIXED/CAUTIOUS for the party;
 - `$DB00/$DB01` bit 3 (passed as clear);
 - `$DB6B`'s real contents (passed as 0);

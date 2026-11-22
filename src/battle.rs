@@ -1827,6 +1827,8 @@ impl Game {
                 flier: species(kind).can_fly,
                 metal: species(kind).metal_body,
                 family: (crate::breeding::family_matcher(kind) - 0xf0) as u8,
+                base_defense: clamp(base.defense),
+                base_agility: clamp(base.agility),
                 hp: clamp(self.who_hp(w)),
                 max_hp: clamp(base.hp),
                 mp: clamp(self.who_mp(w)),
@@ -1861,6 +1863,11 @@ impl Game {
             side_flags,
             counts: [self.party.len().min(3) as u8, self.opponent_count() as u8],
             stale: 0,
+            battle_kind: if self.arena_battle() {
+                2
+            } else {
+                u8::from(self.boss_encounter)
+            },
             slots,
         }
     }

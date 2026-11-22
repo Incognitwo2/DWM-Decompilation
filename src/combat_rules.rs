@@ -1051,6 +1051,9 @@ pub struct AiSlot {
     pub metal: bool,
     /// `$DA33` for the slot's species (`$DC3C`): 0 Slime .. 9 Boss.
     pub family: u8,
+    /// The stored base DEF and AGL (`$57:$424A`, `$457D`) that caps a boost.
+    pub base_defense: u16,
+    pub base_agility: u16,
     /// `$DBA3`, `$DBB3`, `$DBC3`, `$DBE3`, `$DBF3`.
     pub hp: u16,
     pub max_hp: u16,
@@ -1075,6 +1078,8 @@ impl Default for AiSlot {
             flier: false,
             metal: false,
             family: 0,
+            base_defense: 0,
+            base_agility: 0,
             hp: 0,
             max_hp: 0,
             mp: 0,
@@ -1108,6 +1113,8 @@ pub struct AiInput {
     pub counts: [u8; 2],
     /// `$DB6B`, which the class-0 scan reads one entry past its table.
     pub stale: u8,
+    /// `$DB73`: 0 an ordinary battle, 1 a fixed one, 2 the arena.
+    pub battle_kind: u8,
     pub slots: [AiSlot; 8],
 }
 fn ai_group(id: u8) -> u8 {
