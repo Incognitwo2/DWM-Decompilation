@@ -1039,6 +1039,189 @@ fn handler(v: &View, s: &mut Script, at: u16) {
         0x6414 if matches!(id, 0x20 | 0x21) => {
             unless_any_vulnerable(v, s, |c| v.alive(c) && input.slots[c].agility >= 2)
         }
+        0x6444 if matches!(id, 0x67 | 0x6c | 0x6d) => {
+            unless_any_vulnerable(v, s, |c| v.alive(c) && v.state(c, 0) & 0x03 == 0)
+        }
+        0x6474 if id == 0x6f => {
+            unless_any_vulnerable(v, s, |c| v.alive(c) && v.state(c, 0) & 0x20 == 0)
+        }
+        0x649D if id == 0x91 => unless_any_vulnerable(v, s, |c| {
+            v.alive(c)
+                && v.knows(c, |k| {
+                    matches!(k, 0x6e | 0x71 | 0x75..=0x78 | 0x91 | 0x94 | 0x96)
+                })
+                && v.state(c, 1) & 0x40 == 0
+        }),
+        0x64CC if id == 0x92 => unless_any_vulnerable(v, s, |c| {
+            v.alive(c)
+                && v.knows(c, |k| matches!(k, 0x43 | 0x5c..=0x63 | 0x6a..=0x6d | 0x8f))
+                && v.state(c, 1) & 0x80 == 0
+        }),
+        // Means to compare each ally's HP with a quarter of its max HP, but
+        // loads the max HP word's address instead, which no HP reaches. So it
+        // rejects when all three slots are alive, and stops (keeping the
+        // skill) at the first that is not.
+        0x64FB if matches!(id, 0x14 | 0x32 | 0x96) => {
+            let mut count = 0;
+            for c in own..own + 3 {
+                if !v.alive(c) {
+                    s.set(0xdb66, count);
+                    return;
+                }
+                count += 1;
+            }
+            s.set(0xdb66, count);
+            s.reject();
+        }
+        // An Imitating opponent (`$4572`, `$DB08` bit 3) costs 30.
+        0x6596
+            if class2(input)
+                && matches!(
+                    id,
+                    0x03..=0x11
+                        | 0x13
+                        | 0x14
+                        | 0x16..=0x19
+                        | 0x1d
+                        | 0x21
+                        | 0x3c
+                        | 0x3e
+                        | 0x4f
+                        | 0x52
+                        | 0x53
+                        | 0x57
+                        | 0x59..=0x66
+                        | 0x6a..=0x6f
+                        | 0x71
+                        | 0x7c
+                        | 0x7d
+                        | 0xd5
+                        | 0xd9
+                        | 0xda
+                        | 0xdc
+                )
+                && (foe..foe + 3).any(|c| v.alive(c) && v.state(c, 6) & 0x08 != 0) =>
+        {
+            s.minus(30)
+        }
+        // Costs 20 unless some living opponent is not Imitating.
+        0x6619
+            if class2(input)
+                && matches!(
+                    id,
+                    0x00..=0x1a
+                        | 0x1c
+                        | 0x1d
+                        | 0x20
+                        | 0x21
+                        | 0x3b..=0x40
+                        | 0x42
+                        | 0x44..=0x53
+                        | 0x55..=0x76
+                        | 0x78..=0x7d
+                        | 0x82
+                        | 0x91
+                        | 0x92
+                        | 0xd5..=0xda
+                        | 0xdc
+                )
+                && !(foe..foe + 3).any(|c| v.alive(c) && v.state(c, 6) & 0x08 == 0) =>
+        {
+            s.minus(20)
+        }
+        0x667B
+            if class2(input)
+                && matches!(
+                    id,
+                    0x17 | 0x1a | 0x1b | 0x24 | 0x26
+                        ..=0x28 | 0x75 | 0x76 | 0x8a | 0x8b | 0x8f | 0x92
+                ) =>
+        {
+            if !(foe..foe + 3).any(|c| v.alive(c) && input.slots[c].mp != 0) {
+                s.reject();
+            }
+        }
+        0x66D4 if id == 0x33 => unless_any_has(v, s, own, 0, 0x03),
+        // +20 when an opponent has more than 1.5 times the actor's HP.
+        0x66FB if matches!(id, 0x3c | 0x3e) => {
+            let hp = input.slots[me].hp;
+            let mark = hp.wrapping_add(hp >> 1);
+            if (foe..foe + 3).any(|c| v.alive(c) && mark < input.slots[c].hp) {
+                s.plus(20);
+            }
+        }
+        // The Calls reject once the side has called (side bit 2) and the
+        // called slot, the side's fourth, is alive.
+        0x6757
+            if matches!(id, 0x84..=0x87)
+                && v.ram(0xdb00 + own as u16 / 4) & 0x04 != 0
+                && v.alive(own + 3) =>
+        {
+            s.reject()
+        }
+        0x67B1 if matches!(id, 0x30 | 0x31 | 0x95) => {
+            if !(own..own + 3).any(|c| input.slots[c].present && !v.alive(c)) {
+                s.reject();
+            }
+        }
+        0x67D5 if id == 0x81 => {
+            if (own..own + 3).any(|c| {
+                v.alive(c)
+                    && (v.state(c, 1) & 0xc3 != 0
+                        || v.state(c, 5) & 0x03 != 0
+                        || v.state(c, 6) & 0x80 != 0)
+            }) {
+                s.plus(15);
+            }
+        }
+        0x6810
+            if matches!(id, 0x00..=0x13 | 0x4f | 0x58..=0x66)
+                && v.alive(me)
+                && (v.state(me, 1) & 0x02 != 0 || v.state(me, 5) & 0x03 != 0) =>
+        {
+            s.plus(10)
+        }
+        // `$6848` jumps on the skill: `$48` needs a metal-bodied opponent
+        // (`$DB8B` bit 0); the family slayers need an opponent of their
+        // family (`$03:$0301` → `$DA33`).
+        0x6848 if matches!(id, 0x48..=0x4e | 0xd6..=0xd8) => {
+            let wanted = |c: usize| match id {
+                0x48 => input.slots[c].metal,
+                _ => {
+                    let family = [1, 2, 3, 6, 7, 8, 0, 0, 5, 4][usize::from(match id {
+                        0x49..=0x4e => id - 0x49,
+                        _ => id - 0xd6 + 7,
+                    })];
+                    input.slots[c].family == family
+                }
+            };
+            if !(foe..foe + 3).any(|c| v.alive(c) && wanted(c)) {
+                s.reject();
+            }
+        }
+        0x695E if id == 0x43 && v.state(me, 4) & 0x30 != 0 => s.reject(),
+        0x6975 if id == 0x82 => {
+            if !(foe..foe + 3).any(|c| {
+                let m = &input.slots[c];
+                v.alive(c)
+                    && v.packed(c, 2) & 0x30 != 0x30
+                    && (m.agility >= 2 || m.defense >= 2 || v.state(c, 1) & 0x02 == 0)
+            }) {
+                s.reject();
+            }
+        }
+        0x69CB
+            if id == 0x80
+                && (foe..foe + 3).any(|c| {
+                    v.alive(c)
+                        && (v.state(c, 1) & 0xc2 != 0
+                            || v.state(c, 2) & 0x10 != 0
+                            || v.state(c, 5) & 0x03 != 0
+                            || v.state(c, 6) & 0x80 != 0)
+                }) =>
+        {
+            s.minus(20)
+        }
         _ => {}
     }
 }
@@ -1133,7 +1316,8 @@ const PORTED: &[u16] = &[
     0x59F7, 0x5A4C, 0x5AEF, 0x5B34, 0x5B4A, 0x5BAE, 0x5BCD, 0x5BF5, 0x5C25, 0x5C5D, 0x5CC8, 0x5D16,
     0x5D4D, 0x5D8E, 0x5DE0, 0x5DFA, 0x5E10, 0x5E3E, 0x5E7E, 0x5EA4, 0x5EBB, 0x5EE5, 0x5F1F, 0x5F91,
     0x5FFD, 0x604A, 0x608E, 0x60C8, 0x6107, 0x6144, 0x6180, 0x61BC, 0x61F1, 0x622C, 0x6267, 0x62A8,
-    0x6382, 0x63B0, 0x63E3, 0x6414,
+    0x6382, 0x63B0, 0x63E3, 0x6414, 0x6444, 0x6474, 0x649D, 0x64CC, 0x64FB, 0x6596, 0x6619, 0x667B,
+    0x66D4, 0x66FB, 0x6757, 0x67B1, 0x67D5, 0x6810, 0x6848, 0x695E, 0x6975, 0x69CB,
 ];
 
 /// `$7865`: group `group`'s scripts for skill `id`, as the final `$DD26`

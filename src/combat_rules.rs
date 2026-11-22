@@ -1047,6 +1047,10 @@ pub struct AiSlot {
     pub present: bool,
     /// `$DB8B` bit 4: the species can fly (record byte 4).
     pub flier: bool,
+    /// `$DB8B` bit 0: a metal body (record byte 5).
+    pub metal: bool,
+    /// `$DA33` for the slot's species (`$DC3C`): 0 Slime .. 9 Boss.
+    pub family: u8,
     /// `$DBA3`, `$DBB3`, `$DBC3`, `$DBE3`, `$DBF3`.
     pub hp: u16,
     pub max_hp: u16,
@@ -1069,6 +1073,8 @@ impl Default for AiSlot {
             alive: false,
             present: false,
             flier: false,
+            metal: false,
+            family: 0,
             hp: 0,
             max_hp: 0,
             mp: 0,

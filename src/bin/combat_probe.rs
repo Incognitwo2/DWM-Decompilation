@@ -290,10 +290,13 @@ fn main() {
                 let slots = std::array::from_fn(|n| {
                     let at = 21 + n * SLOT;
                     r::AiSlot {
-                        // 0 absent, 1 fainted, 2 alive; +4 a flier.
+                        // 0 absent, 1 fainted, 2 alive; +4 a flier,
+                        // +8 metal, family in bits 4-7.
                         alive: v[at] & 3 == 2,
                         present: v[at] & 3 != 0,
                         flier: v[at] & 4 != 0,
+                        metal: v[at] & 8 != 0,
+                        family: (v[at] >> 4) as u8,
                         hp: w(at + 1),
                         max_hp: w(at + 2),
                         mp: w(at + 3),

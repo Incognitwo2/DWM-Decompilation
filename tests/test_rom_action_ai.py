@@ -51,7 +51,10 @@ def setup(rom, case):
     m[0xDB6B] = stale
     for s, (alive, words7, state, skills, ranks) in enumerate(slots):
         m[0xDD1B + s] = (0xFF, 1, 0)[alive & 3]  # absent, fainted, alive
-        m[0xDB8B + s] = 0x10 if alive & 4 else 0  # +4: a flier
+        # +4 a flier, +8 metal; the family (bits 4-7) stands in for the
+        # species in $DC3C, which the $03:$0301 stub hands back as $DA33.
+        m[0xDB8B + s] = (0x10 if alive & 4 else 0) | (1 if alive & 8 else 0)
+        m[0xDC3C + s] = alive >> 4
         for base, value in zip(WORD_BASES, words7):
             cpu.set_word(base + 2 * s, value)
         m[0xDB02 + 8 * s:0xDB0A + 8 * s] = bytes(state)
@@ -85,6 +88,8 @@ def stubs(rom, cpu, words):
             far_bank(rom, 0x58, 0x67BA, c)
         elif target == 0x5206:
             far_bank(rom, 0x52, 0x6A8A, c)
+        elif target == 0x0301:
+            c.mem[0xDA33] = c.mem[0xDA31]
         else:
             raise AssertionError(f'unexpected far call {target:04X}')
 
@@ -223,6 +228,8 @@ def random_case(rng, skills_by_group):
         if rng.random() < 0.2:
             ranks = [3] * 27
         alive |= 4 if rng.random() < 0.3 else 0
+        alive |= 8 if rng.random() < 0.2 else 0
+        alive |= rng.randrange(10) << 4
         slots.append([alive, words7, state, random_skills(rng, skills_by_group), ranks])
     if rng.random() < 0.15:
         # One shared state byte, so side-wide checks see uniform sides.
@@ -242,7 +249,7 @@ def random_case(rng, skills_by_group):
     if rng.random() < 0.05:
         # Every opponent down: the averages divide by zero.
         for c in range((slot & 4) ^ 4, ((slot & 4) ^ 4) + 4):
-            slots[c][0] = min(slots[c][0] & 3, 1) | slots[c][0] & 4
+            slots[c][0] = min(slots[c][0] & 3, 1) | slots[c][0] & ~3
     return (slot, tactic, klass, tendencies, rnd, sides, counts, stale, slots)
 
 
