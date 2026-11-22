@@ -1794,17 +1794,39 @@ impl Game {
         let me = self.current_opponent();
         let mut slots = [rules::AiSlot::default(); 8];
         let clamp = |v: i32| v.clamp(0, 0xffff) as u16;
+        let mut side_flags = [0u8; 2];
         let mut fill = |at: usize, w: Who| {
-            let (defense, _) = self.who_defense_agility(w);
+            let (defense, agility) = self.who_defense_agility(w);
             let base = self.who_base(w);
+            let (known, ranks) = match w {
+                Who::Party(i) => (
+                    self.party[i].learned_skills,
+                    self.party[i].resistance_ranks(),
+                ),
+                Who::Enemy(s) => {
+                    let id = self.opponent(s).id;
+                    let mut known = [0xff; 8];
+                    known[..4].copy_from_slice(&ENEMIES[id].skills);
+                    (known, species(ENEMIES[id].species_id).resistances)
+                }
+            };
+            let wards = self.who_wards(w);
+            // Side bits 6 (SuckAll) and 2 (a Call was used).
+            side_flags[at / 4] |= if wards.has(ST_SUCK_ALL) { 0x40 } else { 0 }
+                | if wards.has(ST_CALLED) { 0x04 } else { 0 };
             slots[at] = rules::AiSlot {
                 alive: self.who_hp(w) > 0,
+                present: true,
                 hp: clamp(self.who_hp(w)),
                 max_hp: clamp(base.hp),
                 mp: clamp(self.who_mp(w)),
                 attack: clamp(base.attack),
                 defense: clamp(defense),
+                agility: clamp(agility),
+                max_mp: clamp(base.mp),
                 state: self.rom_state_bytes(w),
+                skills: known.map(|id| id.min(0xff) as u8),
+                ranks: ranks.map(|r| r.min(3)),
             };
         };
         for i in 0..self.party.len().min(3) {
@@ -1826,7 +1848,7 @@ impl Game {
             skills,
             // `$DB76` is still 0 during a surprise opening round.
             round: u8::from(self.first_round == 2),
-            side_seal: false,
+            side_flags,
             counts: [self.party.len().min(3) as u8, self.opponent_count() as u8],
             stale: 0,
             slots,

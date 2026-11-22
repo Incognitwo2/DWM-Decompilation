@@ -204,6 +204,12 @@ class LeafCpu:
                     result = (value >> 1) | (old_carry << 7 if bit == 3 else 0)
                     self.write(reg, result)
                     self.zero = result == 0
+                elif group == 0 and bit == 5:
+                    # sra keeps bit 7
+                    self.carry = bool(value & 1)
+                    result = (value >> 1) | (value & 128)
+                    self.write(reg, result)
+                    self.zero = result == 0
                 elif group == 0 and bit == 6:
                     result = ((value << 4) | (value >> 4)) & 255
                     self.write(reg, result)

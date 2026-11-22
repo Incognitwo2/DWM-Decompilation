@@ -1039,18 +1039,45 @@ pub fn ai_class(intelligence: u16, opponent: bool) -> u8 {
     }
 }
 /// One battle slot as the action AI reads it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiSlot {
     /// `$2FA5`: present and not fainted.
     pub alive: bool,
+    /// In the battle at all (`$DD1B` not `$FF`), fainted or not.
+    pub present: bool,
     /// `$DBA3`, `$DBB3`, `$DBC3`, `$DBE3`, `$DBF3`.
     pub hp: u16,
     pub max_hp: u16,
     pub mp: u16,
     pub attack: u16,
     pub defense: u16,
+    /// `$DC03` and `$DBD3`.
+    pub agility: u16,
+    pub max_mp: u16,
     /// The slot's `$DB02..$DB09` state bytes.
     pub state: [u8; 8],
+    /// `$DC65[slot*16]`: known skill ids, `$FF` for empty.
+    pub skills: [u8; 8],
+    /// Resistance ranks 1-27, packed into `$DD28 + 7·slot` by `$51:$4404`.
+    pub ranks: [u8; 27],
+}
+impl Default for AiSlot {
+    fn default() -> Self {
+        Self {
+            alive: false,
+            present: false,
+            hp: 0,
+            max_hp: 0,
+            mp: 0,
+            attack: 0,
+            defense: 0,
+            agility: 0,
+            max_mp: 0,
+            state: [0; 8],
+            skills: [0xff; 8],
+            ranks: [0; 27],
+        }
+    }
 }
 /// Everything `$57:$7129` reads for one actor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1066,8 +1093,8 @@ pub struct AiInput {
     pub skills: [u8; 8],
     /// `$DB76`, the round counter (0 in a surprise opening round).
     pub round: u8,
-    /// `$DB00`/`$DB01` bit 3 for the actor's side.
-    pub side_seal: bool,
+    /// `$DB00` (party) and `$DB01` (opponents) side flags.
+    pub side_flags: [u8; 2],
     /// `$DB74`/`$DB75`: party and opponent counts.
     pub counts: [u8; 2],
     /// `$DB6B`, which the class-0 scan reads one entry past its table.
@@ -1230,16 +1257,17 @@ pub fn ai_skill_usable(input: &AiInput, id: u8) -> bool {
     let blocked = (s.flags7 & 0x40 != 0 && db03 & 0x01 != 0)
         || (s.flags7 & 0x20 != 0 && db03 & 0x40 != 0)
         || (s.flags7 & 0x10 != 0 && db03 & 0x80 != 0);
-    !blocked && !((id == 0x83 || s.flags7 & 0x40 != 0) && input.side_seal)
+    let seal = input.side_flags[usize::from(input.slot >= 4)] & 0x08 != 0;
+    !blocked && !((id == 0x83 || s.flags7 & 0x40 != 0) && seal)
 }
 /// `$57:$7129`-`$7859`: the action an automatic actor picks, or `None` for a
 /// party member under COMMAND, which keeps its order. `word` yields each
-/// refreshed `$C899:$C89A` (`$7F2C`) in ROM order. `usable` stands in for
-/// the group scripts at `$57:$4302`; only their usability script `$45F2` is
-/// ported, so the caller passes [`ai_skill_usable`] or a stricter filter.
+/// refreshed `$C899:$C89A` (`$7F2C`) in ROM order. The group scripts at
+/// `$57:$4302` run through [`crate::ai_scripts`]; `native` may reject more
+/// skills (ones the native engine cannot run).
 pub fn ai_action(
     input: &AiInput,
-    usable: &dyn Fn(u8) -> bool,
+    native: &dyn Fn(u8) -> bool,
     word: &mut dyn FnMut() -> u16,
 ) -> Option<u8> {
     let party = input.slot < 4;
@@ -1353,8 +1381,15 @@ pub fn ai_action(
                 weights[k..].fill(0);
                 break;
             }
-            if g != group || !usable(skill(k)) {
+            if g != group {
                 weights[k] = 0;
+                continue;
+            }
+            // `$78A2`: a rejected skill drops out; otherwise bonus − penalty
+            // (0 on underflow) is added with 8-bit wrap.
+            match crate::ai_scripts::run(input, group, skill(k)) {
+                Some(adjust) if native(skill(k)) => weights[k] = weights[k].wrapping_add(adjust),
+                _ => weights[k] = 0,
             }
         }
         if let Some(action) = forced() {

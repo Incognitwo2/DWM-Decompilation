@@ -47,7 +47,7 @@ fn class_zero_and_command_shortcuts() {
         tendencies: [0, 0, 0xff, 0],
         skills: [0xff; 8],
         round: 1,
-        side_seal: false,
+        side_flags: [0; 2],
         counts: [1, 1],
         stale: 0,
         slots: [rules::AiSlot {
@@ -104,6 +104,9 @@ fn easy_dodge_stops_ramming_and_kamikaze() {
         g.party[0].hp = g.party[0].stats.hp;
         let mut text = String::new();
         g.special_skill(id, Who::Enemy(0), Who::Party(0), &mut text);
-        assert!(g.party[0].hp < g.party[0].stats.hp || g.enemy_hp < 999, "{id:#x}: {text}");
+        assert!(
+            g.party[0].hp < g.party[0].stats.hp || g.enemy_hp < 999,
+            "{id:#x}: {text}"
+        );
     }
 }

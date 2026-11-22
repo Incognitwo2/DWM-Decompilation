@@ -1,8 +1,9 @@
-"""Execute bank $57's action AI ($7129-$7859) with only the usability script.
+"""Execute bank $57's action AI ($7129-$7859) with the ported group scripts.
 
-The group script lists at $57:$4302 are cut down to $6784 and $45F2 (the
-unported tactical scripts are removed); everything else runs from the
-original bytes, including $58:$67BA's Attack weight in a second bank.
+The group script lists at $57:$4302 are cut down to the handlers the probe
+reports as ported (`--ai-ported`), in ROM order. Everything else runs from
+the original bytes, including $58:$67BA's Attack weight and $52:$6A8A's
+resistance read in their own banks.
 """
 import os
 import random
@@ -10,11 +11,13 @@ import subprocess
 import unittest
 from pathlib import Path
 from sm83_leaf import LeafCpu
+from test_rom_special_skills import packed_resistances
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_RECORDS = 0x54 * 0x4000 + (0x41CF - 0x4000)
 STATES = (0x6E2A, 0x7129, 0x73B9, 0x7529, 0x7439, 0x75A2, 0x7859, 0x7865)
-WORD_BASES = (0xDBA3, 0xDBB3, 0xDBC3, 0xDBE3, 0xDBF3)  # HP, max HP, MP, ATK, DEF
+# HP, max HP, MP, ATK, DEF, AGL, max MP
+WORD_BASES = (0xDBA3, 0xDBB3, 0xDBC3, 0xDBE3, 0xDBF3, 0xDC03, 0xDBD3)
 
 
 class Exhausted(Exception):
@@ -25,8 +28,15 @@ def record(rom, skill, field):
     return rom[SKILL_RECORDS + skill * 19 + field]
 
 
-def original_action(rom, case, words):
-    (slot, tactic, klass, tendencies, skills, rnd, seal, counts, stale, slots) = case
+def far_bank(rom, bank, entry, c):
+    other = LeafCpu(rom, bank)
+    other.mem[0x8000:] = c.mem[0x8000:]
+    other.run(entry)
+    c.mem[0x8000:] = other.mem[0x8000:]
+
+
+def setup(rom, case):
+    (slot, tactic, klass, tendencies, rnd, sides, counts, stale, slots) = case
     cpu = LeafCpu(rom, 0x57)
     m = cpu.mem
     m[0xDB88] = slot
@@ -35,23 +45,24 @@ def original_action(rom, case, words):
     m[0xDD0B + slot] = klass
     for base, value in zip((0xDC44, 0xDC4C, 0xDC54, 0xDC5C), tendencies):
         m[base + slot] = value
-    for k, skill in enumerate(skills):
-        m[0xDC64 + slot * 16 + 2 * k] = 0 if skill == 0xFF else record(rom, skill, 1) >> 4
-        m[0xDC65 + slot * 16 + 2 * k] = skill
     m[0xDB76] = rnd
-    m[0xDB00 if slot < 4 else 0xDB01] = 8 if seal else 0
+    m[0xDB00], m[0xDB01] = sides
     m[0xDB74], m[0xDB75] = counts
     m[0xDB6B] = stale
-    for s, (alive, *values) in enumerate(slots):
-        m[0xDD1B + s] = 0 if alive else 1
-        for base, value in zip(WORD_BASES, values[:5]):
+    for s, (alive, words7, state, skills, ranks) in enumerate(slots):
+        m[0xDD1B + s] = (0xFF, 1, 0)[alive]  # absent, fainted, alive
+        for base, value in zip(WORD_BASES, words7):
             cpu.set_word(base + 2 * s, value)
-        m[0xDB02 + 8 * s:0xDB0A + 8 * s] = bytes(values[5:])
+        m[0xDB02 + 8 * s:0xDB0A + 8 * s] = bytes(state)
+        for k, skill in enumerate(skills):
+            m[0xDC64 + s * 16 + 2 * k] = 0 if skill == 0xFF else record(rom, skill, 1) >> 4
+            m[0xDC65 + s * 16 + 2 * k] = skill
+        m[0xDD28 + 7 * s:0xDD2F + 7 * s] = bytes(packed_resistances(rom, ranks, s))
     m[0xDCEC + 2 * slot] = 0xFF
-    # Keep only the ported scripts: $6784 then $45F2 for every group.
-    for g in range(3):
-        cpu.set_word(0x4302 + 2 * g, 0x4308)
-    m[0x4308:0x430E] = bytes((0x84, 0x67, 0xF2, 0x45, 0, 0))
+    return cpu, m
+
+
+def stubs(rom, cpu, words):
     queue = list(words)
     used = [0]
 
@@ -62,11 +73,6 @@ def original_action(rom, case, words):
         used[0] += 1
         c.mem[0xC899], c.mem[0xC89A] = word & 255, word >> 8
 
-    def divide16(c):
-        quotient, remainder = divmod(c.pair(2), c.reg[7])
-        c.set_pair(2, quotient)
-        c.reg[7] = remainder
-
     def divide8(c):
         c.reg[0], c.reg[7] = divmod(c.reg[0], c.reg[7])
 
@@ -75,17 +81,44 @@ def original_action(rom, case, words):
         if target == 0x5400:
             c.mem[0xDB4C] = record(rom, c.mem[0xDB4C], c.mem[0xDB4E])
         elif target == 0x580B:
-            other = LeafCpu(rom, 0x58)
-            other.mem[0x8000:] = c.mem[0x8000:]
-            other.run(0x67BA)
-            c.mem[0x8000:] = other.mem[0x8000:]
+            far_bank(rom, 0x58, 0x67BA, c)
+        elif target == 0x5206:
+            far_bank(rom, 0x52, 0x6A8A, c)
         else:
             raise AssertionError(f'unexpected far call {target:04X}')
 
     cpu.stubs[0x7F2C] = rng
-    cpu.stubs[0x1E0D] = divide16
+    # $1E0D runs from ROM: $7DBE divides 0 by 0 when nobody is alive.
     cpu.stubs[0x1DFB] = divide8
     cpu.stubs[0x0010] = far
+    return used
+
+
+def original_scripts(rom, case, lists, group, skill):
+    """$7865 for one skill: the ported handlers of `group`, then $DD26/$DD27."""
+    cpu, m = setup(rom, case)
+    stubs(rom, cpu, [])
+    m[0xDB8A] = skill
+    m[0xDD6B] = record(rom, skill, 7)
+    m[0xDD26] = m[0xDD27] = 0
+    for handler in lists[group - 1]:
+        cpu.run(handler, budget=20000)
+        if m[0xDD27] == 0xFF:
+            break
+    return m[0xDD26], m[0xDD27]
+
+
+def original_action(rom, case, words, lists):
+    cpu, m = setup(rom, case)
+    # Keep only the ported scripts, in ROM order.
+    at = 0x4308
+    for g, handlers in enumerate(lists):
+        cpu.set_word(0x4302 + 2 * g, at)
+        for h in handlers + [0]:
+            cpu.set_word(at, h)
+            at += 2
+    assert at <= 0x4456
+    used = stubs(rom, cpu, words)
     m[0xD9EE] = 1
     for _ in range(200):
         if m[0xD9ED]:
@@ -93,8 +126,29 @@ def original_action(rom, case, words):
         cpu.run(STATES[m[0xD9EE]], budget=20000)
     else:
         raise AssertionError('action AI did not finish')
-    action = m[0xDCEC + 2 * slot]
+    action = m[0xDCEC + 2 * case[0]]
     return (-1 if action == 0xFF else action), used[0]
+
+
+HANDLED = (0x03, 0x12, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1C, 0x1D, 0x20, 0x21, 0x24, 0x27,
+           0x28, 0x2A, 0x2B, 0x2F, 0x32, 0x34, 0x35, 0x36, 0x41, 0x43, 0x54, 0x5C, 0x63,
+           0x67, 0x68, 0x6A, 0x6C, 0x6D, 0x6E, 0x70, 0x72, 0x78, 0x7D, 0x8A, 0x8F, 0x92,
+           0x93, 0x94, 0x96, 0xDA, 0xDC, 0x2C, 0x2D, 0x2E, 0x30, 0x31, 0x33, 0x3B,
+           0x3D, 0x3F, 0x40, 0x42, 0x44, 0x4F, 0x50, 0x51, 0x55, 0x57, 0x59, 0x66, 0x81,
+           0x95, 0xD6, 0x00, 0x13)
+
+
+def random_skills(rng, skills_by_group):
+    count = rng.randrange(9)
+    pool = []
+    for _ in range(count):
+        if rng.random() < 0.5:
+            pool.append(rng.choice(HANDLED))
+        else:
+            pool.append(rng.choice(skills_by_group[rng.choice((1, 1, 2, 2, 3, 3, 4, 6))]))
+    if rng.random() < 0.15:
+        pool.insert(0, rng.choice((0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x93, 0x94)))
+    return tuple((pool + [0xFF] * 8)[:8])
 
 
 def random_case(rng, skills_by_group):
@@ -105,48 +159,53 @@ def random_case(rng, skills_by_group):
     edge = (0, 9, 10, 0x31, 0x32, 0x63, 0x64, 0x95, 0x96, 0xC7, 0xC8, 0xFF)
     tendencies = tuple(rng.choice(edge) if rng.random() < 0.3 else rng.randrange(256)
                        for _ in range(4))
-    count = rng.randrange(9)
-    pool = [rng.choice(skills_by_group[rng.choice((1, 1, 2, 2, 3, 3, 4, 6))])
-            for _ in range(count)]
-    if rng.random() < 0.15:
-        pool.insert(0, rng.choice((0x2B, 0x2C, 0x2D, 0x2E, 0x2F, 0x93, 0x94)))
-    skills = tuple((pool + [0xFF] * 8)[:8])
     rnd = rng.choice((0, 1, 1, 7))
-    seal = rng.random() < 0.1
+    sides = tuple(0 if rng.random() < 0.7 else 1 << rng.randrange(8) for _ in range(2))
     counts = (rng.randint(1, 3), rng.randint(1, 3))
     stale = 0 if rng.random() < 0.8 else rng.randrange(1, 12)
     slots = []
     for s in range(8):
         side = 0 if s < 4 else 1
         present = (s & 3) < counts[side]
-        alive = s == slot or (present and rng.random() < 0.85)
-        max_hp = rng.choice((rng.randrange(1, 60), rng.randrange(1, 1000)))
-        hp = rng.choice((max_hp, rng.randrange(max_hp + 1), max_hp // 7))
+        alive = 2 if s == slot or (present and rng.random() < 0.85) else int(present)
+        max_hp = rng.choice((rng.randrange(1, 5), rng.randrange(1, 60), rng.randrange(1, 1000)))
+        hp = rng.choice((max_hp, rng.randrange(max_hp + 1), max_hp // 7, max_hp * 3 // 4,
+                         max_hp * 3 // 4 + 1, max_hp // 5, max_hp // 5 + 1, max_hp // 2,
+                         max_hp // 4, max_hp // 10, 1))
+        defense = rng.choice((rng.randrange(0, 600), 1, 256))
+        agility = rng.choice((rng.randrange(0, 600), 1, 256))
+        max_mp = rng.choice((rng.randrange(0, 200), max_hp))
+        words7 = [hp, max_hp, rng.randrange(0, 120), rng.randrange(1, 1000), defense, agility,
+                  max_mp]
         state = [0] * 8
-        if rng.random() < 0.35:
-            state[rng.randrange(8)] = 1 << rng.randrange(8)
+        for _ in range(rng.choice((0, 0, 1, 2, 3))):
+            state[rng.randrange(8)] |= 1 << rng.randrange(8)
         if rng.random() < 0.1:
             state[rng.randrange(8)] |= rng.randrange(256)
-        values = (hp, max_hp, rng.randrange(0, 120), rng.randrange(1, 1000), rng.randrange(0, 600))
-        slots.append((int(alive), *values, *state))
+        ranks = [rng.choice((0, 0, 1, 2, 3)) for _ in range(27)]
+        if rng.random() < 0.2:
+            ranks = [3] * 27
+        slots.append([alive, words7, state, random_skills(rng, skills_by_group), ranks])
+    if rng.random() < 0.15:
+        # One shared state byte, so side-wide checks see uniform sides.
+        k, bits = rng.randrange(8), 1 << rng.randrange(8)
+        for entry in slots:
+            entry[2][k] |= bits
     if rng.random() < 0.3:
         # Exact ties for $77B4's two comparisons.
-        me = list(slots[slot])
-        foe = (slot ^ 4) & 4 | rng.randrange(3)
-        other = list(slots[foe])
+        me, foe = slots[slot][1], slots[(slot ^ 4) & 4 | rng.randrange(3)][1]
         if rng.random() < 0.5:
-            other[4] = (me[1] >> 1) + (me[5] >> 1)
+            foe[3] = (me[0] >> 1) + (me[4] >> 1)
         else:
-            me[4] = (other[2] >> 1) + (other[5] >> 1)
-        slots[slot], slots[foe] = tuple(me), tuple(other)
-    return (slot, tactic, klass, tendencies, skills, rnd, int(seal), counts, stale, slots)
+            me[3] = (foe[1] >> 1) + (foe[4] >> 1)
+    return (slot, tactic, klass, tendencies, rnd, sides, counts, stale, slots)
 
 
 def flatten(case, words):
-    slot, tactic, klass, tendencies, skills, rnd, seal, counts, stale, slots = case
-    row = [slot, tactic, klass, *tendencies, *skills, rnd, seal, *counts, stale]
-    for s in slots:
-        row += s
+    slot, tactic, klass, tendencies, rnd, sides, counts, stale, slots = case
+    row = [slot, tactic, klass, *tendencies, *slots[slot][3], rnd, *sides, *counts, stale]
+    for alive, words7, state, skills, ranks in slots:
+        row += [alive, *words7, *state, *skills, *ranks]
     return row + list(words)
 
 
@@ -163,12 +222,16 @@ class RomActionAiChecks(unittest.TestCase):
         by_group = {}
         for skill in range(218):
             by_group.setdefault(record(self.rom, skill, 1) >> 4, []).append(skill)
+        listing = subprocess.run([str(self.probe), '--ai-ported'], capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        lists = [[int(x) for x in line.split()] for line in listing]
+        self.assertEqual(len(lists), 3)
         cases, rows, expected = [], [], []
         while len(cases) < 6000:
             case = random_case(rng, by_group)
             words = [rng.randrange(65536) for _ in range(48)]
             try:
-                want = original_action(self.rom, case, words)
+                want = original_action(self.rom, case, words, lists)
             except Exhausted:
                 continue
             cases.append(case)
@@ -182,9 +245,35 @@ class RomActionAiChecks(unittest.TestCase):
         kinds = set()
         for case, want, got in zip(cases, expected, actual):
             kinds.add(want[0])
-            self.assertEqual(got, want, f'case={case[:9]}')
+            self.assertEqual(got, want, f'case={case}')
         # The sample reaches Attack, Defence, skills and COMMAND's kept order.
         self.assertTrue({-1, 0x3A, 0x8D} <= kinds and len(kinds) > 20, kinds)
+
+
+    def test_group_scripts_match_original_bytes(self):
+        rng = random.Random(0x7865)
+        by_group = {}
+        for skill in range(218):
+            by_group.setdefault(record(self.rom, skill, 1) >> 4, []).append(skill)
+        listing = subprocess.run([str(self.probe), '--ai-ported'], capture_output=True,
+                                 text=True, check=True).stdout.splitlines()
+        lists = [[int(x) for x in line.split()] for line in listing]
+        cases, rows, expected = [], [], []
+        for n in range(6000):
+            case = random_case(rng, by_group)
+            group = rng.randint(1, 3)
+            skill = rng.choice(HANDLED) if n % 2 else rng.randrange(218)
+            cases.append((case, group, skill))
+            rows.append(flatten(case, []) + [group, skill])
+            expected.append(original_scripts(self.rom, case, lists, group, skill))
+        run = subprocess.run([str(self.probe), '--ai-script'],
+                             input=''.join(' '.join(map(str, r)) + '\n' for r in rows),
+                             capture_output=True, text=True, check=True)
+        actual = [tuple(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(len(actual), len(cases))
+        for case, want, got in zip(cases, expected, actual):
+            self.assertEqual(got, want, f'group/skill={case[1:]} case={case[0]}')
+        self.assertTrue(any(b for b, _ in expected) and any(p == 255 for _, p in expected))
 
 
 if __name__ == '__main__':

@@ -1,3 +1,4 @@
+pub mod ai_scripts;
 pub mod combat_rules;
 #[allow(dead_code)]
 pub mod data {
