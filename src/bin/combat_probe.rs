@@ -320,7 +320,7 @@ fn main() {
                 if mode == "--ai-script" {
                     // Group and skill follow the slots.
                     let (bonus, penalty) =
-                        dwm_port::ai_scripts::totals(&input, b(WORDS), b(WORDS + 1));
+                        dwm_port::ai_scripts::totals(&input, b(WORDS), b(WORDS + 1), &mut [0; 10]);
                     println!("{bonus} {penalty}");
                     continue;
                 }

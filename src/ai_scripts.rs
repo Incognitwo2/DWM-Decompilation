@@ -33,10 +33,15 @@ pub const GROUP_SCRIPTS: [&[u16]; 3] = [
 ];
 
 /// `$DD26` (bonus) and `$DD27` (penalty; `$FF` rejects, `$45E4`).
+/// `$DB61..$DB6A`, the heal family's scratch flags, outlive one skill's
+/// scripts: a later skill can read a flag an earlier one left behind.
+pub type Scratch = [u8; 10];
+
 #[derive(Default)]
 struct Script {
     bonus: u8,
     penalty: u8,
+    scratch: Scratch,
 }
 impl Script {
     fn reject(&mut self) {
@@ -49,6 +54,14 @@ impl Script {
     /// `$455F` on `$DD27`.
     fn minus(&mut self, n: u8) {
         self.penalty = self.penalty.saturating_add(n);
+    }
+    fn set(&mut self, at: u16, value: u8) {
+        self.scratch[usize::from(at - 0xdb61)] = value;
+    }
+    /// Two adjacent flags summed (`$53B6`-`$5434`).
+    fn pair(&self, at: u16) -> u8 {
+        let i = usize::from(at - 0xdb61);
+        self.scratch[i].wrapping_add(self.scratch[i + 1])
     }
 }
 
@@ -436,27 +449,37 @@ fn handler(v: &View, s: &mut Script, at: u16) {
         }
         0x4FD2 if heal_set(id) => {
             let m = &input.slots[me];
-            if !healthy(m.hp, m.max_hp) && !matches!(id, 0x2d | 0x2f) {
+            let low = !healthy(m.hp, m.max_hp);
+            s.set(0xdb61, u8::from(low));
+            if low && !matches!(id, 0x2d | 0x2f) {
                 s.plus(5);
             }
         }
         0x502C if heal_set(id) => {
             let m = &input.slots[me];
+            s.set(0xdb63, 0);
             if !above_half(m.hp, m.max_hp) {
+                s.set(0xdb63, 1);
                 s.plus(10);
-                if m.max_hp / 4 >= m.hp {
+                let low = m.max_hp / 4 >= m.hp;
+                s.set(0xdb65, u8::from(low));
+                if low {
                     s.plus(5);
                 }
             }
         }
         0x50BC if heal_set(id) => {
             let m = &input.slots[me];
-            if m.max_hp / 10 >= m.hp && id != 0x2e {
+            let low = m.max_hp / 10 >= m.hp;
+            s.set(0xdb67, u8::from(low));
+            if low && id != 0x2e {
                 s.plus(5);
             }
         }
         0x5113 if heal_set(id) => {
-            if input.slots[me].hp == 1 && id != 0x2e {
+            let low = input.slots[me].hp == 1;
+            s.set(0xdb69, u8::from(low));
+            if low && id != 0x2e {
                 s.plus(5);
             }
         }
@@ -466,52 +489,187 @@ fn handler(v: &View, s: &mut Script, at: u16) {
             let others = |test: &dyn Fn(u16, u16) -> bool| {
                 (own..own + count)
                     .filter(|&c| c != me && v.alive(c))
-                    .any(|c| {
+                    .filter(|&c| {
                         let m = &input.slots[c];
                         test(m.hp, m.max_hp)
                     })
+                    .count() as u8
             };
             // `$7B35`/`$7B59` divide through `$2F4B` → `$1E0D`, which leaves
             // D = 0. These loops keep the actor's slot in D for the self-skip,
             // so after the first test it skips slot 0 instead.
             let divided = |divisor: u16| {
                 let mut skip = me;
-                (own..own + count).any(|c| {
-                    if c == skip || !v.alive(c) {
-                        return false;
-                    }
-                    skip = 0;
-                    let m = &input.slots[c];
-                    m.max_hp / divisor >= m.hp
-                })
+                (own..own + count)
+                    .filter(|&c| {
+                        if c == skip || !v.alive(c) {
+                            return false;
+                        }
+                        skip = 0;
+                        let m = &input.slots[c];
+                        m.max_hp / divisor >= m.hp
+                    })
+                    .count() as u8
             };
             match at {
                 0x5149 => {
-                    if !matches!(id, 0x2d | 0x2f) && others(&|hp, max| !healthy(hp, max)) {
+                    let n = others(&|hp, max| !healthy(hp, max));
+                    s.set(0xdb62, n);
+                    if !matches!(id, 0x2d | 0x2f) && n != 0 {
                         s.plus(5);
                     }
                 }
                 0x51DA => {
-                    if others(&|hp, max| !above_half(hp, max)) {
+                    let n = others(&|hp, max| !above_half(hp, max));
+                    s.set(0xdb64, n);
+                    if n != 0 {
                         s.plus(10);
-                        if divided(4) {
+                        let n = divided(4);
+                        s.set(0xdb66, n);
+                        if n != 0 {
                             s.plus(5);
                         }
                     }
                 }
                 0x52DC => {
-                    if divided(10) && id != 0x2e {
+                    let n = divided(10);
+                    s.set(0xdb68, n);
+                    if n != 0 && id != 0x2e {
                         s.plus(5);
                     }
                 }
                 _ => {
-                    if others(&|hp, _| hp == 1) && id != 0x2e {
+                    let n = others(&|hp, _| hp == 1);
+                    s.set(0xdb6a, n);
+                    if n != 0 && id != 0x2e {
                         s.plus(5);
                     }
                 }
             }
         }
+        0x53B6 if matches!(id, 0x2e | 0x2f | 0x94) => {
+            if s.pair(0xdb61) >= 2 && id != 0x2f {
+                s.plus(5);
+            }
+        }
+        0x53DD if matches!(id, 0x2e | 0x2f | 0x94) => {
+            if s.pair(0xdb63) >= 2 {
+                s.plus(15);
+                if s.pair(0xdb65) >= 2 {
+                    s.plus(10);
+                }
+            }
+        }
+        0x5411 if id == 0x2f => {
+            if s.pair(0xdb67) >= 2 {
+                s.plus(10);
+            }
+        }
+        0x5434 if id == 0x2f => {
+            if s.pair(0xdb69) >= 2 {
+                s.plus(10);
+            }
+        }
+        // Charged up (`$DB06` bits 0-1) or doubled up (`$DB03` bits 2-3).
+        0x5454 if matches!(id, 0x44..=0x4e | 0x50 | 0x51 | 0x55 | 0x57 | 0x67..=0x69 | 0xd6..=0xd8) => {
+            if v.state(me, 4) & 0x03 != 0 || v.state(me, 1) & 0x0c != 0 {
+                s.plus(20);
+            }
+        }
+        0x5493 if matches!(id, 0x25 | 0x41) => unless_any_lacks(v, s, own, 1, 0x0c),
+        // `$54BE` loads the actor into E, but `$62E0` reuses E as its loop
+        // counter and leaves it one past the opponents: slot foe+3 is tested.
+        0x54BE if class2(input) && matches!(id, 0x25 | 0x41 | 0x7a) => {
+            if matched_attack(input, foe, foe + 3) {
+                s.plus(20);
+            }
+        }
+        // `$54E4` checks the whole side, fainted or absent slots included.
+        0x54E4 if class2(input) && matches!(id, 0x1c | 0x1d | 0x25 | 0x7a | 0x82) => {
+            if (own..own + 3).any(|e| matched_attack(input, foe, e)) {
+                s.plus(10);
+            }
+        }
+        0x551B if class2(input) && matches!(id, 0x18 | 0x1e | 0x1f | 0x72 | 0x73 | 0x77) => {
+            let mut sum = 0u16;
+            let mut count = 0;
+            for c in foe..foe + 3 {
+                if v.alive(c) && (v.state(c, 1) & 0x02 != 0 || v.state(c, 5) & 0x03 != 0) {
+                    sum = sum.wrapping_add(input.slots[c].attack);
+                    count += 1;
+                }
+            }
+            if count != 0 {
+                // `$1E0D` divides the ATK sum by its own high byte (A still
+                // holds it); 0 gives `$FFFF`. The own-side DEF "average" is
+                // `$7DBE`'s 0 or `$FFFF`, doubled.
+                let quotient = match sum >> 8 {
+                    0 => 0xffff,
+                    high => sum / high,
+                };
+                let living = (own..own + 3).filter(|&c| v.alive(c)).count();
+                let average: u16 = if matches!(living, 1 | 2) { 0 } else { 0xffff };
+                if average.wrapping_shl(1) < quotient {
+                    s.plus(10);
+                }
+            }
+        }
+        0x55C4 if id == 0x24 => unless_any_unguarded(v, s, own),
+        0x55D6 if class2(input) && matches!(id, 0x26 | 0x43 | 0x7f) => {
+            unless_any_unguarded(v, s, foe)
+        }
+        // An opponent knows one of the group-1 spells 2, 5, 8, 11, 14, 17-19.
+        0x55F6 if class2(input) && matches!(id, 0x17 | 0x26..=0x28 | 0x7f) => {
+            let strong = |id: u8| matches!(id, 0x02 | 0x05 | 0x08 | 0x0b | 0x0e | 0x11..=0x13);
+            if (foe..foe + 3).any(|c| {
+                v.alive(c)
+                    && input.slots[c]
+                        .skills
+                        .iter()
+                        .map_while(|&k| (group_of(k) != 0).then_some(k))
+                        .any(|k| group_of(k) == 1 && strong(k))
+            }) {
+                s.plus(10);
+            }
+        }
         _ => {}
+    }
+}
+
+/// `$7C6E`: class 2 only.
+fn class2(input: &AiInput) -> bool {
+    input.class == 2
+}
+/// Record byte 1's high nibble (`$DC64`); 0 for an empty slot.
+fn group_of(id: u8) -> u8 {
+    if id == 0xff {
+        0
+    } else {
+        SKILLS[usize::from(id)].category >> 4
+    }
+}
+/// `$62E0` + `$6321`: slot `e`'s ATK is at least half the opponents' lowest
+/// DEF, and half its ATK is below it. The lowest DEF starts from the first
+/// opponent, or 0 when that one is down.
+fn matched_attack(input: &AiInput, foe: usize, e: usize) -> bool {
+    let mut lowest = if input.slots[foe].alive {
+        input.slots[foe].defense
+    } else {
+        0
+    };
+    for c in foe + 1..foe + 3 {
+        if input.slots[c].alive && input.slots[c].defense < lowest {
+            lowest = input.slots[c].defense;
+        }
+    }
+    let attack = input.slots[e].attack;
+    attack >= lowest >> 1 && attack >> 1 < lowest
+}
+/// `$634C`: rejects unless a living slot lacks rank 3 in both middle fields
+/// of packed byte 4.
+fn unless_any_unguarded(v: &View, s: &mut Script, base: usize) {
+    if !(base..base + 3).any(|c| v.alive(c) && v.packed(c, 4) & 0x3c != 0x3c) {
+        s.reject();
     }
 }
 
@@ -524,13 +682,17 @@ const PORTED: &[u16] = &[
     0x6784, 0x45F2, 0x4685, 0x4702, 0x4725, 0x4745, 0x4785, 0x47D9, 0x47F5, 0x4821, 0x4843, 0x4865,
     0x4969, 0x4983, 0x499D, 0x49B7, 0x4A5C, 0x4A94, 0x4ACC, 0x4AF6, 0x4B3D, 0x4B8C, 0x4BCC, 0x4C13,
     0x4D56, 0x4DF9, 0x4E18, 0x4E36, 0x4E76, 0x4EB9, 0x4EE4, 0x4F2E, 0x4F61, 0x4F94, 0x4FB3, 0x4FD2,
-    0x502C, 0x50BC, 0x5113, 0x5149, 0x51DA, 0x52DC, 0x536A,
+    0x502C, 0x50BC, 0x5113, 0x5149, 0x51DA, 0x52DC, 0x536A, 0x53B6, 0x53DD, 0x5411, 0x5434, 0x5454,
+    0x5493, 0x54BE, 0x54E4, 0x551B, 0x55C4, 0x55D6, 0x55F6,
 ];
 
 /// `$7865`: group `group`'s scripts for skill `id`, as the final `$DD26`
 /// bonus and `$DD27` penalty. The list stops once the penalty is `$FF`.
-pub fn totals(input: &AiInput, group: u8, id: u8) -> (u8, u8) {
-    let mut s = Script::default();
+pub fn totals(input: &AiInput, group: u8, id: u8, scratch: &mut Scratch) -> (u8, u8) {
+    let mut s = Script {
+        scratch: *scratch,
+        ..Script::default()
+    };
     let Some(list) = GROUP_SCRIPTS.get(usize::from(group).wrapping_sub(1)) else {
         return (0, 0);
     };
@@ -543,12 +705,13 @@ pub fn totals(input: &AiInput, group: u8, id: u8) -> (u8, u8) {
             break;
         }
     }
+    *scratch = s.scratch;
     (s.bonus, s.penalty)
 }
 /// `$78A2`: `None` drops the skill (rejected, or the penalty exceeds the
 /// bonus); otherwise the weight gains bonus − penalty.
-pub fn run(input: &AiInput, group: u8, id: u8) -> Option<u8> {
-    let (bonus, penalty) = totals(input, group, id);
+pub fn run(input: &AiInput, group: u8, id: u8, scratch: &mut Scratch) -> Option<u8> {
+    let (bonus, penalty) = totals(input, group, id, scratch);
     if penalty == 0xff {
         None
     } else {

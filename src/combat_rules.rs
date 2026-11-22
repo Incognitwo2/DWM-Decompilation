@@ -1375,6 +1375,7 @@ pub fn ai_action(
             *w = w.saturating_add((word() % 16) as u8);
         }
         // `$7439`: other groups drop out; the group scripts may reject.
+        let mut scratch = crate::ai_scripts::Scratch::default();
         for k in 0..8 {
             let g = ai_group(skill(k));
             if g == 0 {
@@ -1387,7 +1388,7 @@ pub fn ai_action(
             }
             // `$78A2`: a rejected skill drops out; otherwise bonus − penalty
             // (0 on underflow) is added with 8-bit wrap.
-            match crate::ai_scripts::run(input, group, skill(k)) {
+            match crate::ai_scripts::run(input, group, skill(k), &mut scratch) {
                 Some(adjust) if native(skill(k)) => weights[k] = weights[k].wrapping_add(adjust),
                 _ => weights[k] = 0,
             }

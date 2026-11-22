@@ -135,7 +135,8 @@ HANDLED = (0x03, 0x12, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1C, 0x1D, 0x20, 0x21, 0x2
            0x67, 0x68, 0x6A, 0x6C, 0x6D, 0x6E, 0x70, 0x72, 0x78, 0x7D, 0x8A, 0x8F, 0x92,
            0x93, 0x94, 0x96, 0xDA, 0xDC, 0x2C, 0x2D, 0x2E, 0x30, 0x31, 0x33, 0x3B,
            0x3D, 0x3F, 0x40, 0x42, 0x44, 0x4F, 0x50, 0x51, 0x55, 0x57, 0x59, 0x66, 0x81,
-           0x95, 0xD6, 0x00, 0x13)
+           0x95, 0xD6, 0x00, 0x13, 0x24, 0x25, 0x41, 0x7A, 0x1C, 0x82, 0x18, 0x1E, 0x72,
+           0x77, 0x26, 0x43, 0x7F, 0x17, 0x28, 0x2F, 0x94, 0x45)
 
 
 def random_skills(rng, skills_by_group):
@@ -175,13 +176,18 @@ def random_case(rng, skills_by_group):
         defense = rng.choice((rng.randrange(0, 600), 1, 256))
         agility = rng.choice((rng.randrange(0, 600), 1, 256))
         max_mp = rng.choice((rng.randrange(0, 200), max_hp))
-        words7 = [hp, max_hp, rng.randrange(0, 120), rng.randrange(1, 1000), defense, agility,
+        words7 = [hp, max_hp, rng.randrange(0, 120),
+                  rng.choice((rng.randrange(1, 1000), rng.randrange(1, 90))), defense, agility,
                   max_mp]
         state = [0] * 8
         for _ in range(rng.choice((0, 0, 1, 2, 3))):
             state[rng.randrange(8)] |= 1 << rng.randrange(8)
         if rng.random() < 0.1:
             state[rng.randrange(8)] |= rng.randrange(256)
+        if rng.random() < 0.15:
+            # Bits the scripts test: DB03 1-3, DB06 0-1, DB07 0-1.
+            k, bit = rng.choice(((1, 2), (1, 4), (1, 8), (4, 1), (4, 2), (5, 1), (5, 2)))
+            state[k] |= bit
         ranks = [rng.choice((0, 0, 1, 2, 3)) for _ in range(27)]
         if rng.random() < 0.2:
             ranks = [3] * 27
