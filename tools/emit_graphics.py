@@ -96,7 +96,8 @@ def emit(rom, destination):
         colors=palette(rom,address,count)
         out.append(f'pub static {name}: [[u8;3];{count}] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')
     out.append('pub static ROM_STARRY_SKY: &[u8] = '+asset('starry-sky.rgb',starry_sky(rom))+';')
-    emit_story(rom,destination,MAPS)
+    # Map $70 holds the gate NPC talk scripts ($06:$6197 sets D8D3=$70 in mazes).
+    emit_story(rom,destination,MAPS+[(0x70,"TRAVELERS' GATE")])
     emit_audio(rom,destination)
     out.append('include!(concat!(env!("OUT_DIR"),"/audio.rs"));')
     out.append('include!(concat!(env!("OUT_DIR"),"/story.rs"));')

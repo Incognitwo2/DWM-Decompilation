@@ -1133,7 +1133,9 @@ impl Game {
             }
             self.boss_encounter = false;
         } else {
-            self.try_post_battle_join(self.enemy_id, result);
+            if !self.master_battle() {
+                self.try_post_battle_join(self.enemy_id, result);
+            }
             self.return_scene = Scene::Dungeon;
         }
         self.save_game();

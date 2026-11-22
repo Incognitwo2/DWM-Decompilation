@@ -325,6 +325,9 @@ impl Game {
                 self.open_field_menu();
             }
         } else if self.scene == Scene::Dungeon {
+            if self.talk_to_gate_npc() {
+                return;
+            }
             if self.adjacent(self.stairs_x, self.stairs_y) {
                 self.advance_gate_floor();
             } else {

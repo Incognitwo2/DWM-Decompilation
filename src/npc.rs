@@ -355,7 +355,7 @@ impl Game {
             return;
         }
         let flags = self.story.get(GATE_NPC + 5);
-        let script = self.story.get(0xd8d7);
+        let script = self.story.get(0xd8d7) | u8::from(self.gate_script_running());
         if self.story.get(GATE_NPC + 7) == 0 && flags & 0x40 == 0 && script == 0 {
             self.story.set(GATE_NPC + 5, flags | 1);
             let result = self.gate_npc_step();
@@ -374,5 +374,288 @@ impl Game {
             let flags = self.story.get(GATE_NPC + 5);
             self.story.set(GATE_NPC + 5, flags & !0x40);
         }
+    }
+}
+
+/// Gate NPC talk scripts: `$06:$6197` sets the script map `D8D3` to `$70`
+/// whenever `C969` marks a maze floor, and the slot's +4 byte picks the script.
+pub const GATE_SCRIPT_MAP: usize = 0x70;
+/// `$0x:$2482` caps for max HP, max MP, attack, defense, agility, intelligence.
+const STAT_CAPS: [u16; 6] = [999, 999, 999, 999, 511, 255];
+/// `$04:$69A9` (event `$52`): three master opponents. The party's level sum
+/// plus one, divided by 20 and capped at 7, picks a `$6A3C` base; each member
+/// adds `C899 & 15` after its own `$12D0` call.
+pub fn master_team(rng: &mut crate::rng::RomRng, levels: &[u8]) -> [usize; 3] {
+    let sum: u16 = levels.iter().map(|&l| u16::from(l)).sum();
+    let base = MASTER_TEAM_BASES[usize::from((sum + 1) / 20).min(7)];
+    [(); 3].map(|_| base + usize::from(rng.next_high() & 15))
+}
+/// `$04:$6BDF` (event `$59`): the first stat whose weighted value (agility
+/// doubled, intelligence quadrupled) is not above any later one.
+pub fn medicine_stat(stats: [u16; 6]) -> usize {
+    let w = |i: usize| u32::from(stats[i]) * [1, 1, 1, 1, 2, 4][i];
+    (0..5)
+        .find(|&i| (i + 1..6).all(|j| w(i) <= w(j)))
+        .unwrap_or(5)
+}
+/// `$04:$6BA0` (event `$58`): the wizard's warp moves the floor index `C939`
+/// 19 floors on, stopping two before the boss; the stairs flag then adds one.
+pub fn warp_floor(floor: u8, last: u8) -> u8 {
+    let stop = last.wrapping_sub(2);
+    if floor == stop {
+        return floor;
+    }
+    let next = floor.wrapping_add(0x13);
+    if next < stop {
+        next
+    } else {
+        stop.wrapping_sub(1)
+    }
+}
+fn stats_array(s: &Stats) -> [u16; 6] {
+    [s.hp, s.mp, s.attack, s.defense, s.agility, s.intelligence].map(|v| v.clamp(0, 0xffff) as u16)
+}
+impl Game {
+    /// Talking to the wandering NPC in front of Terry starts its map `$70` script.
+    pub fn talk_to_gate_npc(&mut self) -> bool {
+        let (dx, dy) = self.player_facing;
+        if !self.story.enabled || !self.gate_npc_blocks(self.player_x + dx, self.player_y + dy) {
+            return false;
+        }
+        let id = usize::from(self.story.get(GATE_NPC + 4));
+        let Some(script) = ROM_SCRIPTS
+            .iter()
+            .find(|s| s.map == GATE_SCRIPT_MAP && s.id == id)
+        else {
+            return false;
+        };
+        self.walking = None;
+        self.story.set(0xf406, 0);
+        self.story.set(0xf501, 0);
+        self.story.active = true;
+        self.story.map = GATE_SCRIPT_MAP;
+        self.story.script = id;
+        self.story.bank = script.bank;
+        self.story.pc = script.pc;
+        self.story.error = None;
+        self.story.wait = 0;
+        true
+    }
+    /// Whether a gate NPC script owns the Dungeon scene.
+    pub fn gate_script_running(&self) -> bool {
+        self.story.enabled && self.story.active && self.story.map == GATE_SCRIPT_MAP
+    }
+    /// Runs gate script words on the Dungeon scene. Every script ends with
+    /// effect `$0D` on actor 1 (`$04:$4B27`), which flickers the NPC out and
+    /// leaves it hidden; natively it is removed when the script ends.
+    pub fn tick_gate_script(&mut self) {
+        if !self.gate_script_running() || self.scene != Scene::Dungeon {
+            return;
+        }
+        for _ in 0..128 {
+            if !self.story.pages.is_empty() || self.story.naming || self.story.moving {
+                return;
+            }
+            if self.story.wait > 0 {
+                if self.story.get(0xfff2) != 0 || self.story.frame & 7 == 0 {
+                    self.story.wait -= 1;
+                }
+                return;
+            }
+            if let Err(error) = self.run_story_word() {
+                self.story.error = Some(error);
+                self.story.active = false;
+            }
+            if !self.story.active {
+                if self.story.error.is_none() {
+                    self.clear_gate_npc();
+                }
+                return;
+            }
+            if self.scene != Scene::Dungeon {
+                return;
+            }
+        }
+    }
+    /// Events `$52`-`$59`, used by the gate NPC scripts (dispatch `$04:$5620`).
+    pub fn gate_event(&mut self, op: usize, arg: usize) {
+        let mut rng = self.rom_rng();
+        let roll = rng.high();
+        match op {
+            0x52 => {
+                let levels: Vec<u8> = self
+                    .party
+                    .iter()
+                    .map(|m| m.level.clamp(0, 255) as u8)
+                    .collect();
+                let team = master_team(&mut rng, &levels);
+                self.set_rom_rng(rng);
+                self.story.set(0xda02, 2);
+                for (i, &id) in team.iter().enumerate() {
+                    let [low, high] = (id as u16).to_le_bytes();
+                    self.story.set(0xda03 + 2 * i as u16, low);
+                    self.story.set(0xda04 + 2 * i as u16, high);
+                }
+                self.story.set(0xda09, 2);
+                self.story.set(0xdb55, 0);
+                self.start_formation(&team);
+                self.open_encounter(false);
+            }
+            0x53 => {
+                // $04:$6A61: face Terry, vertical offset first.
+                if let Some(npc) = self.gate_npc() {
+                    let (px, py) = (self.player_x * 16 + 8, self.player_y * 16 + 8);
+                    let toward = if py >> 4 != npc.y >> 4 {
+                        if py < npc.y { 0 } else { 2 }
+                    } else if px >> 4 != npc.x >> 4 {
+                        if px < npc.x { 3 } else { 1 }
+                    } else {
+                        return;
+                    };
+                    self.story.set(GATE_NPC + 6, (toward + 2) & 3);
+                }
+            }
+            0x54 | 0x57 => {
+                // $6ACE: item C899 % 37 + 1; $6B73: $13 + C899 % 5.
+                let item = if op == 0x54 {
+                    usize::from(crate::rng::div8(roll, 37).1) + 1
+                } else {
+                    usize::from(crate::rng::div8(roll, 5).1) + 0x13
+                };
+                if self.bag.len() < 20 {
+                    self.bag.push(item);
+                    self.story.set(0xc180, 0x08);
+                    self.story.set(0xc181, item as u8);
+                }
+                if op == 0x57 {
+                    // The merchant loop shows a text between gifts; the ROM's
+                    // idle frames step the RNG there (one step natively).
+                    rng.step();
+                    self.set_rom_rng(rng);
+                }
+            }
+            0x55 => {
+                // $6AFA: a random bag item is taken.
+                let count = self.bag.len().min(20) as u8;
+                self.story.set(0xd8e1, count);
+                if count > 0 {
+                    let item = self
+                        .bag
+                        .remove(usize::from(crate::rng::div8(roll, count).1));
+                    self.story.set(0xc180, 0x08);
+                    self.story.set(0xc181, item as u8);
+                }
+            }
+            0x56 => {
+                // $6B3A: a tenth of the 24-bit purse.
+                let tax = self.gold() / 10;
+                self.story.set(0xd8e1, u8::from(tax != 0));
+                if tax > 0 {
+                    self.set_gold(self.gold() - tax);
+                    self.story.set(0xc180, 0x01);
+                    for (i, b) in tax.to_le_bytes()[..3].iter().enumerate() {
+                        self.story.set(0xc181 + i as u16, *b);
+                    }
+                }
+            }
+            0x58 => {
+                let floor = warp_floor(self.story.get(0xc939), self.story.get(0xc93a));
+                self.story.set(0xc939, floor);
+                self.dungeon_depth = i32::from(floor) + 1;
+                self.story.active = false;
+                self.story.pages.clear();
+                self.clear_gate_npc();
+                self.advance_gate_floor();
+            }
+            0x59 => {
+                let Some(m) = self.party.get_mut(arg) else {
+                    self.story.set(0xd8e1, 0xff);
+                    return;
+                };
+                self.story.set(0xd8e1, arg as u8);
+                let stat = medicine_stat(stats_array(&m.stats));
+                let s = &mut m.stats;
+                let field = [
+                    &mut s.hp,
+                    &mut s.mp,
+                    &mut s.attack,
+                    &mut s.defense,
+                    &mut s.agility,
+                    &mut s.intelligence,
+                ];
+                let value = field.into_iter().nth(stat).unwrap();
+                *value = (*value + 20).min(i32::from(STAT_CAPS[stat]));
+                self.story.set(0xc180, 0x02);
+                self.story.set(0xc181, arg as u8);
+                self.story.set(0xc190, 0x02);
+                self.story.set(0xc191, stat as u8);
+            }
+            _ => {}
+        }
+    }
+    /// Names in the `C180`/`C190` buffers that text code `$F9` prints, in order.
+    pub fn text_subjects(&mut self) -> Vec<String> {
+        let mut names = Vec::new();
+        for at in [0xc180u16, 0xc190] {
+            let kind = self.story.get(at);
+            let value = |g: &Self, i: u16| g.story.get(at + i);
+            let name = match kind {
+                0x08 => ITEMS
+                    .get(usize::from(value(self, 1)))
+                    .map(|i| i.name.to_string()),
+                0x01 => Some(
+                    u32::from_le_bytes([value(self, 1), value(self, 2), value(self, 3), 0])
+                        .to_string(),
+                ),
+                0x02 if at == 0xc180 => self.party.get(usize::from(value(self, 1))).map(|m| {
+                    if m.nickname.is_empty() {
+                        species(m.species).name.to_string()
+                    } else {
+                        m.nickname.clone()
+                    }
+                }),
+                0x02 => STAT_NAMES
+                    .get(usize::from(value(self, 1)))
+                    .map(|s| s.to_string()),
+                _ => None,
+            };
+            if let Some(name) = name {
+                names.push(name);
+                self.story.set(at, 0);
+            }
+        }
+        names
+    }
+    /// `$50:$64F5`: `DA09 = 2` marks a master battle.
+    pub fn master_battle(&self) -> bool {
+        self.gate_script_running() && self.story.get(0xda09) == 2
+    }
+    /// `$50:$6502`: losing a master battle is no game over. A wiped party's
+    /// first member gets 1 HP, and the script continues with `DB55 = 1`.
+    pub fn finish_master_battle_loss(&mut self, _result: &mut String) -> bool {
+        if !self.master_battle() {
+            return false;
+        }
+        self.story.set(0xdb55, 1);
+        self.story.set(0xda09, 0);
+        if self.party.iter().all(|m| m.hp == 0)
+            && let Some(m) = self.party.first_mut()
+        {
+            m.hp = 1;
+            m.ailments = Ailments::NONE;
+        }
+        self.scene = Scene::Message;
+        self.return_scene = Scene::Dungeon;
+        true
+    }
+    /// `$50:$57AD`/`$5826`: fleeing a non-wild battle always works and counts
+    /// as a loss (`DB55 = 1`).
+    pub fn master_battle_escape(&mut self) -> bool {
+        if !self.master_battle() {
+            return false;
+        }
+        self.story.set(0xdb55, 1);
+        self.story.set(0xda09, 0);
+        true
     }
 }

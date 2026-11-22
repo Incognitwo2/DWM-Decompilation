@@ -203,23 +203,26 @@ impl Game {
     }
     pub fn story_say(&mut self, id: usize) {
         if let Some(text) = ROM_TEXTS.iter().find(|t| t.id == id) {
-            let item = (self.story.get(0xc180) == 0x08)
-                .then(|| ITEMS.get(usize::from(self.story.get(0xc181))))
-                .flatten();
-            if item.is_some() {
-                self.story.set(0xc180, 0);
-            }
-            let subject = item.map(|i| i.name).unwrap_or_else(|| {
-                self.party
-                    .first()
-                    .map(|m| species(m.species).name)
-                    .unwrap_or("Slime")
-            });
+            let mut subjects = self.text_subjects().into_iter();
+            let fallback = self
+                .party
+                .first()
+                .map(|m| species(m.species).name)
+                .unwrap_or("Slime");
             let choice = text.choice;
             let text = text
                 .text
                 .replace("{hero}", &self.story.name)
-                .replace("{subject}", subject);
+                .split("{subject}")
+                .enumerate()
+                .map(|(i, part)| {
+                    if i == 0 {
+                        part.to_string()
+                    } else {
+                        subjects.next().unwrap_or_else(|| fallback.to_string()) + part
+                    }
+                })
+                .collect::<String>();
             self.story.start_dialogue(&text, choice);
             self.story.last_text = id;
         } else {
@@ -572,7 +575,7 @@ impl Game {
             }
         }
     }
-    fn run_story_word(&mut self) -> Result<(), String> {
+    pub(crate) fn run_story_word(&mut self) -> Result<(), String> {
         let address = self.story.pc;
         let word = self.story.fetch()?;
         if word == 0xffff {
@@ -960,8 +963,9 @@ impl Game {
                 self.story.wait = u32::from(a[0] & 255);
                 self.story.set(0xfff2, 1);
             }
-            0x50 | 0x51 | 0x52 | 0x53 | 0x54 | 0x55 | 0x56 | 0x57 | 0x58 | 0x59 | 0x5c | 0x5d
-            | 0x5f | 0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 => {}
+            // Gate NPC events ($04:$69A9-$6BDF), in src/npc.rs.
+            0x52..=0x59 => self.gate_event(op, actor),
+            0x50 | 0x51 | 0x5c | 0x5d | 0x5f | 0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 => {}
             _ => {
                 return Err(format!(
                     "Untranslated event {:02X}:{address:04X} command {op:02X}",
@@ -1136,7 +1140,8 @@ impl Story {
         s.active = r.number(1)? != 0;
         s.bank = r.number(15)? as usize;
         s.pc = r.number(65535)? as u16;
-        s.map = r.number(106)? as usize;
+        // Up to map $70, the gate NPC scripts (src/npc.rs).
+        s.map = r.number(0x70)? as usize;
         s.script = r.number(255)? as usize;
         s.screen = r.number(15)? as usize;
         s.wait = r.number(65535)? as u32;

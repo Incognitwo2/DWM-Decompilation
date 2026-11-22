@@ -88,6 +88,8 @@ def main():
     gates=docs['gate_generation']['tables']
     out.append(f"pub static MIMIC_ENEMIES: [usize;9] = {literal([r[0] for r in gates['mimic_enemies']['values']])};")
     out.append(f"pub static MIMIC_TEXT: &str = {literal(gates['mimic_text']['text'])};")
+    out.append(f"pub static MASTER_TEAM_BASES: [usize;8] = {literal([r[0] for r in gates['master_team_bases']['values']])};")
+    out.append(f"pub static STAT_NAMES: [&str;6] = {literal(gates['stat_names']['values'])};")
     keys=('floor_type1','floor_type2','floor_type3','last_floor','boss_map_type','boss_x','boss_y','depth_tier')
     table('GATE_FLOOR_CONFIGS','GateFloorConfig',[(k,'usize') for k in keys],[dict(zip(keys,r)) for r in gates['gate_floor_data']['values']])
     table('GATE_BOSS_ENCOUNTERS','GateBossEncounter',[('fight_eid','usize'),('join_eid','usize')],[dict(zip(('fight_eid','join_eid'),r)) for r in gates['boss_gate_encounters']['values']])

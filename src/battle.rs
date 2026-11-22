@@ -2773,6 +2773,9 @@ impl Game {
         }
     }
     fn retreat(&mut self, result: &mut String) {
+        if self.finish_master_battle_loss(result) {
+            return;
+        }
         if self.arena_battle() {
             self.finish_arena_match(false, result);
             return;
@@ -2981,7 +2984,7 @@ impl Game {
                     (50 + (self.party[actor].agility() - self.enemy_agility()) / 2).clamp(10, 90);
                 // `$50:$574C` names the hero (`$CD21`) in `$2A`.
                 result.push_str(&rom_text(0x2a, &self.hero_text("{HERO}"), "", ""));
-                if self.rng.range(1, 100) <= chance {
+                if self.master_battle_escape() || self.rng.range(1, 100) <= chance {
                     self.battle_message = result;
                     self.scene = Scene::Message;
                     self.return_scene = Scene::Dungeon;

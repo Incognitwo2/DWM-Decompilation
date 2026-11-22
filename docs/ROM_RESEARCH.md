@@ -1316,8 +1316,39 @@ When blocked it snaps to the centre, sets timer 8 and turns to `C899 & 3`.
 Reaching a centre sets timer `$10` and turns only when `C899 & $C0` is 0. It
 draws no RNG value of its own. `$4A48` then decrements the timer and clears
 moving bit 0. `tests/test_rom_gate_floor.py` runs the handler for 120 frames
-in 150 cases and compares the slot bytes after each frame. Its talk scripts
-are not ported. Kind 8 (sub-kind `$FF`) is a Mimic. `$01:$5B7B` requests
+in 150 cases and compares the slot bytes after each frame.
+
+Talking to it runs map `$70` (112) script `slot+4` (1-6): `$06:$6197` sets
+`D8D3 = $70` whenever `C969` is set. The six are master battles whose lines
+branch on `C92C`:
+- `$52` (`$04:$69A9`) builds the team. The party level sum (roster `+$0C`)
+  plus one, divided by 20 and capped at 7, picks `$6A3C[n]` (`$160 + $10n`).
+  Each member adds `C899 & 15` after its own `$12D0` call. It sets
+  `DA02 = 2` (enemy count - 1; the Mimic's 0 means one enemy) and `DA09 = 2`
+  (master battle; the Mimic's 0 means wild).
+- At battle end (`$50:$64F5`), a master loss (`DB55 = 1`) is no game over.
+  If the party is wiped, `$651B` gives the first member 1 HP, and the script
+  takes its loss branch: `$55` removes a random bag item, `$56` takes a tenth
+  of the gold.
+- With `DB73` set (`$51:$43CF`, non-wild), escape skips the roll (`$50:$57AD`)
+  and counts as a loss (`$5826`).
+- Rewards: `$54` gives item `C899 % 37 + 1`, `$57` gives `$13 + C899 % 5`
+  until the bag is full, and `$58` warps `C939` 19 floors on, stopping two
+  before the boss.
+- `$59 n` adds 20 to party slot n's first stat (max HP, max MP, attack,
+  defense, agility x2, intelligence x4) whose weighted value is not above any
+  later one. Caps are 999/999/999/999/511/255, and names come from text
+  `$02:$35`+.
+- Each script ends with effect `$0D` on actor 1 (`$04:$4B27`), which
+  flickers the NPC out and leaves it hidden.
+
+`tests/test_rom_gate_floor.py` runs `$52`, `$58` and `$59` unchanged.
+`tests/gates.rs` wins and loses a master fight and saves during the battle.
+Natively: the flicker is skipped and the NPC is removed; the merchant loop
+steps the RNG once per gift where the ROM's idle frames step it an unknown
+number of times; and `$1C`'s other effects in these scripts wait 32 frames.
+
+Kind 8 (sub-kind `$FF`) is a Mimic. `$01:$5B7B` requests
 field text `$0217` (bank `$41` mode 2, index `$17`, "The treasure box is really
 a Mimic!"). `$06:$6A1A` sees `C917 = $17`, and `$6AD7` starts a battle with
 enemy `$06:$6B0C[CAB4]`: ids `$13D`-`$144`, species 194, levels 1-38. The

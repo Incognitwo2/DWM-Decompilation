@@ -188,6 +188,72 @@ class RomGateFloorChecks(unittest.TestCase):
         self.assertEqual(got, expected)
         self.assertTrue({5, 6} <= set(expected))
 
+    def probe_lines(self, mode, cases):
+        run = subprocess.run([str(self.probe), mode], capture_output=True, text=True, check=True,
+                             input="".join(" ".join(map(str, c)) + "\n" for c in cases))
+        return [list(map(int, line.split())) for line in run.stdout.splitlines()]
+
+    def test_master_team_matches_event_52(self):
+        """$04:$69A9 sums party levels from roster +$0C and rolls three ids."""
+        rng = random.Random(0x69A9)
+        cases = [(rng.randrange(65536), *[rng.choice((255, rng.randrange(1, 100))) for _ in range(3)])
+                 for _ in range(400)]
+        expected = []
+        for seed, *levels in cases:
+            cpu = LeafCpu(self.rom, 0x04)
+            m = cpu.mem
+            m[0xC899], m[0xC89A] = seed >> 8, seed & 255
+            for slot, level in enumerate(levels):
+                m[0xCA8E + slot] = 255 if level == 255 else slot
+                m[0xCB0C + slot * 0x95] = 0 if level == 255 else level
+            cpu.run(0x69A9)
+            self.assertEqual((m[0xDA02], m[0xDA09]), (2, 2))
+            expected.append([cpu.word(0xDA03), cpu.word(0xDA05), cpu.word(0xDA07),
+                             m[0xC899] << 8 | m[0xC89A]])
+        self.assertEqual(self.probe_lines("--master-team", cases), expected)
+
+    def test_medicine_and_wizard_warp_match_events_58_59(self):
+        """$04:$6BDF raises one stat by 20 under its cap; $6BA0 moves C939."""
+        rng = random.Random(0x6BDF)
+        caps = (999, 999, 999, 999, 511, 255)
+        cases = []
+        for _ in range(500):
+            top = rng.choice((30, 120, 999))
+            cases.append([min(rng.randrange(1, top + 1), cap) if rng.random() < 0.9 else cap - rng.randrange(25)
+                          for cap in caps])
+        expected = []
+        for stats in cases:
+            cpu = LeafCpu(self.rom, 0x04)
+            m = cpu.mem
+            slot = 1
+            m[0xCA8E + slot] = slot
+            for i, at in enumerate((0xCB13, 0xCB17, 0xCB19, 0xCB1B, 0xCB1D, 0xCB1F)):
+                cpu.set_word(at + slot * 0x95, stats[i])
+
+            def fetch(c):
+                c.reg[1] = slot
+            cpu.stubs[0x71EF] = fetch
+            for stub in (0x0010, 0x097A, 0x0C80, 0x55F5):
+                cpu.stubs[stub] = lambda c: None
+            cpu.run(0x6BDF)
+            after = [cpu.word(at + slot * 0x95) for at in (0xCB13, 0xCB17, 0xCB19, 0xCB1B, 0xCB1D, 0xCB1F)]
+            expected.append(after)
+        got = []
+        for stats, (index,) in zip(cases, self.probe_lines("--medicine", cases)):
+            raised = list(stats)
+            raised[index] = min(raised[index] + 20, caps[index])
+            got.append(raised)
+        self.assertEqual(got, expected)
+        self.assertGreater(sum(a != list(c) for a, c in zip(expected, cases)), 400)
+        warps = [(floor, last) for last in range(3, 40) for floor in range(last)]
+        expected = []
+        for floor, last in warps:
+            cpu = LeafCpu(self.rom, 0x04)
+            cpu.mem[0xC939], cpu.mem[0xC93A] = floor, last
+            cpu.run(0x6BA0)
+            expected.append([cpu.mem[0xC939]])
+        self.assertEqual(self.probe_lines("--warp-floor", warps), expected)
+
     def test_encounter_counter_seed_matches_original(self):
         seeds = list(range(0, 65536, 97))
         expected = []

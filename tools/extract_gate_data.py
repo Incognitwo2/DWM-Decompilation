@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from extract_story import CHARMAP
 from rom_lz import decode_stream
 
 ROM_MD5 = "1ca6579359f21d8e27b446f865bf6b83"
@@ -104,7 +105,6 @@ def main() -> int:
         raise ValueError("unexpected Mimic encounter table")
     decoded["mimic_enemies"] = {"bank": 0x06, "address": "0x6B0C", "rows": 9, "row_width": 2,
                                 "values": [[i] for i in mimic_ids]}
-    from extract_story import CHARMAP
     at, chars = bank_offset(0x509B, 0x41), []
     while rom[at] not in (0xF0, 0xF7):
         value = rom[at]
@@ -113,6 +113,24 @@ def main() -> int:
     decoded["mimic_text"] = {"bank": 0x41, "address": "0x509B", "text": "".join(chars)}
     if not decoded["mimic_text"]["text"].endswith("!"):
         raise ValueError("unexpected Mimic text")
+    # $04:$69A9 (event $52): master team base by (party level sum + 1) / 20.
+    master_rows = read_table(rom, 0x6A3C, 8, 2, 0x04)
+    master_bases = [row[0] | row[1] << 8 for row in master_rows]
+    if master_bases != list(range(0x160, 0x1E0, 0x10)):
+        raise ValueError("unexpected master team table")
+    decoded["master_team_bases"] = {"bank": 0x04, "address": "0x6A3C", "rows": 8, "row_width": 2,
+                                    "values": [[b] for b in master_bases]}
+    # Event $59 names the raised stat with $41 name text $02:$35+n.
+    stat_names = []
+    for address in (0x53A4, 0x53A7, 0x53AA, 0x53B7, 0x53C5, 0x53CD):
+        at, chars = bank_offset(address, 0x41), []
+        while rom[at] != 0xF0:
+            chars.append(CHARMAP[rom[at]])
+            at += 1
+        stat_names.append("".join(chars))
+    if [len(n) for n in stat_names] != [2, 2, 12, 13, 7, 12]:
+        raise ValueError("unexpected stat name text")
+    decoded["stat_names"] = {"bank": 0x41, "address": "0x53A4", "values": stat_names}
     counter_rows = read_table(rom, 0x6E3D, 50, 4)
     decoded["encounter_counter_table"] = {
         "bank": BANK, "address": "0x6E3D", "rows": 50, "row_width": 4,

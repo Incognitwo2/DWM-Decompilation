@@ -186,6 +186,11 @@ impl Game {
     /// Finish the current cell even after release; direction changes take
     /// effect at the next center. Rechecking art mid-step traps carpet walkers.
     pub fn tick_walking(&mut self, input: Option<(i32, i32)>) {
+        // Gate NPC scripts run on the Dungeon scene (see src/npc.rs).
+        if self.scene == Scene::Dungeon && self.gate_script_running() {
+            self.tick_gate_script();
+            return;
+        }
         if !self.field_timing_available() {
             return;
         }

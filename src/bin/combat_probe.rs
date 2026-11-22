@@ -120,6 +120,24 @@ fn main() {
                     r.kind, r.map, r.x, r.y, chests, rng.state
                 );
             }
+            "--master-team" => {
+                // seed, then party levels (255 = empty slot).
+                let mut rng = dwm_port::rng::RomRng { state: v[0] as u16 };
+                let levels: Vec<u8> = v[1..4]
+                    .iter()
+                    .filter(|&&l| l != 255)
+                    .map(|&l| l as u8)
+                    .collect();
+                let team = dwm_port::npc::master_team(&mut rng, &levels);
+                println!("{} {} {} {}", team[0], team[1], team[2], rng.state);
+            }
+            "--medicine" => {
+                let stats: [u16; 6] = std::array::from_fn(|i| v[i] as u16);
+                println!("{}", dwm_port::npc::medicine_stat(stats));
+            }
+            "--warp-floor" => {
+                println!("{}", dwm_port::npc::warp_floor(v[0] as u8, v[1] as u8));
+            }
             "--exploration" => {
                 // 16 grid cells, 16 explored flags, prior C92D.
                 let mut game = dwm_port::game::Game::default();

@@ -120,7 +120,9 @@ unfinished. Full frame-by-frame equivalence has not been established.
 Maze floors, stairs, arrival, wandering-NPC slots and floor objects come from a
 port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
 produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate
-entry. The wandering NPC walks as in the ROM but cannot be talked to yet.
+entry. The wandering NPC walks as in the ROM. It is a master who challenges
+you with its original script: a three-monster battle scaled to your party's
+levels, then the script's rewards for a win or penalties for a loss.
 Treasure, rare-chest, priest, shop and maze special rooms open as in the ROM.
 Forest, coliseum and conveyor rooms still become maze floors. Empty floor
 objects are Mimics and start the ROM's Mimic battle.
