@@ -1276,8 +1276,21 @@ helpers unchanged over 384 cases. Placement follows `$6432` (see above). Each
 new tile runs `$5A66` (taken bit 7; kinds with bits `$78` also get bit 5 and
 sub-kind `$20`), `$5A29` (all taken, `C92D=4`) and `$5A4D` (200 steps without a
 pickup, `C92D=7`). The next floor's NPC keep rule reads `C92D`. Exploration
-codes 5/6 (`$0B:$46DA`), special rooms (`$16:$5C1C`), and NPC sprites and
-movement are not yet ported. Kind 8 (sub-kind `$FF`) gives a native "nothing"
+codes 5/6 (`$0B:$46DA`) and special rooms (`$16:$5C1C`) are not yet ported.
+
+The wandering NPC uses kind `C92B` to pick a `$0B:$42C8` record ([type 15,
+sprite, 1, 1, script], at `$42D8`). `$0B:$4737` places it at `C927`-`C92A` in actor
+slot `D7D2`, with home = screen origin + (1,1). Type 15 (`$06:$4691`) acts on
+even `C8A6` frames while `C925 == C926`, once timer +7 is 0 and flag bit 6 and
+`D8D7` are clear. Direction +6 (0 down, 1 left, 2 up, 3 right) moves it one pixel.
+At a metatile centre the next metatile must be class `$0C`-`$0E` (stairs are
+`$0F`). The NPC stays within `$70` px of home horizontally and `$50` vertically.
+When blocked it snaps to the centre, sets timer 8 and turns to `C899 & 3`.
+Reaching a centre sets timer `$10` and turns only when `C899 & $C0` is 0. It
+draws no RNG value of its own. `$4A48` then decrements the timer and clears
+moving bit 0. `tests/test_rom_gate_floor.py` runs the handler for 120 frames
+in 150 cases and compares the slot bytes after each frame. Its talk scripts
+are not ported. Kind 8 (sub-kind `$FF`) gives a native "nothing"
 message in place of text `$0217`.
 
 ## Breeding (bank `$16`, shrine menu `$0A:$4BC3`)

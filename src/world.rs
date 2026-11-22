@@ -25,6 +25,7 @@ impl Game {
             && (x as usize) < w
             && (y as usize) < h
             && !matches!(self.map_tile(x, y), b'#' | b'h' | b'K')
+            && !(self.scene == Scene::Dungeon && self.gate_npc_blocks(x, y))
     }
     /// `$16:$5B4E` terrain selection, `$6E14` counter seed and `$605B` floor
     /// generation, in the ROM's call order on the cartridge RNG.
@@ -77,6 +78,7 @@ impl Game {
         (self.player_x, self.player_y) =
             crate::gates::MazeFloor::absolute(floor.arrival.0, floor.arrival.1, floor.arrival.2);
         self.reset_camera();
+        self.spawn_gate_npc();
         // Sub-kind 0 is gold, $FF an empty object; other values are item IDs.
         self.floor_items = floor
             .items

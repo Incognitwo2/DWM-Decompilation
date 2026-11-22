@@ -64,6 +64,42 @@ fn main() {
                     .collect::<Vec<_>>();
                 println!("{}", ram.join(" "));
             }
+            "--gate-npc" => {
+                // cell stairs_x stairs_y start_x start_y direction then one C899 per frame.
+                use dwm_port::game::{Game, Scene};
+                let mut game = Game {
+                    scene: Scene::Dungeon,
+                    rom_maze_cells: Some([v[0] as u8; 16]),
+                    dungeon_map: vec![vec![b'.'; 40]; 32],
+                    stairs_x: v[1],
+                    stairs_y: v[2],
+                    player_x: 15,
+                    player_y: 12,
+                    ..Game::default()
+                };
+                for (at, value) in [(0xc926, 5u16), (0xc92b, 0)] {
+                    game.story.set(at, value as u8);
+                }
+                let (x, y) = ((v[3] * 16 + 8) as u16, (v[4] * 16 + 8) as u16);
+                for (at, word) in [(0xc927, x), (0xc929, y)] {
+                    game.story.set(at, word as u8);
+                    game.story.set(at + 1, (word >> 8) as u8);
+                }
+                game.spawn_gate_npc();
+                game.story.set(0xd7d8, v[5] as u8);
+                let mut out = vec![];
+                for &roll in &v[6..] {
+                    game.tick_gate_npc();
+                    game.set_rom_rng(dwm_port::rng::RomRng {
+                        state: (roll as u16) << 8,
+                    });
+                    game.tick_gate_npc();
+                    for at in [0xd7d7, 0xd7d8, 0xd7d9, 0xd7ea, 0xd7eb, 0xd7ec, 0xd7ed] {
+                        out.push(game.story.get(at).to_string());
+                    }
+                }
+                println!("{}", out.join(" "));
+            }
             "--encounter-counter" => {
                 let mut rng = dwm_port::rng::RomRng { state: v[0] as u16 };
                 let counter = dwm_port::gates::encounter_counter(&mut rng);

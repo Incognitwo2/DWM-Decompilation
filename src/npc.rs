@@ -199,3 +199,180 @@ impl Game {
         )
     }
 }
+
+/// The wandering gate NPC's actor slot (`D7D2`): +0 type, +1 sprite, +2/+3
+/// home metatile, +4 script, +5 flags, +6 direction, +7 timer, +$18/+$1A pixels.
+const GATE_NPC: u16 = 0xd7d2;
+/// A visible wandering NPC: absolute pixel centre, sprite sheet, direction, walking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateNpc {
+    pub x: i32,
+    pub y: i32,
+    pub sprite: usize,
+    pub direction: u8,
+    pub walking: bool,
+}
+impl Game {
+    fn slot_word(&self, offset: u16) -> u16 {
+        u16::from_le_bytes([
+            self.story.get(GATE_NPC + offset),
+            self.story.get(GATE_NPC + offset + 1),
+        ])
+    }
+    fn set_slot_word(&mut self, offset: u16, value: u16) {
+        let [low, high] = value.to_le_bytes();
+        self.story.set(GATE_NPC + offset, low);
+        self.story.set(GATE_NPC + offset + 1, high);
+    }
+    /// `$0B:$42AC`/`$4737`: load the `$42C8` record for kind `C92B` at `C927`-`C92A`.
+    pub fn spawn_gate_npc(&mut self) {
+        let screen = self.story.get(0xc926);
+        if screen == 0xff {
+            self.story.set(GATE_NPC, 0xff);
+            return;
+        }
+        let record = GATE_NPC_RECORDS[usize::from(self.story.get(0xc92b) & 7)];
+        self.story.set(GATE_NPC, record[0]);
+        self.story.set(GATE_NPC + 1, record[1]);
+        self.story.set(GATE_NPC + 2, screen % 4 * 10 + record[2]);
+        self.story.set(GATE_NPC + 3, screen / 4 * 8 + record[3]);
+        self.story.set(GATE_NPC + 4, record[4]);
+        self.story.set(GATE_NPC + 5, 0);
+        self.story.set(GATE_NPC + 6, (record[0] >> 4) & 3);
+        self.story.set(GATE_NPC + 7, 0);
+        let (x, y) = (self.story.get(0xc927), self.story.get(0xc928));
+        self.set_slot_word(0x18, u16::from_le_bytes([x, y]));
+        let (x, y) = (self.story.get(0xc929), self.story.get(0xc92a));
+        self.set_slot_word(0x1a, u16::from_le_bytes([x, y]));
+    }
+    pub fn gate_npc(&self) -> Option<GateNpc> {
+        if self.scene != Scene::Dungeon
+            || self.story.get(GATE_NPC) != 15
+            || self.story.get(0xc926) == 0xff
+        {
+            return None;
+        }
+        Some(GateNpc {
+            x: i32::from(self.slot_word(0x18)),
+            y: i32::from(self.slot_word(0x1a)),
+            sprite: usize::from(self.story.get(GATE_NPC + 1)),
+            direction: self.story.get(GATE_NPC + 6) & 3,
+            walking: self.story.get(GATE_NPC + 5) & 1 != 0,
+        })
+    }
+    /// Whether the NPC stands on map cell (x, y); the player cannot enter it.
+    pub fn gate_npc_blocks(&self, x: i32, y: i32) -> bool {
+        self.gate_npc()
+            .is_some_and(|n| (n.x >> 4, n.y >> 4) == (x, y))
+    }
+    /// Collision class (tile ID >> 2) of the metatile under an absolute pixel;
+    /// the stamped stairs are class $0F.
+    fn gate_pixel_class(&self, x: i32, y: i32) -> u8 {
+        let (mx, my) = (x >> 4, y >> 4);
+        if !(0..40).contains(&mx) || !(0..32).contains(&my) {
+            return 0;
+        }
+        if (mx, my) == (self.stairs_x, self.stairs_y) {
+            return 0x0f;
+        }
+        let Some(cells) = self.rom_maze_cells else {
+            return 0;
+        };
+        let cell = usize::from(cells[(my / 8 * 4 + mx / 10) as usize]);
+        let tiles = if self.rom_maze_pattern {
+            &MAZE_COLLISION_TILES_B[cell]
+        } else {
+            &MAZE_COLLISION_TILES[cell]
+        };
+        tiles[(my % 8 * 10 + mx % 10) as usize] >> 2
+    }
+    /// `$06:$46F4`/`$472E`/`$4874`: one pixel along direction +6. Returns 0
+    /// mid-step, 1 on reaching a metatile centre, 2 when blocked.
+    fn gate_npc_step(&mut self) -> u8 {
+        let direction = self.story.get(GATE_NPC + 6) & 3;
+        let vertical = direction & 1 == 0;
+        let delta: u16 = if matches!(direction, 0 | 3) {
+            1
+        } else {
+            0xffff
+        };
+        let (axis, home, limit) = if vertical {
+            (0x1a, self.story.get(GATE_NPC + 3), 0x50)
+        } else {
+            (0x18, self.story.get(GATE_NPC + 2), 0x70)
+        };
+        let snap = |g: &mut Self, timer: u8| {
+            for offset in [0x18, 0x1a] {
+                let v = g.slot_word(offset);
+                g.set_slot_word(offset, (v & !0x0f) | 8);
+            }
+            g.story.set(GATE_NPC + 7, timer);
+        };
+        let at = self.slot_word(axis);
+        if at & 15 == 8 {
+            let (mut x, mut y) = (
+                i32::from(self.slot_word(0x18)),
+                i32::from(self.slot_word(0x1a)),
+            );
+            let ahead = i32::from(delta as i16) * 16;
+            if vertical {
+                y += ahead;
+            } else {
+                x += ahead;
+            }
+            if !(0x0c..=0x0e).contains(&self.gate_pixel_class(x, y)) {
+                snap(self, 8);
+                return 2;
+            }
+        }
+        let next = at.wrapping_add(delta);
+        let offset = next.wrapping_sub(u16::from(home) * 16 + 8);
+        if offset >= limit {
+            snap(self, 8);
+            return 2;
+        }
+        self.set_slot_word(axis, next);
+        if offset & 15 != 0 {
+            return 0;
+        }
+        snap(self, 16);
+        1
+    }
+    /// `$06:$4691`, the type-15 walker, once per field frame. It acts on even
+    /// frames while Terry shares its screen and never draws a new RNG value:
+    /// turns take the stale `C899 & 3`, and only when `C899 & $C0` is 0 at a centre.
+    pub fn tick_gate_npc(&mut self) {
+        let counter = u16::from_le_bytes([self.story.get(0xc8a6), self.story.get(0xc8a7)])
+            .wrapping_add(1)
+            .to_le_bytes();
+        self.story.set(0xc8a6, counter[0]);
+        self.story.set(0xc8a7, counter[1]);
+        if self.gate_npc().is_none() {
+            return;
+        }
+        let screen = (self.player_y / 8 * 4 + self.player_x / 10) as u8;
+        if screen != self.story.get(0xc926) || counter[0] & 1 != 0 {
+            return;
+        }
+        let flags = self.story.get(GATE_NPC + 5);
+        let script = self.story.get(0xd8d7);
+        if self.story.get(GATE_NPC + 7) == 0 && flags & 0x40 == 0 && script == 0 {
+            self.story.set(GATE_NPC + 5, flags | 1);
+            let result = self.gate_npc_step();
+            let roll = self.rom_rng().high();
+            if result == 2 || result == 1 && roll & 0xc0 == 0 {
+                self.story.set(GATE_NPC + 6, roll & 3);
+            }
+        }
+        let timer = self.story.get(GATE_NPC + 7);
+        if timer != 0 {
+            self.story.set(GATE_NPC + 7, timer - 1);
+            let flags = self.story.get(GATE_NPC + 5);
+            self.story.set(GATE_NPC + 5, flags & !1);
+        }
+        if self.story.get(0xd8d7) == 0 {
+            let flags = self.story.get(GATE_NPC + 5);
+            self.story.set(GATE_NPC + 5, flags & !0x40);
+        }
+    }
+}

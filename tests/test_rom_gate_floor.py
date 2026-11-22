@@ -84,6 +84,58 @@ class RomGateFloorChecks(unittest.TestCase):
         for case, want, have in zip(cases, expected, got):
             self.assertEqual(have, want, f"seed/size/contents/progress/performance/sub={case}")
 
+    def test_wandering_npc_walk_matches_original(self):
+        """$06:$4691 frame by frame, with the stamped stairs and stale C899 rolls."""
+        rng = random.Random(0x4691)
+        cases = []
+        while len(cases) < 150:
+            cell = rng.randrange(15) << 4 | rng.randrange(13)
+            tiles = self.screen(0x7896, cell)
+            spots = [(x, y) for y in range(1, 7) for x in range(1, 9)
+                     if tiles[(2 * y + 1) * 32 + 2 * x + 1] >> 2 in (0x0C, 0x0D, 0x0E)]
+            if not spots:
+                continue
+            stairs = rng.choice(spots) if rng.random() < 0.5 else None
+            start = rng.choice([p for p in spots if p != stairs])
+            rolls = [rng.randrange(256) for _ in range(120)]
+            cases.append((cell, stairs, start, rng.randrange(4), rolls))
+        expected = []
+        for cell, stairs, (x, y), direction, rolls in cases:
+            cpu = LeafCpu(self.rom, 0x06)
+            m = cpu.mem
+            m[0xC300:0xC500] = bytes(self.screen(0x7896, cell))
+            if stairs:
+                at = 0xC300 + stairs[1] * 64 + stairs[0] * 2
+                m[at:at + 2], m[at + 32:at + 34] = b"\x3c\x3d", b"\x3e\x3f"
+            m[0xC925] = m[0xC926] = 5
+            m[0xC969] = 1
+            m[0xFF9D:0xFFA1] = bytes((0x80, 0x02, 0x00, 0x02))
+            m[0xFFB7], m[0xFFBB] = 160, 128
+            m[0xFF92], m[0xFF95] = 0xF8, 0xC8  # Terry at (15,12)
+            m[0xFFD5], m[0xFFD6] = 0xD2, 0xD7
+            m[0xD7D2:0xD7DA] = bytes((15, 11, 11, 9, 1, 0, direction, 0))
+            px, py = (10 + x) * 16 + 8, (8 + y) * 16 + 8
+            m[0xD7EA:0xD7EE] = bytes((px & 255, px >> 8, py & 255, py >> 8))
+            cpu.stubs[0x4AA1] = lambda c: None  # pose selection
+            trace = []
+            for roll in rolls:
+                m[0xC899] = roll
+                cpu.run(0x4691)
+                trace += [m[a] for a in (0xD7D7, 0xD7D8, 0xD7D9, 0xD7EA, 0xD7EB, 0xD7EC, 0xD7ED)]
+            expected.append(trace)
+        lines = []
+        for cell, stairs, (x, y), direction, rolls in cases:
+            sx, sy = (10 + stairs[0], 8 + stairs[1]) if stairs else (0, 0)
+            lines.append(" ".join(map(str, [cell, sx, sy, 10 + x, 8 + y, direction, *rolls])) + "\n")
+        run = subprocess.run([str(self.probe), "--gate-npc"], input="".join(lines),
+                             capture_output=True, text=True, check=True)
+        got = [list(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(len(got), len(cases))
+        moved = sum(want[3:7] != want[-4:] for want in expected)
+        self.assertGreater(moved, 100)
+        for case, want, have in zip(cases, expected, got):
+            self.assertEqual(have, want, f"cell/stairs/start/direction={case[:4]}")
+
     def test_encounter_counter_seed_matches_original(self):
         seeds = list(range(0, 65536, 97))
         expected = []

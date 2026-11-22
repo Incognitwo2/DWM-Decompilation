@@ -189,6 +189,9 @@ impl Game {
         if !self.field_timing_available() {
             return;
         }
+        if self.scene == Scene::Dungeon {
+            self.tick_gate_npc();
+        }
         if self
             .walking
             .as_ref()

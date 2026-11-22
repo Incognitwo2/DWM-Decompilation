@@ -86,6 +86,13 @@ def main() -> int:
     decoded["encounter_pools"]["chance_percentages"] = [0, 10, 20, 30, 40, 50, 70, 100]
     if decoded["encounter_pools"]["values"][0]["enemy_ids"][:3] != [2, 4, 3]:
         raise ValueError("unexpected first-gate encounter pool")
+    npc_rows = read_table(rom, 0x42D8, 8, 6, 0x0B)
+    if any(row[0] != 15 or row[5] != 0xFF for row in npc_rows):
+        raise ValueError("unexpected wandering-NPC records")
+    decoded["gate_npc_records"] = {
+        "bank": 0x0B, "address": "0x42D8", "rows": 8, "row_width": 6,
+        "values": npc_rows,
+    }
     counter_rows = read_table(rom, 0x6E3D, 50, 4)
     decoded["encounter_counter_table"] = {
         "bank": BANK, "address": "0x6E3D", "rows": 50, "row_width": 4,
