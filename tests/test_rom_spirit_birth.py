@@ -9,6 +9,16 @@ ROOT = Path(__file__).resolve().parents[1]
 TIMELINE = [(479, 1), (599, 2), (719, 3), (839, 4), (899, 5), (1099, 6),
             (1279, 7), (1449, 8), (1450, 9), (1601, 10), (1781, 11),
             (1961, 12), (1962, 13), (1992, 14), (1993, 0)]
+# Every sparkle draw ($6A65 → $0D91): count and FNV-1a over (frame, X, Y,
+# metasprite frame, kind, attributes); tests/spirit_birth.rs pins the same.
+SPARKLE_DRAWS = 2111
+SPARKLE_HASH = 0xCE0E6F29
+
+
+def fnv(data, h=0x811C9DC5):
+    for b in data:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
 
 
 def rom_timeline(rom):
@@ -22,6 +32,9 @@ def rom_timeline(rom):
         for i in range(c.pair(0)):
             c.mem[c.pair(2) + i] = c.reg[7]
     cpu.stubs[0x12C7] = fill
+    draws = []
+    cpu.stubs[0x0D91] = lambda c: draws.append(
+        (frame & 255, frame >> 8) + tuple(c.mem[0xFF00 + a] for a in (0xC3, 0xC5, 0xC8, 0xC7, 0xCA)))
     timeline, d9cb, state = [], [], 0
     for frame in range(3000):
         counter = (cpu.mem[0xC8A6] | cpu.mem[0xC8A7] << 8) + 1
@@ -35,13 +48,15 @@ def rom_timeline(rom):
             d9cb.append((frame, cpu.mem[0xD9CB]))
         if cpu.mem[0xD951] == 8:
             break
-    return timeline, d9cb, [e for e in events if e[1] == 0x1688]
+    return timeline, d9cb, [e for e in events if e[1] == 0x1688], draws
 
 
 class SpiritBirthTest(unittest.TestCase):
     def test_scene_timeline(self):
         rom = (ROOT / 'Dragon_Warrior_Monsters.gbc').read_bytes()
-        timeline, d9cb, fades = rom_timeline(rom)
+        timeline, d9cb, fades, draws = rom_timeline(rom)
+        self.assertEqual((len(draws), fnv(b''.join(bytes(d) for d in draws))),
+                         (SPARKLE_DRAWS, SPARKLE_HASH))
         self.assertEqual(timeline, TIMELINE)
         # $D9CB: the hall lights switch at states 6 and 13.
         self.assertEqual(d9cb, [(1099, 1), (1962, 2), (1993, 0)])

@@ -112,10 +112,10 @@ credits and Watabou epilogue. Staff names, monster portraits and the Starry Nigh
 sky are extracted locally from the ROM. Match opponents, pending commands,
 registration and cinematic progress survive saving/loading.
 
-This remains an incomplete reimplementation. Automatic tactics, the spirit-birth
-sparkle sprites, battle animations/cues, several optional services and some
-audio behavior still differ. The spirit birth follows the ROM's scene timeline
-and hall lighting (`$02:$5FD6`), and the staff roll uses original credits,
+This remains an incomplete reimplementation. Automatic tactics, battle
+animations/cues, several optional services and some audio behavior still
+differ. The spirit birth follows the ROM's scene timeline, sparkle sprites and
+hall lighting (`$02:$5FD6`), and the staff roll uses original credits,
 portraits and page timing with its fades (`$5F:$40F7`).
 Wild encounter formations, special floor variants and later side content remain
 unfinished. Full frame-by-frame equivalence has not been established.

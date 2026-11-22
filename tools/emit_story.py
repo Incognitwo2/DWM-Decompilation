@@ -115,6 +115,32 @@ def emit(rom,destination,maps):
         else:raise ValueError('Unterminated hop')
         out.append(f'&{values},')
     out.append('];')
+    # Spirit birth sparkles ($02:$5FA7, $6A80): tiles $5B:$18/$19 load at
+    # $8700 (OBJ $70) and $8740 ($74); $4E17[kind] lists (frame, frames)
+    # ending $FE (loop) or $FF (hide); $6A6C[kind] lists metasprite frames of
+    # (dy, dx, tile, attr) pieces ending $80. Kind 5 reuses table 0.
+    from rom_lz import decode_stream
+    tiles=decode_stream(rom,0x5b,0x18)+decode_stream(rom,0x5b,0x19)
+    if len(tiles)!=7*16:raise ValueError('Unexpected sparkle tiles')
+    out.append(f'pub static ROM_SPARKLE_TILES: [u8; 112] = {list(tiles)};')
+    signed=lambda b:b-256 if b>127 else b
+    # Raw bytes, so a step past the end reads what the ROM would.
+    out.append('pub static ROM_SPARKLE_ANIMS: [[u8; 512]; 3] = [')
+    for kind in (0,1,5):
+        at=0x4000*2+word(rom,2,0x4e17+kind*2)-0x4000
+        out.append(f'{list(rom[at:at+512])},')
+    out.append('];')
+    out.append('/// (dy, dx, tile, attributes)\npub type SparklePiece = (i8, i8, u8, u8);')
+    out.append('pub static ROM_SPARKLE_FRAMES: [&[&[SparklePiece]]; 2] = [')
+    for kind,count in ((0,3),(1,7)):
+        table=word(rom,2,0x6a6c+kind*2);frames=[]
+        for f in range(count):
+            at=0x4000*2+word(rom,2,table+f*2)-0x4000;pieces=[]
+            while rom[at]!=0x80:
+                pieces.append(f'({signed(rom[at])},{signed(rom[at+1])},{rom[at+2]},{rom[at+3]})');at+=4
+            frames.append('&['+','.join(pieces)+']')
+        out.append('&['+','.join(frames)+'],')
+    out.append('];')
     out.append('pub static ROM_STORY_ARCS: &[&[i16]] = &[')
     for pc in [0x4df3,0x4e95,0x4f37,0x4fd9]:
         values=[]

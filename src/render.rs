@@ -382,6 +382,38 @@ impl Canvas<'_> {
             }
         }
     }
+    /// The spirit birth's sparkles (`$02:$6A80` via `$0D91`): pieces of
+    /// (dy, dx, tile) on OBJ tiles `$70`/`$74` with palette 2, X-mirrored
+    /// about the record when flipped.
+    fn shrine_sparkles(&mut self, g: &Game, vx: i32, vy: i32) {
+        let at = crate::cinema::SPARKLES_DRAWN;
+        for n in 0..u16::from(g.story.get(at)) {
+            let entry = |k: u16| g.story.get(at + 1 + 4 * n + k);
+            let (x, y, frame, kind) = (entry(0), entry(1), entry(2), entry(3));
+            let flip = kind & 0x80 != 0;
+            let (table, base) = if kind & 0x7f == 1 { (1, 4) } else { (0, 0) };
+            let Some(pieces) = ROM_SPARKLE_FRAMES[table].get(usize::from(frame)) else {
+                continue;
+            };
+            for &(dy, dx, tile, _) in pieces.iter() {
+                let start = (base + usize::from(tile)) * 16;
+                let Some(pattern) = ROM_SPARKLE_TILES.get(start..start + 16) else {
+                    continue;
+                };
+                let indices: Vec<u8> = (0..64)
+                    .map(|p| {
+                        let (row, bit) = (p / 8 * 2, 7 - p % 8);
+                        let c = (pattern[row] >> bit) & 1 | ((pattern[row + 1] >> bit) & 1) << 1;
+                        if c == 0 { 255 } else { 8 + c }
+                    })
+                    .collect();
+                let dx = i32::from(dx);
+                let px = i32::from(x) - vx + if flip { -8 - dx } else { dx };
+                let py = i32::from(y) - vy + i32::from(dy);
+                self.indexed_bitmap((px, py), (8, 8), &indices, &ROM_OBJECT_COLORS, self.4, flip);
+            }
+        }
+    }
     fn story_actor(&mut self, g: &Game, npc: &crate::story::Actor, vx: i32, vy: i32, frame: usize) {
         let (id, monster) = match npc.sprite {
             0xe0 => (0x5e, false),
@@ -575,6 +607,7 @@ impl Canvas<'_> {
                 }
             }
         }
+        self.shrine_sparkles(g, vx, vy);
         self.rom_followers(g, vx, vy);
         let facing = if g.story.enabled {
             match g.story.hero.facing {
