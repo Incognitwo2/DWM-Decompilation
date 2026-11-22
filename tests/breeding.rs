@@ -287,3 +287,58 @@ fn battles_use_inherited_resistance_ranks() {
         assert!(!g.affect_party(0, sleep, &mut String::new()));
     }
 }
+
+#[test]
+fn npc_breeding_lays_an_egg_with_their_monster() {
+    let (mut g, _dir) = new_game();
+    let filler = g.party[0].clone();
+    g.party = vec![parent(2, false, 9), filler];
+    g.reserve.clear();
+    g.set_gold(0);
+    // Menu 5 with the script's base `$600` and enemy id `$134`.
+    g.open_npc_breeding(0x134, 0x600);
+    let partner = g.breed_partner.clone().unwrap();
+    assert!(text(&g).contains("breed with my"));
+    answer(&mut g, true);
+    assert_eq!(g.breed_phase, phase::NPC_PICK);
+    pick(&mut g, 0);
+    assert!(text(&g).contains("low level"));
+    read(&mut g);
+    g.breeding_key(true, false, 0);
+    assert_eq!(g.breed_phase, phase::NPC_PICK);
+    g.party[0].level = 20;
+    let own = g.party[0].clone();
+    pick(&mut g, 0);
+    answer(&mut g, true); // this monster
+    answer(&mut g, true); // start the ceremony
+    answer(&mut g, false); // the journal answer does not stop it
+    assert!(text(&g).contains("send the egg"));
+    read(&mut g);
+    g.breeding_key(true, false, 0);
+    assert_eq!(g.scene, Scene::Farm);
+    assert_eq!(g.party.len(), 1);
+    let egg = g.reserve.last().unwrap();
+    assert!(egg.egg);
+    assert_eq!(egg.parents, [own.species as u8, partner.species as u8]);
+    // The NPC's master is one foreign ancestor: +2% per stat.
+    for i in 0..6 {
+        assert_eq!(
+            egg.stats.values()[i],
+            breeding::inherited_stat(own.stats.values()[i], partner.stats.values()[i], 1)
+        );
+    }
+    assert!(g.breed_partner.is_none());
+}
+
+#[test]
+fn created_identities_follow_the_rom_tables() {
+    let mut m = PartyMonster::from_enemy(484);
+    Game::apply_created_identity(484, &mut m);
+    assert_eq!(m.nickname, "Dran");
+    let mut m = PartyMonster::from_enemy(0x15e);
+    Game::apply_created_identity(0x15e, &mut m);
+    assert!(m.egg && m.nickname.is_empty());
+    let mut m = PartyMonster::from_enemy(2);
+    Game::apply_created_identity(2, &mut m);
+    assert!(!m.egg && m.nickname.is_empty());
+}

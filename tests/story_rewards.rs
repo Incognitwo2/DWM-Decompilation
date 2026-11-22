@@ -23,7 +23,8 @@ fn story_gifts_use_enemy_records_and_wait_at_the_farm_after_loading() {
         gift.hp
     );
     assert_eq!(gift.hp, gift.stats.hp);
-    assert!(gift.nickname.is_empty());
+    // `$14:$4413`: id `$1E4` is created with the fixed nickname "Dran".
+    assert_eq!(gift.nickname, "Dran");
     assert!(g.caught_species[gift.species]);
     g.save_game();
     let loaded = resume(&g);

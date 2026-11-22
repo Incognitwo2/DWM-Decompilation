@@ -82,6 +82,9 @@ def main():
     table('FAMILY_RECIPES','FamilyRecipe',[('parent1','i32'),('parent2','i32')], [dict(parent1=r['parent1'] if r['parent1'] is not None else -1,parent2=r['parent2'] if r['parent2'] is not None else -1) for r in docs['breeding']['family_recipes']])
     out.append(f"pub static SKILL_LINE_BASE: [u8;256] = {literal(docs['breeding']['skill_line_base'])};")
     out.append(f"pub static CREATED_GENDER: [u8;{len(docs['breeding']['created_gender'])}] = {literal(docs['breeding']['created_gender'])};")
+    names=docs['breeding']['created_names']
+    out.append(f"pub static CREATED_NAMES: [(usize,&str);{len(names)}] = [" + ','.join(f"({n['eid']},{literal(n['nickname'])})" for n in names) + "];")
+    out.append(f"pub static CREATED_EGGS: [usize;{len(docs['breeding']['created_eggs'])}] = {literal(docs['breeding']['created_eggs'])};")
     gates=docs['gate_generation']['tables']
     keys=('floor_type1','floor_type2','floor_type3','last_floor','boss_map_type','boss_x','boss_y','depth_tier')
     table('GATE_FLOOR_CONFIGS','GateFloorConfig',[(k,'usize') for k in keys],[dict(zip(keys,r)) for r in gates['gate_floor_data']['values']])

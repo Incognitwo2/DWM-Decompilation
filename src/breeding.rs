@@ -27,6 +27,13 @@ pub mod phase {
     pub const MENU: usize = 8;
     pub const NOTICE: usize = 9;
     pub const NAME: usize = 10;
+    /// Menu 5 (`$0A:$442D`), texts at the script's base + index.
+    pub const NPC_OFFER: usize = 11;
+    pub const NPC_PICK: usize = 12;
+    pub const NPC_SURE: usize = 13;
+    pub const NPC_START: usize = 14;
+    pub const NPC_RECORD: usize = 15;
+    pub const NPC_DONE: usize = 16;
 }
 pub const MENU_ITEMS: [&str; 3] = ["BREED", "HATCH EGG", "QUIT"];
 
@@ -245,9 +252,10 @@ pub enum Learn {
 /// `$51:$573B`), whose level and HP/MP/ATK/DEF/AGL/INT minima it meets, and
 /// which is a candidate or has all of its prerequisites learned.
 ///
-/// The ROM compares level + 1 with the requirement (`$4FB6`); the native
-/// learner keeps `level >= requirement` until the caller's level timing is
-/// traced.
+/// The ROM compares level + 1 with the requirement (`$4FB6`) because the
+/// level-up states call it before `$51:$5B31` raises the level byte; native
+/// level-ups raise the level first, so `level >= requirement` is the same
+/// test. Both see the stats from before that level's gains.
 pub fn next_skill(
     m: &PartyMonster,
     candidates: &[u8; CANDIDATES],
@@ -365,6 +373,16 @@ impl Game {
             _ => self.roll_female(species),
         }
     }
+    /// `$14:$4308–$4592`: per-enemy-id fixed nicknames (`$4469`) and ids
+    /// created as eggs (`$4586`), applied to story gifts and the starter.
+    pub fn apply_created_identity(eid: usize, m: &mut PartyMonster) {
+        if let Some((_, name)) = CREATED_NAMES.iter().find(|(id, _)| *id == eid) {
+            m.nickname = (*name).to_string();
+        }
+        if CREATED_EGGS.contains(&eid) {
+            m.egg = true;
+        }
+    }
     /// Party then farm, as `$CAC0` roster indices are used by the menus.
     pub fn roster_len(&self) -> usize {
         self.party.len() + self.reserve.len()
@@ -390,6 +408,9 @@ impl Game {
                 .filter(|&i| self.roster_get(i).is_some_and(|m| m.egg))
                 .collect(),
             SEND_WHICH => (0..self.party.len()).collect(),
+            NPC_PICK => (0..self.roster_len())
+                .filter(|&i| self.roster_get(i).is_some_and(|m| !m.egg))
+                .collect(),
             MENU => (0..MENU_ITEMS.len()).collect(),
             _ => Vec::new(),
         }
@@ -399,7 +420,14 @@ impl Game {
         use phase::*;
         matches!(
             self.breed_phase,
-            RECORD | EGG_OFFER | TAKE_ALONG | HATCH_OFFER
+            RECORD
+                | EGG_OFFER
+                | TAKE_ALONG
+                | HATCH_OFFER
+                | NPC_OFFER
+                | NPC_SURE
+                | NPC_START
+                | NPC_RECORD
         )
     }
     /// Opens the shrine menu ("What can I do for you?", `$6F0`).
@@ -464,6 +492,12 @@ impl Game {
         let yes = confirm && self.breed_question() && self.breed_cursor == 0;
         let no = self.breed_question() && (cancel || confirm && self.breed_cursor == 1);
         match self.breed_phase {
+            NPC_OFFER | NPC_PICK | NPC_SURE | NPC_START | NPC_RECORD | NPC_DONE => {
+                self.npc_breeding_key(confirm, cancel, yes, no, &choices)
+            }
+            NOTICE if (confirm || cancel) && self.breed_next == NPC_PICK => {
+                self.npc_say(NPC_PICK, 2)
+            }
             NAME if confirm => {
                 let name = self.newborn_name();
                 // "Take X with you now?"
@@ -650,7 +684,7 @@ impl Game {
         else {
             return self.breed_menu_again();
         };
-        let child = self.build_offspring(&pa, &pb, result, self.breed_plus);
+        let child = self.build_offspring(&pa, &pb, result, self.breed_plus, 0);
         let mut roster = std::mem::take(&mut self.party);
         let party_len = roster.len();
         roster.append(&mut self.reserve);
@@ -688,12 +722,13 @@ impl Game {
         b: &PartyMonster,
         result: usize,
         plus: i32,
+        foreign: u8,
     ) -> PartyMonster {
         // `$4238` stores the male parent first.
         let (father, mother) = if a.female { (b, a) } else { (a, b) };
         let plus = plus.clamp(0, 99);
         let values: Vec<i32> = (0..6)
-            .map(|i| inherited_stat(a.stats.values()[i], b.stats.values()[i], 0))
+            .map(|i| inherited_stat(a.stats.values()[i], b.stats.values()[i], foreign))
             .collect();
         let stats = Stats::from_values(values.try_into().unwrap_or([1; 6]));
         let mut tendencies = [0x80; 4];
@@ -731,6 +766,105 @@ impl Game {
             parents: [father.species.min(254) as u8, mother.species.min(254) as u8],
             ..PartyMonster::default()
         }
+    }
+    /// Menu 5 (`$0A:$442D`): an NPC offers their monster, the enemy id op
+    /// `$42` left at `$C8F7`, created in the temporary slot `$15` by
+    /// `$14:$40B4`. Texts are `base + n`: 1 offer, 2 pick, 3 too low a
+    /// level, 4 no party left, 5 sure?, 6 start?, 7 journal, 8 begin,
+    /// 9 egg to the farm.
+    pub fn open_npc_breeding(&mut self, eid: usize, base: usize) {
+        let Some(mut partner) = self.create_recruit(eid) else {
+            return;
+        };
+        Self::apply_created_identity(eid, &mut partner);
+        self.scene = Scene::Breeding;
+        self.return_scene = Scene::Farm;
+        self.breed_partner = Some(partner);
+        self.breed_base = base;
+        self.breed_parent_a = None;
+        self.breed_egg = None;
+        self.npc_say(phase::NPC_OFFER, 1);
+    }
+    fn npc_say(&mut self, phase: usize, index: usize) {
+        let name = self
+            .breed_partner
+            .as_ref()
+            .map_or("", |m| species(m.species).name);
+        self.breed_say(phase, self.breed_base + index, &[name]);
+    }
+    /// Back to the field; the script continues after the menu op.
+    fn npc_close(&mut self) {
+        self.breed_partner = None;
+        self.breed_parent_a = None;
+        self.breed_phase = phase::MENU;
+        self.scene = Scene::Farm;
+    }
+    fn npc_breeding_key(
+        &mut self,
+        confirm: bool,
+        cancel: bool,
+        yes: bool,
+        no: bool,
+        choices: &[usize],
+    ) {
+        use phase::*;
+        match self.breed_phase {
+            NPC_OFFER if yes => self.npc_say(NPC_PICK, 2),
+            NPC_OFFER | NPC_START if no => self.npc_close(),
+            NPC_PICK if cancel => self.npc_close(),
+            NPC_PICK if confirm => {
+                let Some(&i) = choices.get(self.breed_cursor) else {
+                    return;
+                };
+                // `$48CF`: level 10+; `$48EA`: not the last party member.
+                if self.roster_get(i).map_or(0, |m| m.level) < BREED_MIN_LEVEL {
+                    return self.breed_notice(NPC_PICK, self.breed_base + 3, &[]);
+                }
+                if i < self.party.len() && self.party.len() == 1 {
+                    return self.breed_notice(NPC_PICK, self.breed_base + 4, &[]);
+                }
+                self.breed_parent_a = Some(i);
+                self.npc_say(NPC_SURE, 5);
+            }
+            NPC_SURE if yes => self.npc_say(NPC_START, 6),
+            NPC_SURE if no => self.npc_say(NPC_PICK, 2),
+            NPC_START if yes => self.npc_say(NPC_RECORD, 7),
+            // The journal answer only decides whether the result is
+            // recorded; the ceremony goes ahead either way.
+            NPC_RECORD if yes || no => {
+                self.lay_npc_egg();
+                let mut pages = rom_line(self.breed_base + 8, &[]);
+                pages.extend(rom_line(self.breed_base + 9, &[]));
+                self.breed_phase = NPC_DONE;
+                self.breed_cursor = 0;
+                self.breed_page = 0;
+                self.breed_pages = pages;
+            }
+            NPC_DONE if confirm || cancel => self.npc_close(),
+            _ => {}
+        }
+    }
+    /// `$0A:$4A3A–$4A8D`: the player's monster leaves the roster, the NPC's
+    /// takes the other gender (`$4A6A`), and `$16:$4015` lays the egg at the
+    /// farm. The NPC's master name makes it one foreign ancestor (`$4313`).
+    fn lay_npc_egg(&mut self) {
+        let (Some(i), Some(mut partner)) = (self.breed_parent_a, self.breed_partner.clone()) else {
+            return;
+        };
+        let Some(own) = self.roster_get(i).cloned() else {
+            return;
+        };
+        partner.female = !own.female;
+        let plus = offspring_plus(own.plus, partner.plus, own.level, partner.level);
+        let (result, plus) = resolve(own.species, partner.species, plus);
+        let egg = self.build_offspring(&own, &partner, result, plus, 1);
+        if i < self.party.len() {
+            self.party.remove(i);
+        } else {
+            self.reserve.remove(i - self.party.len());
+        }
+        self.reserve.push(egg);
+        self.after_party_change();
     }
     /// Event `$60` charges the fee, then event `$3A` (`$04:$64C2` →
     /// `$16:$474A`) hatches: WLD 0, the egg flag cleared ("OK! Wait

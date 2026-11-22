@@ -627,6 +627,11 @@ impl Game {
                     self.return_scene = Scene::Farm;
                 }
                 6 => self.open_breeding(Scene::Farm),
+                5 => {
+                    let eid = usize::from(self.story.get(0xc8f7))
+                        | usize::from(self.story.get(0xc8f8)) << 8;
+                    self.open_npc_breeding(eid, usize::from(a[1]));
+                }
                 _ => {
                     self.story.set(0xc83c, 0);
                 }
@@ -924,7 +929,13 @@ impl Game {
                 );
             }
             0x5e => self.story.set(0xd951, 7),
-            0x40 | 0x42 | 0x44..=0x46 => {}
+            // `$04:$66BD` keeps the first argument at `$C8F7`: the enemy id
+            // of an NPC's monster offered for breeding (menu 5).
+            0x42 => {
+                self.story.set(0xc8f7, a[0] as u8);
+                self.story.set(0xc8f8, (a[0] >> 8) as u8);
+            }
+            0x40 | 0x44..=0x46 => {}
             0x47..=0x4a => {
                 if let Some(n) = self.story.actor_mut(actor) {
                     n.facing = match op {
@@ -970,8 +981,8 @@ impl Game {
         self.give_story_monster(1);
     }
     /// $04:$5F9A gives an enemy-table monster to the first free farm slot.
-    /// `$14:$4469` also gives some ids a fixed nickname; only the starter's
-    /// ("Slib") is ported.
+    /// `$14:$4469` gives some ids a fixed nickname and `$4586` makes id
+    /// `$15E` an egg ([`Game::apply_created_identity`]).
     /// It does not put the gift into the active travelling party.
     pub fn give_story_monster(&mut self, eid: usize) -> bool {
         if eid >= ENEMIES.len() || self.party.len() + self.reserve.len() >= 20 {
@@ -988,9 +999,7 @@ impl Game {
                 m
             }
         };
-        if eid == 1 {
-            m.nickname = "Slib".into();
-        }
+        Game::apply_created_identity(eid, &mut m);
         self.caught_species[m.species] = true;
         self.reserve.push(m);
         true

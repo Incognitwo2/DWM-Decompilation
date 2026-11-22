@@ -407,16 +407,21 @@ impl PartyMonster {
                 *value =
                     (*value + GROWTH[info.growth[i]][(self.level - 1) as usize]).min(STAT_CAPS[i]);
             }
-            self.stats = Stats::from_values(values);
             self.level += 1;
+            // The learner (`$51:$575F`) runs before the last state (`$5AE5`)
+            // calls `$5B31`, which raises the level byte and adds the gains:
+            // it sees the new level (its `level + 1`) but the old stats.
+            let before = self.learned_skills;
+            if party {
+                self.learn_eligible_skills();
+            }
+            self.stats = Stats::from_values(values);
             // `$51:$5BE1`: current HP/MP stay, clamped to the new maxima.
             self.hp = self.hp.min(self.stats.hp);
             self.mp = self.mp.min(self.stats.mp);
             if !party {
                 continue;
             }
-            let before = self.learned_skills;
-            self.learn_eligible_skills();
             // Results `$01` (a level) or `$02` (a level and a new skill),
             // bank `$41` page `$0B`; the monster's name is `{0}`.
             let name = self.display_name().to_string();
@@ -539,6 +544,9 @@ pub struct Game {
     pub breed_next: usize,
     /// Farm index of the egg or newborn being handled.
     pub breed_egg: Option<usize>,
+    /// Menu 5: the NPC's monster (temporary slot `$15`) and the text base.
+    pub breed_partner: Option<PartyMonster>,
+    pub breed_base: usize,
     pub in_skill_menu: bool,
     pub in_target_menu: bool,
     pub dungeon_depth: i32,
@@ -625,6 +633,8 @@ impl Default for Game {
             breed_page: 0,
             breed_next: 0,
             breed_egg: None,
+            breed_partner: None,
+            breed_base: 0,
             in_skill_menu: false,
             in_target_menu: false,
             dungeon_depth: 1,
@@ -698,9 +708,9 @@ impl Game {
             rng,
             ..Self::default()
         };
-        let mut starter = PartyMonster::from_enemy(1);
-        starter.female = self.roll_female(starter.species);
-        starter.learn_eligible_skills();
+        // The same `$14:$4158` creation roll as a story gift; the legacy
+        // sandbox keeps the species name instead of "Slib".
+        let starter = self.create_recruit(1).unwrap_or_else(|| PartyMonster::from_enemy(1));
         self.caught_species[starter.species] = true;
         self.party.push(starter);
         self.scene = Scene::Farm;

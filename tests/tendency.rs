@@ -149,7 +149,8 @@ fn tendency_trailer_round_trips_and_neutral_saves_are_unchanged() {
     g.party[0].tendencies = [1, 2, 254, 255];
     g.save_game();
     let text = g.encode_save();
-    assert!(text.trim_end().ends_with("TENDENCIES 1 2 254 255"));
+    // Later optional trailers (WILD, BREED) may follow it.
+    assert!(text.lines().any(|l| l == "TENDENCIES 1 2 254 255"));
     assert_eq!(resume(&g).party[0].tendencies, [1, 2, 254, 255]);
     let legacy = text.replace("TENDENCIES 1 2 254 255\n", "");
     let mut loaded = Game::default();

@@ -614,8 +614,10 @@ therefore use the stat, tendency, cap and WLD rolls. Gender (`$42BB`) comes from
 per-enemy-id byte at `$14:$4A1D`: 0 = male and 1 = female, both fixed. A `$FF` byte
 rolls against `$459E`, which holds the same thresholds as the breeding table
 `$16:$44CC`. The starter and boss joins are fixed male, and eids 101–104 and 153–155
-are fixed female. `$14:$4469` gives some ids a fixed nickname, and only "Slib" is
-ported. The legacy sandbox starter still copies its row.
+are fixed female. `$14:$4308`–`$4459` give 31 ids a fixed nickname (copied by `$4469`,
+e.g. 1 "Slib", `$1E4` "Dran"; three names use glyphs outside the decoded set and are
+skipped), and id `$15E` is created as an egg (`$4586`). The legacy sandbox starter
+uses the same creation roll but keeps its species name.
 
 ## Wards: Barrier, TwinHits, MagicWall and Ironize
 
@@ -1319,8 +1321,10 @@ Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original byte
 - **Egg record** `$16:$4015`: word stats are (father + mother) / 4 plus 2% per foreign ancestor (`$41B8`/`$4313`; 0 natively), never 0. Tendencies are (a + b) / 2 (`$41FF`). The high byte uses `add` rather than `adc`, so sums above 255 wrap. Level 1, cap = species cap + 2 × plus, clamped to 2..99. The species is marked owned when the egg is made (`$4092`). Gender comes from `$44CC`.
 - **Resistances** `$4360`: start from the offspring species row and may rise with the parents' summed ranks. Each chance is "16-bit RNG mod n < plus".
 - **Skills**: 25 candidates (roster `+$31`) built from the line bases (`$4874` = `$14:$491D`) of the child, father and mother species skills, then both parents' learned skills. The newborn starts with no learned skills.
-- **Learner** `$06:$4F9A` (called from `$51:$5764`): picks a candidate, or a skill whose prerequisites are all known. A single-prerequisite upgrade replaces its prerequisite in place. Unverified: the ROM tests level + 1, and the native port keeps level ≥ requirement.
+- **Learner** `$06:$4F9A` (called from `$51:$5764`): picks a candidate, or a skill whose prerequisites are all known. A single-prerequisite upgrade replaces its prerequisite in place. The ROM tests level + 1 because the level-up states run it before `$51:$5AE5` calls `$5B31`, which raises the level byte and adds the stat gains. Natively the level rises first, and the learner still sees the stats from before the gains.
 - **Flow** (`$0D:$5D28`, texts `$6F0`–`$70E`): parents must be level 10+ (`$0A:$505F`) and of opposite gender, and the party may not be emptied. The egg goes to the farm. Hatching costs (plus + 1) × 10 G (`$04:$6FFB`). Event `$3A` → `$16:$474A` clears the egg flag and WLD.
 - Newborns are named with the join flow's four-letter limit (`$09:$6540`); an empty name keeps the species name.
-- **Not ported**: NPC breeding (menu 5), the "rare breed" `$D9E6` path, and the exact menu labels.
+- **NPC breeding** (menu 5, `$0A:$442D`): script op `$42` leaves the NPC's enemy id at `$C8F7`, and menu op `$04 05 base` opens it. Texts are base + 1..9: offer, pick, too low a level (`$48CF`, level 10), last party member (`$48EA`), sure?, start?, journal, begin, egg to the farm. The NPC's monster is created in slot `$15` (`$14:$40B4`) with the opposite gender (`$4A6A`), the player's monster leaves the roster (`$4A4F`), and `$16:$4015` lays the egg. The NPC master name makes it one foreign ancestor (`$4313` compares parent and grandparent `+$0C` names with `$CA42`). Natively the journal answer is not recorded.
+- **Rare breed**: `$16:$44DA` would swap in a random unowned species (chance `$C899` < 3, or < 14) and count `$D9E6`, but nothing calls or far-calls it, and `$D9E6` is never read (`$44D0` only clears it). It is dead code.
+- **Not ported**: the exact menu labels.
 - Battles read a party target's own `+$68` ranks (`PartyMonster::resistance_ranks`). These cover ailments, debuffs and physical-skill riders, so inherited resistances take effect.

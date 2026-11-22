@@ -25,6 +25,67 @@ GENDER_THRESHOLDS = (0x00, 0x1A, 0x80, 0xD6)
 CREATED_GENDER_OFFSET = 0x14 * 0x4000 + 0x4A1D - 0x4000
 CREATED_THRESHOLDS_OFFSET = 0x14 * 0x4000 + 0x459E - 0x4000
 ENEMY_COUNT = 487
+BANK14 = 0x14 * 0x4000 - 0x4000
+
+
+def created_names(rom: bytes) -> tuple[list[dict[str, int | str]], list[int]]:
+    """$14:$4308-$4459: fixed nicknames by enemy id ($4469 copies 8 bytes to
+    roster +$01) and ids created as eggs ($4586 sets +$63). Names with
+    glyphs outside the known character map are skipped."""
+    from extract_monsters import CHARMAP
+
+    def name(address: int) -> str | None:
+        out = ""
+        for value in rom[BANK14 + address:BANK14 + address + 8]:
+            if value == 0xF0:
+                break
+            if value not in CHARMAP or not CHARMAP[value].isalpha():
+                return None
+            out += CHARMAP[value]
+        return out or None
+
+    def word(address: int) -> int:
+        return rom[BANK14 + address] | rom[BANK14 + address + 1] << 8
+
+    names: list[dict[str, int | str]] = []
+    # Low ids: `cp n; ld de,name; jp z,$4469`.
+    at = 0x4308
+    while at < 0x4413:
+        if (rom[BANK14 + at] == 0xFE and rom[BANK14 + at + 2] == 0x11
+                and rom[BANK14 + at + 5] == 0xCA and word(at + 6) == 0x4469):
+            text = name(word(at + 3))
+            if text:
+                names.append({"eid": rom[BANK14 + at + 1], "nickname": text})
+            at += 8
+        else:
+            at += 1
+    # High ids ($DA13 != 0): `cp n; jr/jp z,case` from $4413.
+    eggs = []
+    at = 0x4413 + 3
+    while rom[BANK14 + at] == 0xFE:
+        value = rom[BANK14 + at + 1]
+        if rom[BANK14 + at + 2] == 0x11:  # ld de,name; jr z,$4469
+            target, nick = 0x4469, word(at + 3)
+            at += 7
+        elif rom[BANK14 + at + 2] == 0x28:  # jr z,case
+            target = at + 4 + rom[BANK14 + at + 3]
+            at += 4
+        else:  # jp z,case
+            target = word(at + 3)
+            at += 5
+        if target != 0x4469:
+            code = rom[BANK14 + target:BANK14 + target + 24]
+            if code[:3] == bytes((0x21, 0x24, 0xCB)):
+                eggs.append(0x100 + value)
+                continue
+            at_nick = code.find(bytes((0x21, 0xC2, 0xCA, 0x11)))
+            if at_nick < 0:
+                raise ValueError(f"unexpected creation case at $14:${target:04X}")
+            nick = code[at_nick + 4] | code[at_nick + 5] << 8
+        text = name(nick)
+        if text:
+            names.append({"eid": 0x100 + value, "nickname": text})
+    return names, eggs
 FAMILY_NAMES = ("Slime", "Dragon", "Beast", "Flying", "Plant", "Bug", "Devil", "Zombie", "Material", "Boss")
 
 
@@ -119,6 +180,9 @@ def main() -> int:
     if tuple(rom[CREATED_THRESHOLDS_OFFSET:CREATED_THRESHOLDS_OFFSET + 4]) != GENDER_THRESHOLDS:
         raise ValueError("creation gender thresholds differ from $14:$459E")
     created_gender = list(rom[CREATED_GENDER_OFFSET:CREATED_GENDER_OFFSET + ENEMY_COUNT])
+    fixed_names, created_eggs = created_names(rom)
+    if {"eid": 1, "nickname": "Slib"} not in fixed_names or created_eggs != [0x15E]:
+        raise ValueError("unexpected fixed creation names or eggs at $14:$4308")
     if any(g not in (0, 1, 0xFF) for g in created_gender):
         raise ValueError("unexpected created-gender byte at $14:$4A1D")
 
@@ -134,6 +198,8 @@ def main() -> int:
         "skill_line_base": skill_lines,
         "gender_thresholds": list(GENDER_THRESHOLDS),
         "created_gender": created_gender,
+        "created_names": fixed_names,
+        "created_eggs": created_eggs,
         "special_recipes": special,
         "family_recipes": family,
     }

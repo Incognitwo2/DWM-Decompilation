@@ -305,9 +305,9 @@ port.
   (plus + 1) × 10 G, at once or later. You then name the newborn (four letters)
   and choose whether it travels with you. The original game has no egg walking.
   `tests/test_rom_breeding.py` checks these rules against the original bytes.
-  Still native: the menu labels, breeding with other trainers' monsters, the
-  rare-breed message, and the learner's level timing (see
-  `docs/ROM_RESEARCH.md`).
+  Trainers who offer their own monster (menu 5) use the same rules; their
+  master counts as a foreign ancestor. Gifts get the ROM's fixed nicknames.
+  Still native: the menu labels (see `docs/ROM_RESEARCH.md`).
   The extractor now re-encodes both decoded tables and requires byte-for-byte
   equality with the ROM; it also checks the 197 family recipes, 24 `$FFFF`
   separators, and `$0000` terminator.
