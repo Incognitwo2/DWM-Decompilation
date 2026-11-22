@@ -92,6 +92,10 @@ def emit(rom, destination):
     out.append('pub static ROM_MAZE_COLORS: [[u8;3];16] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')
     out.append('pub static ROM_TEXT_FONT: &[u8] = '+asset('text-font.2bpp',rom[0x4f*0x4000+16:0x4f*0x4000+16+4096])+';')
     out.append('pub static ROM_WINDOW_TILES: &[u8] = '+asset('window-tiles.2bpp',decode_stream(rom,0x2e,0))+';')
+    # Screen letter sheets: $07 menus load $2E:$0D at $9000 (tiles $00+),
+    # the bank $09 shop $2E:$0E at $8800 (tiles $80+, letters from $A4).
+    out.append('pub static ROM_FIELD_MENU_LETTERS: &[u8] = '+asset('field-menu-letters.2bpp',decode_stream(rom,0x2e,0x0d))+';')
+    out.append('pub static ROM_SHOP_LETTERS: &[u8] = '+asset('shop-letters.2bpp',decode_stream(rom,0x2e,0x0e))+';')
     for name,address,count in [('ROM_OBJECT_COLORS',0x5615,32),('ROM_UI_COLORS',0x5655,4)]:
         colors=palette(rom,address,count)
         out.append(f'pub static {name}: [[u8;3];{count}] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')

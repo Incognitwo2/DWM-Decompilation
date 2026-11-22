@@ -1408,3 +1408,10 @@ Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); te
 - `$1B2C` stores a sound in `$C8B8` and `$1AE1` music in `$C8B7`; `$1BB1` starts each once per frame, so the last request in a frame wins. `$1B30` starts 1–3 driver channels per id (the two/three-channel id lists), and the driver's channel slots (`$DD80`) preempt whatever holds that channel. Music masks are `ROM_EFFECT_MASKS`.
 - `$1BD5(a)`, called by the screen fades (`$16BF`, `$176D`, `$17B9`) with interval `$C850 >> 2` (or `+ 2`), fades the music unless `$C88F` (warp hold) is set, the interval is 0 or above `$7F`, or NR50 is silent. On CGB (`$C81C` = 1) the interval is not halved.
 - `$1C18`, every frame: after `$C895` frames both NR50 nibbles drop by 1 (max 8 steps, `$C896`); at 0 the driver stops (`$3331`, unless `$C86C`). The music then starts at full `$77` again. Native: `audio.rs` keeps the same state in `$C894`–`$C897` and sends `AudioEvent::Volume`, which `platform.rs` applies as (n + 1) / 8 per side.
+
+## Menu letter sheets (bank `$2E` LZ streams)
+
+- `$2E:$00` loads at `$8D00` (tiles `$D0`–`$FF`) on every menu screen: Y E S (`$D4`–`$D6`), G L V (`$DD`–`$DF`), blank `$E0`, H M P (`$E1`–`$E3`), `:` `$E4`, `/` `$E5`, cursors `$E8`/`$E9`, separators `$EB`–`$ED`, digits `$F0`–`$F9`, and the window borders `$FA`–`$FF`.
+- Each screen adds its own letters. Bank `$07` menus load `$2E:$0D` at `$9000` (tiles `$00`–`$16`: A C D F H I K M N O R T U W J X ! B and three symbols); the window streams at `$07:$704D`–`$7CEE` (INFO/ITEM/SKIL/OPTN, stats, USE/DEL, YES/NO, OPTN, tactics) decode with them. The bank `$09` shop loads `$2E:$0E` at `$8800`, with B I L O N T U X at `$A4`–`$AB`; other bank `$09` services load `$0F`, `$11` and `$1E`–`$20`.
+- The field menu `$07:$704D` is 12×5, with labels in columns 2 and 7 of rows 1 and 3.
+- Native: `menu_text` draws a character from the screen's sheet, then from the shared sheet, then from the dialogue font. The field menu, the full-screen menu titles and the shop's labels, numbers and cursors use it; item and monster names stay in the dialogue font, as in the ROM.

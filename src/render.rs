@@ -9,6 +9,12 @@ use crate::{
 const INK: Color = Color(0, 0, 0);
 const PAPER: Color = Color(255, 255, 213);
 struct Canvas<'a>(&'a mut Platform, u8, bool, u8, u8);
+/// The letter sheet a screen loads next to the shared window tiles.
+#[derive(Clone, Copy)]
+enum LetterSheet {
+    Field,
+    Shop,
+}
 impl Canvas<'_> {
     fn ui_color(&self, index: u8) -> Color {
         let c = ROM_UI_COLORS[crate::effects::palette_index(self.3, index)];
@@ -82,6 +88,49 @@ impl Canvas<'_> {
             }
         }
     }
+    /// Menu text from the screen's own letter sheet, then the shared window
+    /// sheet (`$2E:$00` at tile `$D0`), then the dialogue font.
+    fn menu_text(&mut self, x: i32, y: i32, sheet: LetterSheet, text: impl AsRef<str>) {
+        // `$D4`–`$FF`: Y E S, G L V, H M P, ':', '/', the `$E8` cursor, 0–9.
+        const SHARED: [(char, usize); 12] = [
+            ('Y', 0x04),
+            ('E', 0x05),
+            ('S', 0x06),
+            ('G', 0x0d),
+            ('L', 0x0e),
+            ('V', 0x0f),
+            ('H', 0x11),
+            ('M', 0x12),
+            ('P', 0x13),
+            (':', 0x14),
+            ('/', 0x15),
+            ('>', 0x18),
+        ];
+        for (i, ch) in text.as_ref().chars().enumerate() {
+            let x = x + i as i32 * 8;
+            if ch == ' ' || x + 8 > 160 {
+                continue;
+            }
+            let (tiles, letters) = match sheet {
+                LetterSheet::Field => (ROM_FIELD_MENU_LETTERS, "ACDFHIKMNORTUWJX!B"),
+                // Shop sheet tiles `$A4`–`$AB`.
+                LetterSheet::Shop => (ROM_SHOP_LETTERS, ""),
+            };
+            let own = match sheet {
+                LetterSheet::Field => letters.find(ch),
+                LetterSheet::Shop => "BILONTUX".find(ch).map(|i| 0x24 + i),
+            };
+            if let Some(tile) = own {
+                self.ui_tile(x, y, tiles, tile);
+            } else if let Some(&(_, tile)) = SHARED.iter().find(|(c, _)| *c == ch) {
+                self.ui_tile(x, y, ROM_WINDOW_TILES, tile);
+            } else if let Some(digit) = ch.to_digit(10) {
+                self.ui_tile(x, y, ROM_WINDOW_TILES, 0x20 + digit as usize);
+            } else {
+                self.ui_text(x, y, ch.to_string());
+            }
+        }
+    }
     fn window(&mut self, x: i32, y: i32, cols: i32, rows: i32) {
         self.fill(x, y, cols * 8, rows * 8, self.ui_color(1));
         for row in 0..rows {
@@ -113,17 +162,18 @@ impl Canvas<'_> {
         let mut backdrop = g.clone();
         backdrop.scene = g.return_scene;
         self.map(&backdrop);
-        self.window(0, 0, 14, 5);
+        // `$07:$704D`: 12×5, labels in columns 2 and 7 of rows 1 and 3.
+        self.window(0, 0, 12, 5);
         let labels = if g.field_options {
             ["SAVE", "MAP", "FARM", "BACK"]
         } else {
             ["INFO", "SKIL", "ITEM", "OPTN"]
         };
         for (i, label) in labels.iter().enumerate() {
-            let (x, y) = (16 + (i / 2) as i32 * 48, 8 + (i % 2) as i32 * 16);
-            self.ui_text(x, y, label);
+            let (x, y) = (16 + (i / 2) as i32 * 40, 8 + (i % 2) as i32 * 16);
+            self.menu_text(x, y, LetterSheet::Field, label);
             if i == g.field_menu_choice {
-                self.ui_text(x - 8, y, ">");
+                self.menu_text(x - 8, y, LetterSheet::Field, ">");
             }
         }
     }
@@ -136,14 +186,14 @@ impl Canvas<'_> {
         self.window(0, 0, 8, 7);
         for (i, label) in ["BUY", "SELL", "EXIT"].iter().enumerate() {
             let y = 8 + i as i32 * 16;
-            self.ui_text(16, y, label);
+            self.menu_text(16, y, LetterSheet::Shop, label);
             if g.shop_phase() == 0 && i == g.shop_cursor() {
-                self.ui_text(8, y, ">");
+                self.menu_text(8, y, LetterSheet::Shop, ">");
             }
         }
         self.window(96, 0, 8, 3);
-        self.ui_text(104, 8, "G");
-        self.ui_text(112, 8, format!("{:>5}", g.gold()));
+        self.menu_text(104, 8, LetterSheet::Shop, "G");
+        self.menu_text(112, 8, LetterSheet::Shop, format!("{:>5}", g.gold()));
         if g.shop_phase() == 0 {
             return;
         }
@@ -160,9 +210,14 @@ impl Canvas<'_> {
         {
             let y = 40 + row as i32 * 16;
             self.ui_text(24, y, truncate(ITEMS[id].name, 9));
-            self.ui_text(104, y, format!("{:>5}G", g.shop_unit_price(id)));
+            self.menu_text(
+                104,
+                y,
+                LetterSheet::Shop,
+                format!("{:>5}G", g.shop_unit_price(id)),
+            );
             if first + row == g.shop_cursor() {
-                self.ui_text(16, y, ">");
+                self.menu_text(16, y, LetterSheet::Shop, ">");
             }
         }
         if g.shop_phase() >= 2 {
@@ -171,10 +226,15 @@ impl Canvas<'_> {
             let selling = g.shop_selling();
             self.window(0, 80, if selling { 7 } else { 4 }, 3);
             let quantity = g.shop_quantity();
-            self.ui_text(8, 88, format!("{:02}", quantity));
+            self.menu_text(8, 88, LetterSheet::Shop, format!("{:02}", quantity));
             if selling {
-                self.ui_text(24, 88, "/");
-                self.ui_text(32, 88, format!("{:02}", g.shop_max_quantity()));
+                self.menu_text(24, 88, LetterSheet::Shop, "/");
+                self.menu_text(
+                    32,
+                    88,
+                    LetterSheet::Shop,
+                    format!("{:02}", g.shop_max_quantity()),
+                );
             }
             if g.story.frame & 16 == 0 {
                 self.ui_text(8 + g.shop_digit() as i32 * 8, 94, "_");
@@ -642,7 +702,7 @@ impl Canvas<'_> {
     fn menu_background(&mut self, title: &str) {
         self.fill(0, 0, 160, 144, PAPER);
         self.window(0, 0, 20, 18);
-        self.ui_text(8, 8, truncate(title, 18));
+        self.menu_text(8, 8, LetterSheet::Field, truncate(title, 18));
     }
     fn mark(&mut self, x: i32, y: i32, body: Color, seed: usize) {
         self.fill(x + 4, y + 10, 24, 15, body);
