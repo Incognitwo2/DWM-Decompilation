@@ -52,6 +52,16 @@ impl Game {
         if x < 0 || y < 0 || x >= room.width * 16 || y >= room.height * 16 {
             return false;
         }
+        // `$1E59`-`$1E88`: with `C8EB` bit 2 (scrolling) or a probe outside
+        // the visible 160x128 screen at `FFB7`/`FFBB`, the class is `$0F`, so
+        // a step across a screen edge is never blocked by the next screen.
+        let (cx, cy) = self.camera_position();
+        if self.story.get(0xc8eb) & 4 != 0
+            || !(0..160).contains(&(x - cx))
+            || !(0..128).contains(&(y - cy))
+        {
+            return true;
+        }
         let Some(screen) = self.rom_screen(x / 16, y / 16) else {
             return false;
         };

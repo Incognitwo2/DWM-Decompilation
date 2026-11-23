@@ -97,3 +97,37 @@ fn original_boss_room_is_playable_before_the_boss_fight() {
     assert_eq!(g.return_scene, Scene::Farm);
     assert!(g.rom_walkable(g.player_x, g.player_y));
 }
+
+#[test]
+fn a_step_across_a_screen_edge_is_never_blocked_by_the_next_screen() {
+    // ROM0 `$1E31` gives class `$0F` for a probe outside the visible screen,
+    // so only the map bounds block it. Find a solid cell just past an edge.
+    let (mut g, _dir) = new_game();
+    let mut checked = 0;
+    for room in ROM_ROOMS.iter().filter(|r| r.width > 10) {
+        g.visit_rom_room(room.id, 9, 0);
+        g.scene = Scene::Farm;
+        for y in 0..room.height.min(8) {
+            let Some(next) = g.rom_screen(10, y) else {
+                continue;
+            };
+            if next.collision[(y % 8 * 10) as usize] || g.rom_screen(9, y).is_none() {
+                continue;
+            }
+            g.player_x = 9;
+            g.player_y = y;
+            g.reset_camera();
+            assert!(
+                g.can_walk_from(9 * 16, y * 16, 1, 0),
+                "room {} row {y}",
+                room.id
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+    // The map edge still blocks.
+    g.visit_rom_room(4, 0, 0);
+    g.reset_camera();
+    assert!(!g.can_walk_from(0, 0, -1, 0));
+}

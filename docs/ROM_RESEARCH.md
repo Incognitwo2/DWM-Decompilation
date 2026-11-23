@@ -1191,6 +1191,15 @@ presentation/probe calls stubbed; native position/carry/cell traces match
 checks use real mixed decorative tiles in Castle and Bedroom. Partial-step
 state/carry are stored in format 14 memory, without changing legacy layouts.
 
+ROM0 `$1E31` returns the probe class in `FFA9`. A probe outside the map
+(`FF9D`/`FF9F`) gives `$FF` (blocked). Inside the map it gives `$0F` (open)
+while `C8EB` bit 2 is set (screen scrolling), or when the probe lies outside
+the visible 160×128 screen at `FFB7`/`FFBB`. Otherwise it reads the `C300`
+tilemap and blocks tiles below byte 0 of the `$26E3`/`$2A63` row for `C968`
+(the room threshold, picked by `C969`). So a step across a screen edge is
+never blocked by the next screen's tiles, and the port now does the same. The
+walking oracle stubs `$1E31`; these cases were run on the unmodified routine.
+
 `$0B:$40CE` initializes camera origins to screen multiples of 160×128 pixels.
 `$01:$4EFA` starts edge scrolling at relative center X <7 / >=153 or Y <7 /
 >=121. `$06:$62F6` selects a transition direction; scrolling advances eight
