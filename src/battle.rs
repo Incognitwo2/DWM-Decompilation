@@ -3164,6 +3164,10 @@ impl Game {
                 )
             ));
         }
+        // `$50:$6C59`-`$6C97`: an opponent that poison takes to 0 HP becomes
+        // the joining slot `DD61`, as a knockout does (`$51:$543C`).
+        let mut fainted = None;
+        let selected = self.current_opponent();
         for slot in 0..self.opponent_count() {
             self.select_opponent(slot);
             if self.enemy_hp > 0 && self.enemy_ailments.poisoned() {
@@ -3181,9 +3185,13 @@ impl Game {
                         ""
                     )
                 ));
+                if self.enemy_hp == 0 {
+                    fainted = Some(slot);
+                }
             }
         }
-        if let Some(slot) = self.living_opponents().first().copied() {
+        let next = self.living_opponents().first().copied();
+        if let Some(slot) = next.or(fainted).or(Some(selected)) {
             self.select_opponent(slot);
         }
         if self.paralysis_defeat(result) {

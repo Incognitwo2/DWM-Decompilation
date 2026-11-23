@@ -88,3 +88,21 @@ fn the_battle_item_menu_lists_opponents_after_the_party_for_either_side_items() 
     g.handle_key(b's'.into());
     assert_eq!(g.target_choice, 1);
 }
+
+#[test]
+fn the_opponent_poison_finishes_off_is_the_one_that_may_join() {
+    let (mut g, _dir) = battle();
+    g.start_formation(&[2, 3]);
+    // Slot 1 fell earlier; slot 0 is poisoned at 1 HP.
+    g.select_opponent(1);
+    g.enemy_hp = 0;
+    g.select_opponent(0);
+    g.enemy_hp = 1;
+    g.enemy_ailments.set(Ailments::POISON);
+    g.select_opponent(1);
+    let poisoned = g.opponent(0).id;
+    let mut text = String::new();
+    g.finish_battle_round(&mut text);
+    assert_eq!(g.current_opponent(), 0, "{text}");
+    assert_eq!(g.enemy_id, poisoned);
+}

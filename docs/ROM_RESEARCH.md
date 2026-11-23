@@ -235,7 +235,12 @@ The item records' target mode `$31` means one monster on either side, so the
 battle ITEM menu lists the living opponents after the party for those items.
 Physical damage and spells never touch the score. The arithmetic matches 1,000
 original-routine cases (`tests/test_rom_join_score.py`). Not modelled: the
-`DB09` guard on staff hits (the port passes 0). The hero's items take battle slot 3
+`DB09` guard on staff hits (the port passes 0).
+The monster offered after a win is the last opponent to fall: `DD61` is set
+when a hit knocks an opponent out (`$51:$540F`-`$543C`) and when its own
+end-of-turn HP loss, such as poison, takes it to 0 (`$50:$6C59`-`$6C97`).
+`$50:$63EA` then loads `DA03 + 2 * (DD61 - 4)`. The port keeps that opponent
+selected. The hero's items take battle slot 3
 (key 2 after `$5662`'s AGL clamp; see README).
 Normal stat updates do not automatically imply a join-score change: the calls
 to `$52:$5BD1` must be traced in context (HP healing, MP healing, and cures).
