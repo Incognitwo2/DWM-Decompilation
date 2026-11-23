@@ -583,6 +583,9 @@ pub struct Game {
     pub planned_actions: [PlannedAction; 3],
     /// The hero's item (`$50:$4FBB`, battle slot 3), taken in its own turn.
     pub hero_action: PlannedAction,
+    /// The party target an opponent fixed with its action (`$DCED`), taken
+    /// by its next `enemy_turn`.
+    pub planned_enemy_target: Option<usize>,
     /// `$DB42` tendency flags of the party monster whose action is executing.
     pub acting_flags: u8,
     /// `$DB42` flags of every party slot during round resolution.
@@ -675,6 +678,7 @@ impl Default for Game {
             battle_round: 0,
             planned_actions: [PlannedAction::default(); 3],
             hero_action: PlannedAction::default(),
+            planned_enemy_target: None,
             acting_flags: 0,
             party_round_flags: [0; 3],
             enemy_wards: Wards::default(),

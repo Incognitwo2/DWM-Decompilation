@@ -210,3 +210,32 @@ fn rounds_count_and_survive_saves() {
         assert_eq!(loaded.battle_round, 1);
     }
 }
+
+#[test]
+fn opponents_keep_the_target_fixed_with_their_action() {
+    let (mut g, _dir) = two_monster_battle();
+    g.party[1].nickname = "Second".into();
+    for m in &mut g.party {
+        m.hp = 999;
+        m.stats.hp = 999;
+    }
+    let hp = g.party[1].hp;
+    // `$DCED`: the planned target is struck even when a reroll would differ.
+    for _ in 0..20 {
+        g.planned_enemy_target = Some(1);
+        g.enemy_turn(&mut String::new(), false, Some(Some(0x3a)));
+        assert_eq!(g.party[0].hp, 999);
+    }
+    assert!(g.party[1].hp < hp);
+    assert_eq!(g.planned_enemy_target, None);
+    // `$53:$47B2`: a fainted target is replaced by a living one.
+    g.party[1].hp = 0;
+    g.planned_enemy_target = Some(1);
+    let mut text = String::new();
+    g.enemy_turn(&mut text, false, Some(Some(0x3a)));
+    assert_eq!(g.party[1].hp, 0);
+    assert!(
+        text.contains(&g.party[0].display_name().to_uppercase()),
+        "{text}"
+    );
+}

@@ -2362,10 +2362,19 @@ impl Game {
             );
         }
         self.party_round_flags = round_flags;
+        // `$DCED`: each opponent fixes its target with its action
+        // (`$58:$441B`), before anyone acts.
         let mut enemy_skills = [None; 3];
+        let mut enemy_targets = [0; 3];
+        let living_party: Vec<usize> = (0..self.party.len())
+            .filter(|&i| self.party[i].hp > 0)
+            .collect();
         for slot in self.living_opponents() {
             self.select_opponent(slot);
             enemy_skills[slot] = self.choose_enemy_skill();
+            if !living_party.is_empty() {
+                enemy_targets[slot] = self.choose_enemy_target(&living_party);
+            }
         }
         let mut keys = vec![];
         for (i, action) in actions.iter().enumerate().take(self.party.len()) {
@@ -2455,6 +2464,7 @@ impl Game {
                 if self.finish_song(crate::skill_effects::Who::Enemy(slot), &mut result) {
                     self.select_opponent(slot);
                 } else {
+                    self.planned_enemy_target = Some(enemy_targets[slot]);
                     self.enemy_turn(&mut result, false, Some(enemy_skills[slot]));
                 }
                 self.queue_hit_animations(
@@ -2722,7 +2732,23 @@ impl Game {
             self.retreat(result);
             return;
         }
-        let target = self.choose_enemy_target(&living);
+        let target = match self.planned_enemy_target.take() {
+            Some(t) if living.contains(&t) => t,
+            // `$53:$47B2`: a fainted target is replaced at the turn. Actions
+            // with bit 0 of record byte 2 (`$DCFC`, Attack among them) re-run
+            // `$58:$441B`; others take the first living party member
+            // (`$47E8`). `$49DC` would keep the fainted target of an actor
+            // with INT below 20; the port retargets it too (unverified).
+            Some(_) => {
+                let id = planned.flatten().unwrap_or(0x3a);
+                if SKILLS.get(id).is_some_and(|s| s.target_mode & 1 != 0) {
+                    self.choose_enemy_target(&living)
+                } else {
+                    living[0]
+                }
+            }
+            None => self.choose_enemy_target(&living),
+        };
         let foe = *self.enemy();
         let name = upper(species(foe.species_id).name);
         let target_name = upper(self.party[target].display_name());

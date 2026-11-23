@@ -154,7 +154,11 @@ hero's own action (battle slot 3, `$50:$4FBB`): choosing it marks every monster
 still to be ordered as ordered (`$5697`), so CHARGE/MIXED/CAUTIOUS monsters act
 on their own and COMMAND monsters attack (`$57:$6F9E`). The hero has no AGL
 (`$DC09` stays 0, raised to 1 by `$58:$5662`) and no item is a priority action,
-so its key is 2 and it acts after every monster with an equal key.
+so its key is 2 and it acts after every monster with an equal key. Opponents fix
+their target with their action (`$DCED`, `$58:$441B`); when it has fainted by
+their turn, Attack and other actions with bit 0 of record byte 2 pick again and
+the rest take the first living monster (`$53:$47B2`). The ROM keeps the fainted
+target of an opponent with INT below 20 (`$49DC`); the port retargets it.
 
 Run `make check` for native gameplay regression checks. They cover maze
 reachability, save/load and legacy migration, party rounds, field recovery,
