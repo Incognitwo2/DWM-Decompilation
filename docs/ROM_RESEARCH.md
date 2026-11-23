@@ -1492,7 +1492,14 @@ extracted like the forest rooms.
 - Gate 31 (`$70A6` row `[15, 15, 15, 99, 79, 5, 6, 3]`, a 99-floor gate whose
   boss map 79 has only an empty script table) has no door in bank `$0B`. No
   script writes it through `C8FB`/`C8FC` for `$43`/`$4F` or `$0F`/`$3B`, and no
-  code stores `$1F` to `C935` or `C8FB` directly. Its entry point is not found.
+  code stores `$1F` to `C935` or `C8FB` directly. `C935` is written only by the
+  gate load (`$16:$5B6B`, `C935 = C968` when `C969` = 1, i.e. an exit or warp
+  destination) and cleared at `$55:$4DFA`. No script in maps 0-112 has a
+  gate warp (`$0F`/`$3B` with a high byte) or writes `C8FB`/`C8FC`/`C935`
+  through `$12`/`$13`. The other code writers of `C968`/`C969` load fixed maps
+  (`$15:$4652` map `$2F`, `$15:$5BE5` map `$08`) or restore the saved map
+  (`$55:$4DBF`). As far as this search goes, gate 31 is unreachable in the
+  retail ROM.
 
 ## Gate forest (special-room kind 2, rooms `$53` and `$61`-`$64`)
 
