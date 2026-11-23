@@ -934,7 +934,7 @@ impl Game {
             }
             0x14 => self.story.pc = a[0],
             0x15 => {
-                if self.story.get(a[0]) == a[1] as u8 {
+                if self.event_ram(a[0]) == a[1] as u8 {
                     self.story.pc = a[2];
                 }
             }
@@ -1358,6 +1358,19 @@ impl Game {
             .min(self.reserve.len());
         if self.party.is_empty() && count > 0 {
             self.party = self.reserve.drain(..count).collect();
+        }
+    }
+    /// A byte that event `$15` compares. Most live in story memory; these
+    /// are game state the port keeps elsewhere: the party count `CA8D` (the
+    /// bonfire, thunder and growth-limit NPCs refuse or skip by it) and
+    /// Terry's pixel position `FF92`/`FF95` (`hero` + 8, the tile centre).
+    pub fn event_ram(&self, address: u16) -> u8 {
+        let hero = |v: i32, high: bool| ((v + 8) >> if high { 8 } else { 0 }) as u8;
+        match address {
+            0xca8d => self.party.len() as u8,
+            0xff92 | 0xff93 => hero(self.story.hero.x, address == 0xff93),
+            0xff95 | 0xff96 => hero(self.story.hero.y, address == 0xff96),
+            _ => self.story.get(address),
         }
     }
     fn open_picker(&mut self, kind: u8, prompt: u16) {

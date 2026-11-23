@@ -297,3 +297,59 @@ fn the_monster_namer_renames_the_picked_party_monster() {
     assert_ne!(g.story.name, "BOB");
     assert_eq!(g.story.get(dwm_port::story::RENAME_SLOT), 0);
 }
+
+#[test]
+fn the_bonfire_keeper_will_not_take_an_only_monster() {
+    // `$0C:$6305`: `CA8D` = 1 answers "you only have one monster" (`$4D9`).
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(2, 5, 5);
+    settle(&mut g);
+    g.party = vec![monster(1, &[0x44])];
+    g.story.set_flag(0x37, true);
+    g.start_rom_script(22);
+    let mut texts = Vec::new();
+    for _ in 0..4000 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if !g.story.pages.is_empty() {
+            texts.push(g.story.last_text);
+            g.story.set(0xf502, 200);
+            g.handle_key(13);
+        } else if !g.story.active {
+            break;
+        }
+        g.tick_story();
+    }
+    assert!(texts.contains(&0x4d9), "{texts:X?}");
+    assert_eq!(g.party.len(), 1);
+}
+
+#[test]
+fn the_growth_limit_npc_reports_each_party_member() {
+    // Map 4 script 29 `$0C:$7021`: one `$5F` report per party member
+    // (`CA8D`), then `$8CD`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.party = vec![monster(0, &[]), monster(1, &[])];
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = 0x0c;
+    g.story.pc = 0x7029;
+    let mut texts = Vec::new();
+    for _ in 0..40 {
+        if !g.story.pages.is_empty() {
+            texts.push(g.story.last_text);
+            g.story.pages.clear();
+        } else if !g.story.active {
+            break;
+        } else {
+            g.run_story_word().unwrap();
+        }
+    }
+    assert_eq!(
+        texts.iter().filter(|&&t| t == 0x8c7 || t == 0x8d2).count(),
+        2,
+        "{texts:X?}"
+    );
+    assert_eq!(texts.last(), Some(&0x8cd));
+}

@@ -34,7 +34,7 @@ all jump targets (including those of the branch ops listed here).
 | `$0F`/`$3B` | `$5A02`/`$65AB` | warp (fade / GreatTree arrival) | approximated |
 | `$10`/`$11` | `$5A6F`/`$5AC5` | walk actor to X / Y | approximated |
 | `$12`/`$13`/`$2F` | `$5B1B`/`$5B49`/`$623A` | store byte / word, increment byte | verified (translation) |
-| `$14`/`$15` | `$5B79`/`$5B8F` | jump / jump if byte equals | verified (translation) |
+| `$14`/`$15` | `$5B79`/`$5B8F` | jump / jump if byte equals | verified (translation): `$15` reads live game state through `Game::event_ram` for the party count `CA8D` and Terry's pixel position `FF92`/`FF95` |
 | `$16` | `$5BD4` | refresh party sprites and BG (`$2518`, `$25F1`) | approximated (no-op; the port redraws every frame) |
 | `$17` | `$5BDB` | bedroom: swap two VRAM tile rows | approximated (`FFF0` toggle) |
 | `$18` | `$5C14` | join enemy `arg` to the roster/party | unused by any script |
@@ -97,6 +97,26 @@ all jump targets (including those of the branch ops listed here).
 - Text placeholders `$F9 n` name a buffer (`n` = offset from `C180`); texts
   `$686`, `$68D` and `$72C` use them out of order. `RomText::subjects` records
   each placeholder's buffer and `story_say` fills it from that buffer.
+
+## Progression and softlock checks
+
+`tests/test_rom_story_flags.py` walks every script and checks that each flag
+tested by `$00`/`$01` is set by a `$03` somewhere, and that each byte compared
+by `$15` is written by `$12`/`$13`/`$2F`. The exceptions must be native code,
+and each is listed with its source:
+
+- Flags: `$007` (first monster, `$12:$4EDE`; `input.rs`), `$050`/`$053`
+  (Medal Man), `$2C1` (never set in the ROM; map 19 script 15 always says
+  `$3BA`). The ROM's own flag routines (`$26A0/$26A6/$26AE`) have eight
+  callers: the event ops, the Medal Man, the first monster and the gate list.
+- Bytes: `C83C` answers, `CA8D` party count, `CAB9` stash, `D8E1`/`D9E0`
+  command results, `DB55` battle result, `FF92` Terry's X; `C92C`/`D7D2`
+  link play (not ported); `D9E6` the breeding mutation count of `$16:$44DA`
+  (**missing**: the port never mutates an offspring into an unowned species,
+  so map 9 never says "It's a rare breed!" `$6FE`).
+- Fixed: `CA8D` read 0, so the bonfire keeper (map 2) and the thunder NPC
+  (map 24) would take an only monster and leave the party empty, and the
+  growth-limit NPC (map 4 script 29) reported nobody.
 
 ## Story chronology
 
