@@ -16,15 +16,12 @@ pub fn ground_gold(tier: usize, pool: usize, depth: usize, roll: u8) -> u32 {
     }
 }
 impl Game {
+    /// `$C899:$C89A`, shared with battles through [`Game::rng`].
     pub fn rom_rng(&self) -> RomRng {
-        RomRng {
-            state: u16::from_be_bytes([self.story.get(0xc899), self.story.get(0xc89a)]),
-        }
+        self.rng.rom()
     }
     pub fn set_rom_rng(&mut self, rng: RomRng) {
-        let [high, low] = rng.state.to_be_bytes();
-        self.story.set(0xc899, high);
-        self.story.set(0xc89a, low);
+        self.rng.set_rom(rng);
     }
     pub fn floor_npc_state(&self) -> FloorNpcState {
         FloorNpcState {
