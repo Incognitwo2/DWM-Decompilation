@@ -129,7 +129,8 @@ Treasure, rare-chest, priest, shop and maze special rooms open as in the ROM.
 Forest, coliseum and conveyor rooms still become maze floors. Empty floor
 objects are Mimics and start the ROM's Mimic battle. Gate rooms drain the
 encounter counter like maze floors (`$16:$6F05`), Repellent stops encounters
-until the next map, and damage floors take the ROM's HP per step.
+until the next map, and damage floors take the ROM's HP per step. Conveyor
+belts in the `$54`-`$56` rooms carry Terry one pixel per frame.
 Hold an arrow or WASD key to walk with the ROM's ¾-pixel velocity. Each step
 finishes at the next tile center before input/collision are sampled again;
 turns have the original short pause. This avoids decorative carpet tiles

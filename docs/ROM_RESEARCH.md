@@ -1413,6 +1413,14 @@ check (`$5EA9`) and conveyors (`$5D6D`).
   read past it into code. `$5EA9` then marks members at 0 HP and names them in
   `C180`/`C190` for text `$0217` + count (`$0218`, `$0219`); with every member
   marked it plays music `$4F` and shows `$021A` instead.
+- Conveyors (`$5D6D`/`$5D9C`, authored gate rooms only, `C850` clear): tile
+  classes `$0F`/`$10`/`$11`/`$12` set `$A1`/`$A2` (x) or `$A3`/`$A4` (y) to
+  `+$0100`/`-$0100` (right, left, down, up; 1 px per frame against the walk's
+  `$00C0`) and set `$FF90` bits 0-1. Every new cell re-tests the tile; when the
+  belt ends, `$5D6D` far-calls `$04:$05` with `D8D3` = `$54`. Only rooms
+  `$54`-`$56` contain these classes. Natively the belt ignores input, the
+  walk animation holds, a blocked next cell ends the slide, and the `$04:$05`
+  follow-up is not reproduced. The slide flag is kept at native `$F40C`.
 - `C93E` is cleared by every map load (`$01:$4234`, unless `C8EA` is set) and
   by the floor advance `$16:$5B5E`.
 - Natively the screen flash (`C89B`), the faint sprite swap and the `C8EB`

@@ -575,3 +575,28 @@ fn a_mimic_battle_rolls_the_wild_surprise_rounds() {
     }
     assert_eq!(kinds, ["ambush", "first strike", "plain"].into());
 }
+
+#[test]
+fn conveyor_belts_carry_terry_until_the_belt_ends() {
+    let (mut g, _dir) = authored_gate_room(0x54);
+    let r = ROM_ROOMS.iter().find(|r| r.id == 0x54).unwrap();
+    // A belt cell whose next cell along the belt is open.
+    let (x, y, d) = (0..r.height)
+        .flat_map(|y| (0..r.width).map(move |x| (x, y)))
+        .find_map(|(x, y)| {
+            let d = g.conveyor_at(x, y)?;
+            (g.rom_walkable(x, y) && g.rom_walkable(x + d.0, y + d.1)).then_some((x, y, d))
+        })
+        .expect("room $54 has a belt");
+    (g.player_x, g.player_y) = (x, y);
+    g.reset_walking();
+    g.encounter_counter = 30000;
+    // 16 frames at 1 px per frame carry Terry one cell without input.
+    for _ in 0..16 {
+        g.tick_walking(None);
+    }
+    assert_eq!((g.player_x, g.player_y), (x + d.0, y + d.1));
+    // Off a gate room the same tiles do nothing.
+    g.story.set(0xc969, 1);
+    assert_eq!(g.conveyor_at(x, y), None);
+}

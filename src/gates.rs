@@ -332,6 +332,21 @@ impl Game {
             self.damage_floor_step(class);
         }
     }
+    /// `$01:$5D9C`: in an authored gate room, tile classes `$0F`-`$12` set
+    /// a 1-pixel-per-frame velocity (`$A1`/`$A3` = ±`$0100`) right, left,
+    /// down or up; `$5D6D` re-tests it at every new cell.
+    pub fn conveyor_at(&self, x: i32, y: i32) -> Option<(i32, i32)> {
+        if !self.authored_gate_room() || self.story.get(0xc850) != 0 {
+            return None;
+        }
+        match self.rom_cell_tile(x, y)? >> 2 {
+            0x0f => Some((1, 0)),
+            0x10 => Some((-1, 0)),
+            0x11 => Some((0, 1)),
+            0x12 => Some((0, -1)),
+            _ => None,
+        }
+    }
     /// The tile `$AA` the step passes test: the bottom-right 8x8 tile of the
     /// cell, as the maze collision tables sample it.
     pub fn rom_cell_tile(&self, x: i32, y: i32) -> Option<u8> {

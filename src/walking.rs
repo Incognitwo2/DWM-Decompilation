@@ -37,6 +37,8 @@ pub struct Walking {
     direction: Option<(i32, i32)>,
     step: Option<(i32, i32)>,
     turn_wait: u8,
+    /// A conveyor step (`$FF90` bits 0-1): 256 instead of 192 per frame.
+    slide: bool,
 }
 impl Walking {
     fn animate(&mut self, direction: Option<(i32, i32)>) -> bool {
@@ -154,7 +156,7 @@ impl Game {
     pub fn reset_walking(&mut self) {
         self.walking = None;
         for a in [
-            0xf400, 0xf401, 0xf406, 0xf407, 0xf408, 0xf409, 0xf40a, 0xf40b,
+            0xf400, 0xf401, 0xf406, 0xf407, 0xf408, 0xf409, 0xf40a, 0xf40b, 0xf40c,
         ] {
             self.story.set(a, 0);
         }
@@ -181,6 +183,7 @@ impl Game {
         self.story.set(0xf409, direction_code(w.direction));
         self.story.set(0xf40a, w.frames as u8);
         self.story.set(0xf40b, (w.frames >> 8) as u8);
+        self.story.set(0xf40c, u8::from(w.slide));
         self.walking = Some(w);
     }
     /// Finish the current cell even after release; direction changes take
@@ -221,6 +224,7 @@ impl Game {
                 direction: direction_from(self.story.get(0xf409)),
                 step: direction_from(self.story.get(0xf408)),
                 turn_wait: self.story.get(0xf407),
+                slide: self.story.get(0xf40c) != 0,
             }
         });
         if self.camera_scrolling() && w.step.is_none() {
@@ -231,6 +235,20 @@ impl Game {
             w.turn_wait -= 1;
             self.store_walking(w);
             return;
+        }
+        // A belt carries Terry regardless of input; a blocked cell ends it.
+        if w.step.is_none() {
+            w.slide = false;
+        }
+        if w.step.is_none()
+            && let Some((dx, dy)) = self.conveyor_at(w.cell.0, w.cell.1)
+            && self.walkable_bounds(w.cell.0 + dx, w.cell.1 + dy)
+            && self.can_walk_from(w.cell.0 * 16, w.cell.1 * 16, dx, dy)
+        {
+            w.x = w.cell.0 * 4096 + w.x.rem_euclid(256);
+            w.y = w.cell.1 * 4096 + w.y.rem_euclid(256);
+            w.step = Some((dx, dy));
+            w.slide = true;
         }
         if w.step.is_none() {
             let Some((dx, dy)) = input.filter(|&(x, y)| x.abs() + y.abs() == 1) else {
@@ -261,15 +279,16 @@ impl Game {
             w.x = w.cell.0 * 4096 + w.x.rem_euclid(256);
             w.y = w.cell.1 * 4096 + w.y.rem_euclid(256);
             w.step = Some((dx, dy));
-        } else {
+        } else if !w.slide {
             self.walk_frame = w.animate(w.step);
         }
         let (dx, dy) = w.step.unwrap();
         // $01:$5277 applies the velocity twice during a pane transition.
         for _ in 0..if self.camera_scrolling() { 2 } else { 1 } {
             let (oldx, oldy) = (w.x.div_euclid(256), w.y.div_euclid(256));
-            w.x += dx * 192;
-            w.y += dy * 192;
+            let speed = if w.slide { 256 } else { 192 };
+            w.x += dx * speed;
+            w.y += dy * speed;
             let (px, py) = (w.x.div_euclid(256), w.y.div_euclid(256));
             if (px, py) != (oldx, oldy) {
                 w.trail.insert(0, (oldx, oldy));
