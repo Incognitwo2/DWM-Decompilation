@@ -232,7 +232,7 @@ enemy command, then sorts keys descending. Equal keys retain slot order.
 Conditions and resources are rechecked on execution; victory, escape, or defeat
 cancels the remaining actions. Status timers tick once at round end. Item plans
 store item IDs so prior consumption cannot invalidate bag indices. This is still
-a native scheduler: original hero-item slots, wild encounter formations, exact RNG
+a native scheduler: original hero-item slots, exact RNG
 sequencing, and the original sorter's unusual extra-pair behavior are not ported.
 
 DEF movers `$52:$5DFC/$5E3E` and AGL movers `$5EB4/$5F08` operate on current
@@ -1432,6 +1432,23 @@ number of times; and `$1C`'s other effects in these scripts wait 32 frames.
   gate's row in its boss map, so Sidoh, gate 17's door bosses and gate 16's
   `$5B` formation are not bosses. Fights from `$05`/`$5B` can also still be
   fled.
+
+## Wild formations (`$01:$683E`)
+
+`$16:$6F8F` calls `$01:$683E` (bank 1 entry `$0B`) when the encounter counter
+runs out. `$69E1` picks pool `CA38` and stores its rate code in `C8A9`. Totals
+of the three group codes (`$69C0`: 0, 10, 20, 30, 40, 50, 70, 100 percent)
+pick the group size, and totals of the five slot codes pick each slot.
+`$6989` steps `C899`, divides the swapped word by 100 (`$1E0D`) and takes the
+first nonzero total at or above the remainder, or a total of 100. The first
+slot's `max_count` (row +20) of 1, or a group of one, makes a lone monster.
+The second and third slots are drawn again while their slot appears more often
+than its `max_count` (`$6941`, counting `DA03`/`DA05`/`DA07` up to the first
+`$FF`) or that count is 1. `DA03`/`DA05`/`DA07` start at `$FF`; drawn slots
+take the enemy-id words at row +10, and `DA02` becomes the count minus 1.
+`tests/test_rom_wild_formation.py` runs the routine unmodified on 1,280 cases
+over all 32 gates. Natively, a single opponent is an ordinary battle and two or
+three use `start_formation`.
 
 ## Travelers' gate doors
 

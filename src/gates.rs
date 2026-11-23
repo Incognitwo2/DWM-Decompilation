@@ -401,6 +401,72 @@ impl Game {
         true
     }
 }
+/// `$01:$69AD`: running totals of chance codes through `$69C0`.
+fn chance_totals(codes: &[u8]) -> Vec<u8> {
+    let mut total = 0u8;
+    codes
+        .iter()
+        .map(|&c| {
+            total = total.wrapping_add(ENCOUNTER_CHANCE_PERCENT[usize::from(c & 7)] as u8);
+            total
+        })
+        .collect()
+}
+/// `$01:$6989`: `C899:C89A` (swapped) % 100 picks the first total at or
+/// above the roll, skipping zero totals; a total of 100 always ends the walk.
+fn pick_total(rng: &mut RomRng, totals: &[u8]) -> usize {
+    let roll = (rng.next_swapped() % 100) as u8;
+    totals
+        .iter()
+        .position(|&t| t != 0 && (t == 100 || t >= roll))
+        .unwrap_or(totals.len() - 1)
+}
+/// `$01:$683E`: a wild formation's pool slots. The first slot's
+/// `max_count` of 1 forces a lone monster; later slots are drawn again
+/// while their slot occurs more often than its `max_count` (`$6941`) or
+/// that count is 1.
+pub fn wild_formation(rng: &mut RomRng, pool: &EncounterPool) -> Vec<usize> {
+    let group = pick_total(rng, &chance_totals(&pool.group_chance));
+    let totals = chance_totals(&pool.slot_chance);
+    let mut slots = vec![pick_total(rng, &totals)];
+    if pool.max_counts[slots[0]] == 1 || group == 0 {
+        return slots;
+    }
+    for _ in 0..group.min(2) {
+        loop {
+            let slot = pick_total(rng, &totals);
+            let max = pool.max_counts[slot];
+            let seen = slots.iter().filter(|&&s| s == slot).count() as u8 + 1;
+            if max >= seen && max != 1 {
+                slots.push(slot);
+                break;
+            }
+        }
+    }
+    slots
+}
+impl Game {
+    /// `$16:$6F8F` → `$01:$683E`: draws the gate pool's formation from the
+    /// cartridge generator and stores it in `DA02`-`DA08` as the ROM does.
+    pub fn draw_wild_formation(&mut self) -> Vec<usize> {
+        let pool = self.gate_pool();
+        let mut rng = self.rom_rng();
+        let slots = wild_formation(&mut rng, pool);
+        self.set_rom_rng(rng);
+        // `$688C` marks all three slots empty with a low byte of `$FF`; only
+        // the drawn slots get both id bytes (`$68E9`-`$693F`).
+        for k in 0..3u16 {
+            self.story.set(0xda03 + 2 * k, 0xff);
+            if let Some(&slot) = slots.get(usize::from(k)) {
+                let [lo, hi] = (pool.enemy_ids[slot] as u16).to_le_bytes();
+                self.story.set(0xda03 + 2 * k, lo);
+                self.story.set(0xda04 + 2 * k, hi);
+            }
+        }
+        self.story.set(0xda02, slots.len() as u8 - 1);
+        slots.iter().map(|&s| pool.enemy_ids[s]).collect()
+    }
+}
 /// `$14:$4869`: a joining monster's id passes through the `$4893` pairs,
 /// so a defeated boss joins as its own record (`$0B` → `$0C`, ...).
 pub fn join_swap(eid: usize) -> usize {

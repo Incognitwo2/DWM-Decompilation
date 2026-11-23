@@ -43,7 +43,7 @@ are `--save PATH`, `--seed NUMBER`, `--mute`, and `--frames NUMBER` (useful for 
 The current playable slice has a farm, multiple configured gates, turn-based battles,
 recruitment, leveling, MP-based skills, party commands, party switching, farm storage, breeding, status effects,
 recovery inside and outside battle, stat changes, enemy skill use, and local save/load. Scripted battles support up to three opponents, with independent HP, MP,
-ailments, modified stats and turns. Wild encounters still select one opponent. Basic physical damage now follows the
+ailments, modified stats and turns. Wild encounters draw one to three opponents from the gate pool as the ROM does. Basic physical damage now follows the
 ROM arithmetic, with agility-based evasion, species-dependent critical hits,
 elemental/family slashes, and independent multi-hit attacks.
 Every learnable and enemy battle skill now resolves, including reflection,
@@ -117,8 +117,7 @@ animations/cues, several optional services and some audio behavior still
 differ. The spirit birth follows the ROM's scene timeline, sparkle sprites and
 hall lighting (`$02:$5FD6`), and the staff roll uses original credits,
 portraits and page timing with its fades (`$5F:$40F7`).
-Wild encounter formations, special floor variants and later side content remain
-unfinished. Full frame-by-frame equivalence has not been established.
+Later side content remains unfinished. Full frame-by-frame equivalence has not been established.
 Maze floors, stairs, arrival, wandering-NPC slots and floor objects come from a
 port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
 produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate

@@ -53,6 +53,24 @@ fn main() {
                 game.story.set(0xc935, v[0] as u8);
                 println!("{}", game.gate_pool_index());
             }
+            "--wild-formation" => {
+                // seed, gate (C935), C939; `$01:$683E` after `$69E1`.
+                let mut game = dwm_port::game::Game::default();
+                game.story.set(0xc935, v[1] as u8);
+                game.dungeon_depth = v[2] + 1;
+                game.set_rom_rng(dwm_port::rng::RomRng { state: v[0] as u16 });
+                game.draw_wild_formation();
+                let ram = [0xc899, 0xc89a]
+                    .into_iter()
+                    .chain(0xda02..=0xda08)
+                    .map(|a| match a {
+                        0xc899 => game.rom_rng().high().to_string(),
+                        0xc89a => (game.rom_rng().state as u8).to_string(),
+                        _ => game.story.get(a).to_string(),
+                    })
+                    .collect::<Vec<_>>();
+                println!("{}", ram.join(" "));
+            }
             "--coliseum" => {
                 // seed, then up to three party levels (0 = empty slot).
                 let mut game = dwm_port::game::Game::default();

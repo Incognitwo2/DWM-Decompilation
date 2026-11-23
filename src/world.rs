@@ -128,23 +128,15 @@ impl Game {
         self.encounter_counter = crate::gates::encounter_counter(&mut rng);
         self.set_rom_rng(rng);
     }
-    pub fn draw_chance_code(&mut self, chances: &[u8]) -> usize {
-        let roll = self.rng.range(0, 99);
-        let mut cumulative = 0;
-        for (i, &code) in chances.iter().enumerate() {
-            if code == 0 || code as usize >= ENCOUNTER_CHANCE_PERCENT.len() {
-                continue;
-            }
-            cumulative += ENCOUNTER_CHANCE_PERCENT[code as usize];
-            if cumulative >= 100 || cumulative >= roll {
-                return i;
-            }
-        }
-        chances.iter().rposition(|&c| c != 0).unwrap_or(0)
-    }
+    /// `$16:$6F8F`: a wild fight is the `$01:$683E` formation of one to
+    /// three pool monsters.
     pub fn start_gate_encounter(&mut self) {
-        let slot = self.draw_chance_code(&self.gate_pool().slot_chance);
-        self.start_battle(Some(self.gate_pool().enemy_ids[slot]), false);
+        let ids = self.draw_wild_formation();
+        if ids.len() == 1 {
+            self.start_battle(Some(ids[0]), false);
+        } else {
+            self.start_formation(&ids);
+        }
         self.open_encounter(true);
     }
     pub fn start_battle(&mut self, forced: Option<usize>, boss: bool) {
