@@ -111,9 +111,11 @@ and each is listed with its source:
   callers: the event ops, the Medal Man, the first monster and the gate list.
 - Bytes: `C83C` answers, `CA8D` party count, `CAB9` stash, `D8E1`/`D9E0`
   command results, `DB55` battle result, `FF92` Terry's X; `C92C`/`D7D2`
-  link play (not ported); `D9E6` the breeding mutation count of `$16:$44DA`
-  (**missing**: the port never mutates an offspring into an unowned species,
-  so map 9 never says "It's a rare breed!" `$6FE`).
+  link play (not ported); `D9E6` the rare-breed count. `$16:$44DA` would
+  swap an offspring for an unowned species and raise it, but nothing calls
+  or points to it, and the live code only clears it (`$44D6`), so map 9's
+  "It's a rare breed!" (`$6FE`) never appears in the ROM either. The port
+  matches (the byte stays 0).
 - Fixed: `CA8D` read 0, so the bonfire keeper (map 2) and the thunder NPC
   (map 24) would take an only monster and leave the party empty, and the
   growth-limit NPC (map 4 script 29) reported nobody.

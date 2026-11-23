@@ -30,7 +30,7 @@ NATIVE_BYTES={
     0xd7d2:'map 112 link state (not ported)',
     0xd8e1:'party slot / bracket results of $23/$34/$38/$51/$5F',
     0xd9e0:'rock-paper-scissors result ($2E)',
-    0xd9e6:'rare-breed count of $16:$44DA, which can replace the offspring with an unowned species (not ported)',
+    0xd9e6:'rare-breed count: only cleared ($16:$44D6); the $44DA mutation that would raise it is dead (not ported)',
     0xdb55:'battle result (battle.rs)',
     0xff92:'Terry pixel X (Game::event_ram)',
 }
@@ -59,6 +59,18 @@ class StoryFlagChecks(unittest.TestCase):
         for address,why in NATIVE_BYTES.items():
             if 'not ported' in why:continue
             self.assertTrue(f'0x{address:04x}' in source,f'{address:04X}: {why}')
+    def test_the_rare_breed_count_is_never_raised(self):
+        # $16:$44DA would swap the offspring for an unowned species and raise
+        # D9E6, but no call, jump or pointer in bank $16 reaches it, so map 9's
+        # `$15 D9E6 0` always skips "It's a rare breed!" ($6FE).
+        bank=self.rom[0x16*0x4000:0x17*0x4000]
+        self.assertNotIn(b'\xda\x44',bank)  # no call, jump or table word
+        writers=[0x4000+m.start() for m in re.finditer(rb'\xea\xe6\xd9|\x21\xe6\xd9',bank)]
+        self.assertEqual(writers,[0x44d6,0x4507,0x4538])
+        self.assertEqual(bank[0x44d5-0x4000],0xaf)  # xor a: the live writer clears it
+        self.assertIn(0x44d0,[(bank[o+1]|bank[o+2]<<8) for o in range(len(bank)-2) if bank[o]==0xcd])
+        compared=[a for a in self.args(0x15) if a[0]==0xd9e6]
+        self.assertEqual(compared,[[0xd9e6,0,0x5d6a]])
     def test_native_rom_flag_routines_have_only_the_known_callers(self):
         # $26A0 set / $26A6 clear / $26AE test with a constant flag.
         calls=[]
