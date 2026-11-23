@@ -4,7 +4,7 @@ use dwm_port::data::*;
 #[test]
 fn main_story_rooms_and_complete_field_sprite_sheets_are_available() {
     // Maps 0-95 plus the gate forest's rooms 97-100.
-    assert_eq!(ROM_ROOMS.len(), 100);
+    assert_eq!(ROM_ROOMS.len(), 101);
     assert_eq!(ROM_NPC_SPRITES.len(), 96);
     assert_eq!(ROM_MONSTER_SPRITES.len(), 215);
     for room in ROM_ROOMS {

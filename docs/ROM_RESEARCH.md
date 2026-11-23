@@ -1451,6 +1451,25 @@ take the enemy-id words at row +10, and `DA02` becomes the count minus 1.
 over all 32 gates. Natively, a single opponent is an ordinary battle and two or
 three use `start_formation`.
 
+## Room exits (`$0B:$4B43`, `$0B:$45A8`)
+
+An exit record is `[x, y, destination, gate flag, screen, spawn x, spawn y]`.
+`$45A8` takes the destination screen's origin from ROM0 `$2DE7` (`index % 4 *
+10`, `index / 4 * 8` cells), centres Terry at `cell * 16 + 8` in `C96F`-`C972`,
+and adds 8 pixels to Y when screen bit 7 is set. The port rounds that half cell
+to the next cell. `tests/world_graph.rs` walks all 791 exits of every emitted
+room state: 660 room links, 117 gate doors (flag 1) and 14 returns to the gate
+floor (flag `$80`). Every destination exists and every spawn is in bounds.
+Only two half-cell spawns, rooms 25 and 26 into the Great Tree, round onto a
+solid cell. Terry can still step off them, since the probe checks the cell
+he's moving into.
+
+Map 96 (`$60`) was missing: its screen list at `$0B:$7144` is the tail of map
+66's at `$7142`, so its only screen is map 66's second record `$7184` and the
+first-pointer count ran on into WRAM pointers. It is the end of map 66's
+looping screens, uses map 66's script table (`$0F:$454E`), and is now
+extracted like the forest rooms.
+
 ## Travelers' gate doors
 
 - Gate doors are `$0B:$4B43` screen exits with gate flag 1. They are picked

@@ -9,6 +9,8 @@ NAMES={0:'CASTLE',1:'GREAT TREE',2:'BAZAAR',3:'GATE HALL',4:'MONSTER FARM',5:'ST
 MAPS=[(i,NAMES.get(i,'GREAT TREE' if i<35 else "TRAVELERS' GATE")) for i in range(96)]
 # The gate forest (`$61`-`$64`), entered from room `$53` (special-room kind 2).
 MAPS+=[(i,'FOREST') for i in range(97,101)]
+# Map `$60`, the end of map 66's looping screens.
+MAPS+=[(96,"TRAVELERS' GATE")]
 MONSTERS = range(215) # Remaining species rows are human/debug records without field art.
 
 def emit(rom, destination):
