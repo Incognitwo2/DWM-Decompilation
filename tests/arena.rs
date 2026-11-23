@@ -558,6 +558,7 @@ fn opposing_target_selection_works_with_one_ally_and_survives_pending_commands()
         g.enemy_ailments = Ailments::from_legacy(1, 10);
     }
     let before = g.opponent(0).hp;
+    g.party[0].tactic = dwm_port::combat_rules::TACTIC_COMMAND as u8;
     g.menu_choice = 0;
     g.handle_key(13);
     // FIGHT opens the tactic list on COMMAND (`$50:$6F60`).

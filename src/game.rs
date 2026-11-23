@@ -325,8 +325,9 @@ impl Default for PartyMonster {
             resistances: None,
             egg: false,
             parents: [255; 2],
-            // Saves from before tactics keep the per-monster orders.
-            tactic: crate::combat_rules::TACTIC_COMMAND as u8,
+            // `$14:$401D` clears the record, so a new monster fights
+            // under CHARGE; saves from before tactics load COMMAND.
+            tactic: 0,
             last_plan: 0,
         }
     }

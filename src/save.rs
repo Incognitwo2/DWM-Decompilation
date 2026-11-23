@@ -861,6 +861,12 @@ impl Game {
                 monster.tactic = r.bounded(0, 3)? as u8;
                 monster.last_plan = r.bounded(0, 2)? as u8;
             }
+        } else {
+            // Saves from before tactics keep their per-monster orders.
+            for monster in &mut roster {
+                monster.tactic = crate::combat_rules::TACTIC_COMMAND as u8;
+                monster.last_plan = 0;
+            }
         }
         if self.story.get(0xf7f2) == 0
             && self

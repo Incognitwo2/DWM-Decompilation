@@ -11,25 +11,32 @@ fn two_monster_battle() -> (Game, TestDir) {
     let mut second = g.party[0].clone();
     second.nickname = "Second".into();
     g.party.push(second);
+    // Orders first, so each test starts from the per-monster menu.
+    for m in &mut g.party {
+        m.tactic = TACTIC_COMMAND as u8;
+    }
     g.enter_dungeon();
     g.start_battle(Some(2), false);
     (g, dir)
 }
 
 #[test]
-fn monsters_default_to_command_and_old_saves_keep_it() {
-    let (g, _dir) = two_monster_battle();
-    assert!(
-        g.party
-            .iter()
-            .all(|m| m.tactic == TACTIC_COMMAND as u8 && m.last_plan == 0)
-    );
+fn new_monsters_charge_and_old_saves_keep_command() {
+    // `$14:$401D` clears the record: tactic bits 0, CHARGE.
+    assert_eq!(PartyMonster::default().tactic, 0);
+    let (g, _dir) = new_game();
+    assert!(g.party.iter().all(|m| m.tactic == 0 && m.last_plan == 0));
     let text = g.encode_save();
-    assert!(
-        !text.contains("TACTICS"),
-        "neutral rosters keep their bytes"
-    );
-    let loaded = resume(&g);
+    assert!(text.contains("TACTICS"), "{text}");
+    assert!(resume(&g).party.iter().all(|m| m.tactic == 0));
+    // A save from before tactics has no trailer and keeps the orders.
+    let old: String = text
+        .lines()
+        .filter(|l| !l.starts_with("TACTICS"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let mut loaded = Game::default();
+    loaded.decode_save(&old).unwrap();
     assert!(
         loaded
             .party
@@ -72,6 +79,8 @@ fn single_monster_skips_the_scope_window() {
     g.start_battle(Some(2), false);
     g.handle_key(13);
     assert_eq!(g.tactic_menu.and_then(|m| m.each), Some(true));
+    // The list opens on the new monster's CHARGE.
+    assert_eq!(g.tactic_menu.map(|m| m.cursor), Some(0));
 }
 
 #[test]
