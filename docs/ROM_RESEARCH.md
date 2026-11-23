@@ -1389,13 +1389,46 @@ Natively: the flicker is skipped and the NPC is removed; the merchant loop
 steps the RNG once per gift where the ROM's idle frames step it an unknown
 number of times; and `$1C`'s other effects in these scripts wait 32 frames.
 
+## Gate step passes (`$01:$53AF`)
+
+Each new cell runs, in order: floor objects (`$5A66`/`$5A29`/`$5A4D`), the
+bank `$0B` step (`$0B:$451D`: exits, stairs, then the encounter check), farm
+step counters (`$5510`), `$5C65`, damage floors (`$5E19`), the field faint
+check (`$5EA9`) and conveyors (`$5D6D`).
+
+- `$01:$54EB` lists the authored rooms these passes run in: `$53`, `$54`-`$59`
+  and `$61`-`$64`. Maze floors (`C969` ≠ 0) always run them.
+- `$16:$6F05` (bank `$16` entry 8, called from `$0B:$4674` and `$46A7`)
+  returns while `C8EB` bits 2/5/6, `C850` or Repellent (`C93E` bit 1) are set.
+  Maze floors use `$6FAB[C968]` by tile class `$0C`/`$0D`/`$0E` (other classes
+  skip the drain); authored rooms use `$50` in `$54`-`$56` and `$64` elsewhere.
+  `$01:$0D` refreshes the pool, `$702B[C8A9]` scales the rate (`$1DE6`, then
+  / 64 by `$1E1E`), and a drain above `CA39` starts `$01:$0B`, sets `C8EB`
+  bit 6 and clears `DA09`.
+- `$5E19` (skipped once `C8EB` bit 6 is set, so an encounter step deals no
+  damage) and StepGuard (`C93E` bit 0) gate tile class `$0E`: every member
+  without the field-faint mark (`+$CB0B` bit 7) loses `$5E7D[C968]` HP,
+  floored at 0 (`$22BE`/`$2496`), with sound `$6C`, `C8A8` = 8 and `C89B` =
+  `$2D`. The table is 16 terrain bytes (3: 5, 6: 10, 12 and 14: 2); room IDs
+  read past it into code. `$5EA9` then marks members at 0 HP and names them in
+  `C180`/`C190` for text `$0217` + count (`$0218`, `$0219`); with every member
+  marked it plays music `$4F` and shows `$021A` instead.
+- `C93E` is cleared by every map load (`$01:$4234`, unless `C8EA` is set) and
+  by the floor advance `$16:$5B5E`.
+- Natively the screen flash (`C89B`), the faint sprite swap and the `C8EB`
+  bit 0 follow-up are not reproduced; the wipe-out takes the battle loss path.
+  Authored rooms, like maze floors, skip the drain when a step crosses screens.
+
 Kind 8 (sub-kind `$FF`) is a Mimic. `$01:$5B7B` requests
 field text `$0217` (bank `$41` mode 2, index `$17`, "The treasure box is really
 a Mimic!"). `$06:$6A1A` sees `C917 = $17`, and `$6AD7` starts a battle with
 enemy `$06:$6B0C[CAB4]`: ids `$13D`-`$144`, species 194, levels 1-38. The
 extractor validates both, and `tests/gates.rs` steps onto one. Natively the
-encounter text follows the Mimic line. The battle has no surprise round,
-and the meaning of the `DA02`/`DA09` battle flags it clears is unverified.
+encounter text follows the Mimic line. `$6AD7` sets `DA03` to the enemy,
+`DA02` = 0 (one opponent; `DA02` is the count minus one) and `DA09` = 0, the
+wild-battle kind that the field encounter (`$16:$6F9E`) also writes; masters
+use 1-3 (bank `$04`). `$51:$43C9` turns `DA09` = 0 into `DB73` = 0, so
+`$50:$5D29` rolls the surprise rounds for a Mimic as for any wild encounter.
 
 ## Breeding (bank `$16`, shrine menu `$0A:$4BC3`)
 
@@ -1427,7 +1460,7 @@ Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); te
 - A failed check prints "But nothing happens." (`$0D02`) and keeps the item. Otherwise the effect runs and `$7134` consumes the item when rng16 % 100 < chance; an item with a chance below 100 then prints `$0D00`.
 - Checks: Herb/Lovewater a living hurt target; SageStone/WorldDew a hurt living member (lines `$27`–`$29` name up to three); Potion/ElfWater a living target below full MP; cures the matching `+$4A` bit (Antidote 2, MoonHerb 3, SkyBell 4, Laurel 0, AwakeSand 1); WorldLeaf a fallen target; seeds a living target below the cap (`$7110`: 999/999/999/999/511/255, gain printed as min(power, room)); meat a living target; books a tendency not already at `$FF`/0; BeastTail, WarpStaff, ShinyHarp, MapHerb a maze floor (`$C969`); Repellent also `$C93E` bit 1 clear; BookMark no maze floor and room `$C968` ≥ `$53` other than `$5A`–`$5D`, `$60`. WarpWing has no check.
 - Effects: heals power + r % 11; BadMeat lowers WLD and sets poison (`$7025`, "is poisoned" `$0D16`); Repellent sets `$C93E` bit 1; MapHerb fills `$C950`; ShinyHarp starts an encounter (`$01:$0B`); BeastTail names the stairs' direction (`$6CCF`, page 2 `$3A`+ arrow glyphs, shown natively as compass words) and is never used up; BookMark records the journal.
-- Native: WarpWing and WarpStaff return to the farm from a dungeon (the ROM warps WarpWing to map 6 from anywhere); BookMark saves without the yes/no prompt; Repellent's flag is not yet read by the encounter code.
+- Native: WarpWing and WarpStaff return to the farm from a dungeon (the ROM warps WarpWing to map 6 from anywhere); BookMark saves without the yes/no prompt.
 
 ## Shop windows (bank `$09` `$45F3`)
 

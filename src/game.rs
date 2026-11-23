@@ -1164,7 +1164,7 @@ impl Game {
             if !self.master_battle() {
                 self.try_post_battle_join(self.enemy_id, result);
             }
-            self.return_scene = Scene::Dungeon;
+            self.return_scene = self.gate_field_scene();
         }
         self.save_game();
     }

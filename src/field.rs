@@ -70,6 +70,8 @@ impl Game {
     pub fn visit_rom_room(&mut self, id: usize, x: i32, y: i32) {
         if let Some(room) = ROM_ROOMS.iter().find(|r| r.id == id) {
             self.reset_walking();
+            // `$01:$4234`: loading a map clears StepGuard and Repellent.
+            self.story.set(0xc93e, 0);
             self.rom_room = Some(id);
             self.play_music(ROM_ROOM_MUSIC.get(id).copied().unwrap_or(9));
             self.scene = Scene::Farm;
@@ -182,9 +184,14 @@ impl Game {
                     .find(|s| s.typ == 0x90 && s.x == x % 10 && s.y == y % 8)
             }) {
                 self.start_rom_script(spot.script as usize);
+                return;
             }
-        } else {
-            self.follow_rom_exit(x, y);
+            self.authored_gate_step(x, y);
+        } else if !self.follow_rom_exit(x, y) {
+            if (x / 10, y / 8) != ((x - dx) / 10, (y - dy) / 8) {
+                return;
+            }
+            self.authored_gate_step(x, y);
         }
     }
     pub fn interact_rom_field(&mut self) {

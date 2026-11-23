@@ -237,8 +237,10 @@ impl Game {
             // $01:$5B7B field text $0217, then $06:$6AD7 fights $6B0C[CAB4].
             let tier = usize::from(self.story.get(0xcab4)).min(MIMIC_ENEMIES.len() - 1);
             self.save_game();
+            // `$6AD7` clears `DA09` like a wild encounter, so `$51:$43C9`
+            // leaves `DB73` = 0 and `$50:$5D29` rolls the surprise rounds.
             self.start_battle(Some(MIMIC_ENEMIES[tier]), false);
-            self.open_encounter(false);
+            self.open_encounter(true);
             self.battle_message =
                 format!("{} {}", MIMIC_TEXT.replace('\n', " "), self.battle_message);
             return;
@@ -280,29 +282,23 @@ impl Game {
             }
         }
         self.steps_since_fight += 1;
-        if nx / 10 != (nx - dx) / 10 || ny / 8 != (ny - dy) / 8 || self.map_tile(nx, ny) == b'S' {
-            return;
-        }
-        let offset = match self.map_tile(nx, ny) {
-            b'T' => 2,
-            b'D' => 4,
-            _ => 0,
-        };
-        let base = i32::from(ENCOUNTER_RATE_DATA[self.floor_terrain()][offset]);
-        let code = self
-            .gate_pool()
-            .rate_code
-            .min(ENCOUNTER_RATE_MODIFIERS.len() - 1);
-        let drain = base * i32::from(ENCOUNTER_RATE_MODIFIERS[code]) / 64;
-        if self.encounter_counter < drain {
-            self.steps_since_fight = 0;
-            self.seed_encounter_counter();
-            self.start_gate_encounter();
-        } else {
-            self.encounter_counter -= drain;
-            if found.is_none() {
-                self.status = "YOU HEAR MOVEMENT IN THE DARK.".into();
+        let tile = self.map_tile(nx, ny);
+        let crossing = nx / 10 != (nx - dx) / 10 || ny / 8 != (ny - dy) / 8;
+        if !crossing && tile != b'S' {
+            let offset = match tile {
+                b'T' => 2,
+                b'D' => 4,
+                _ => 0,
+            };
+            let base = i32::from(ENCOUNTER_RATE_DATA[self.floor_terrain()][offset]);
+            if self.drain_encounter_counter(base) {
+                return;
             }
+            self.status = "YOU HEAR MOVEMENT IN THE DARK.".into();
+        }
+        // `$01:$5E19` after the encounter check: class `$0E` is a 'D' cell.
+        if tile == b'D' {
+            self.damage_floor_step(0x0e);
         }
     }
     pub fn interact(&mut self) {

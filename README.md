@@ -127,7 +127,9 @@ you with its original script: a three-monster battle scaled to your party's
 levels, then the script's rewards for a win or penalties for a loss.
 Treasure, rare-chest, priest, shop and maze special rooms open as in the ROM.
 Forest, coliseum and conveyor rooms still become maze floors. Empty floor
-objects are Mimics and start the ROM's Mimic battle.
+objects are Mimics and start the ROM's Mimic battle. Gate rooms drain the
+encounter counter like maze floors (`$16:$6F05`), Repellent stops encounters
+until the next map, and damage floors take the ROM's HP per step.
 Hold an arrow or WASD key to walk with the ROM's ¾-pixel velocity. Each step
 finishes at the next tile center before input/collision are sampled again;
 turns have the original short pause. This avoids decorative carpet tiles
@@ -359,7 +361,7 @@ The recovery menu follows the ROM's field skill menu (`src/recovery.rs`). It
 lists every learned skill, but only Heal, HealMore, HealAll, HealUs, HealUsAll,
 Vivify, Revive, Antidote, CurseOff, StepGuard, MapMagic and Whistle work.
 A cast that would change nothing costs no MP. Vivify fails half the time; Revive
-always works. StepGuard only sets its flag until damage floors are ported.
+always works. StepGuard keeps damage floors from hurting the party until the next floor.
 Bag items outside battle follow the ROM's checks, texts and consumption
 (`src/field_items.rs`): an item that would do nothing is kept, BadMeat poisons,
 seeds stop at the stat cap, and Repellent, ShinyHarp, MapHerb, BeastTail and

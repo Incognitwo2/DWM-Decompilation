@@ -915,7 +915,8 @@ impl Game {
         self.in_skill_menu = false;
         self.in_target_menu = false;
         self.tactic_menu = None;
-        self.scene = if saved_scene == 0 || scripted_battle {
+        // A battle saved in an authored gate room returns to that room.
+        self.scene = if saved_scene == 0 || scripted_battle || self.authored_gate_room() {
             Scene::Farm
         } else {
             Scene::Dungeon

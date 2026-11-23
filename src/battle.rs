@@ -2710,7 +2710,9 @@ impl Game {
                             Who::Party(target)
                         };
                         self.special_skill(id, me, t, result);
-                        if self.scene == Scene::Message && self.return_scene == Scene::Dungeon {
+                        if self.scene == Scene::Message
+                            && matches!(self.return_scene, Scene::Dungeon | Scene::Farm)
+                        {
                             return;
                         }
                     } else if s.category >> 4 == 1
@@ -2953,6 +2955,11 @@ impl Game {
             self.finish_arena_match(false, result);
             return;
         }
+        self.wipe_out(result);
+    }
+    /// The party is wiped out: `$50:$6559` in the story, else the native
+    /// farm return. Shared with damage floors (`$01:$5EA9`).
+    pub(crate) fn wipe_out(&mut self, result: &mut String) {
         if self.story.enabled {
             self.story.active = false;
             self.story.services = false;
@@ -3160,7 +3167,7 @@ impl Game {
                 if self.master_battle_escape() || self.rng.range(1, 100) <= chance {
                     self.battle_message = result;
                     self.scene = Scene::Message;
-                    self.return_scene = Scene::Dungeon;
+                    self.return_scene = self.gate_field_scene();
                     return;
                 }
                 result.push_str(&rom_line(0xb9, ""));

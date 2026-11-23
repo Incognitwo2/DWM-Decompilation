@@ -409,3 +409,169 @@ fn wandering_masters_fight_and_settle_by_their_scripts() {
     assert_eq!(g.dungeon_depth, depth);
     assert!(g.party[0].hp > 0);
 }
+
+/// A gate whose authored maze room is entered directly (`$16:$5ED8`).
+fn authored_gate_room(room: usize) -> (Game, TestDir) {
+    let (mut g, dir) = new_game();
+    g.rom_room = Some(4);
+    g.enter_gate(1);
+    g.story.set(0xc969, 0);
+    g.story.set(0xc968, room as u8);
+    g.visit_rom_room(room, 15, 11);
+    (g, dir)
+}
+
+/// A step between two open cells of one screen that are not exits.
+fn open_step(g: &Game) -> (i32, i32, i32, i32) {
+    let r = ROM_ROOMS.iter().find(|r| Some(r.id) == g.rom_room).unwrap();
+    for y in 0..r.height {
+        for x in 0..r.width - 1 {
+            let exit = |x: i32, y: i32| {
+                g.rom_screen(x, y)
+                    .is_some_and(|s| s.exits.iter().any(|e| (e.x, e.y) == (x % 10, y % 8)))
+            };
+            if x % 10 != 9 && g.rom_walkable(x, y) && g.rom_walkable(x + 1, y) && !exit(x + 1, y) {
+                return (x, y, 1, 0);
+            }
+        }
+    }
+    panic!("no open step");
+}
+
+#[test]
+fn authored_maze_rooms_drain_the_encounter_counter_unless_repelled() {
+    let (mut g, _dir) = authored_gate_room(0x57);
+    assert!(g.authored_gate_room());
+    let (x, y, dx, dy) = open_step(&g);
+    // `$16:$6F34`: $64 times the pool's modifier / 64.
+    let code = g.gate_pool().rate_code;
+    let drain = 0x64 * i32::from(ENCOUNTER_RATE_MODIFIERS[code]) / 64;
+    (g.player_x, g.player_y) = (x, y);
+    g.encounter_counter = drain + 7;
+    g.move_rom_field(dx, dy);
+    assert_eq!(g.encounter_counter, 7);
+    assert_eq!(g.scene, Scene::Farm);
+    // Repellent (`C93E` bit 1) skips the check.
+    g.story.set(0xc93e, 2);
+    g.encounter_counter = 0;
+    g.move_rom_field(-dx, -dy);
+    assert_eq!(g.scene, Scene::Farm);
+    assert_eq!(g.encounter_counter, 0);
+    g.story.set(0xc93e, 0);
+    g.move_rom_field(dx, dy);
+    assert_ne!(g.scene, Scene::Farm);
+    assert_eq!(g.gate_field_scene(), Scene::Farm);
+    // A battle saved here reloads into the room, not a maze floor.
+    g.save_game();
+    let loaded = resume(&g);
+    assert_eq!(loaded.scene, Scene::Battle);
+    assert_eq!(loaded.rom_room, Some(0x57));
+    assert_eq!((loaded.player_x, loaded.player_y), (g.player_x, g.player_y));
+    // Loading a map clears StepGuard and Repellent (`$01:$4234`).
+    g.story.set(0xc93e, 3);
+    g.visit_rom_room(0x58, 1, 2);
+    assert_eq!(g.story.get(0xc93e), 0);
+}
+
+#[test]
+fn conveyor_rooms_use_the_lower_drain_and_farm_rooms_none() {
+    let (mut g, _dir) = authored_gate_room(0x54);
+    let (x, y, dx, dy) = open_step(&g);
+    let code = g.gate_pool().rate_code;
+    let drain = 0x50 * i32::from(ENCOUNTER_RATE_MODIFIERS[code]) / 64;
+    (g.player_x, g.player_y) = (x, y);
+    g.encounter_counter = 1000;
+    g.move_rom_field(dx, dy);
+    if (g.player_x, g.player_y) == (x + dx, y + dy) {
+        assert_eq!(g.encounter_counter, 1000 - drain);
+    }
+    g.visit_rom_room(4, 17, 13);
+    assert!(!g.authored_gate_room());
+}
+
+#[test]
+fn damage_floors_hurt_the_party_unless_step_guarded() {
+    let (mut g, _dir) = new_game();
+    g.rom_room = Some(4);
+    g.enter_gate(1);
+    // Terrain 3 takes 5 HP per step ($01:$5E7D).
+    g.story.set(0xc968, 3);
+    assert_eq!(FLOOR_DAMAGE[3], 5);
+    let hp: Vec<i32> = g.party.iter().map(|m| m.hp).collect();
+    g.story.set(0xc93e, 1);
+    assert!(!g.damage_floor_step(0x0e));
+    assert_eq!(g.party.iter().map(|m| m.hp).collect::<Vec<_>>(), hp);
+    g.story.set(0xc93e, 0);
+    assert!(!g.damage_floor_step(0x0d));
+    for m in &mut g.party {
+        m.hp = m.hp.max(6);
+    }
+    let hp: Vec<i32> = g.party.iter().map(|m| m.hp).collect();
+    assert!(!g.damage_floor_step(0x0e));
+    for (m, before) in g.party.iter().zip(&hp) {
+        assert_eq!(m.hp, before - 5);
+    }
+    // A member it fells is named ($0218); terrains without damage are safe.
+    g.party.push(g.party[0].clone());
+    g.party[0].hp = 3;
+    assert!(g.damage_floor_step(0x0e));
+    assert_eq!(g.party[0].hp, 0);
+    let name = upper(g.party[0].display_name());
+    assert_eq!(g.battle_message, format!("{name} faints."));
+    assert_eq!(g.return_scene, Scene::Dungeon);
+    dismiss(&mut g);
+    g.story.set(0xc968, 0);
+    assert!(!g.damage_floor_step(0x0e));
+    // With no one standing the dive ends ($021A).
+    g.story.set(0xc968, 6);
+    for m in &mut g.party {
+        m.hp = m.hp.min(4);
+    }
+    assert!(g.damage_floor_step(0x0e));
+    assert!(
+        g.battle_message.ends_with("WIPED OUT!"),
+        "{}",
+        g.battle_message
+    );
+    assert_eq!(g.return_scene, Scene::Farm);
+    assert!(g.party.iter().all(|m| m.hp == 1));
+}
+
+#[test]
+fn a_mimic_battle_rolls_the_wild_surprise_rounds() {
+    // Seeds whose first native word gives `C899 & $1F = $1F` (first strike)
+    // or `C89A & $1F = $1F` (ambush) both reach `$50:$5D29`.
+    let mut kinds = std::collections::BTreeSet::new();
+    for seed in 0..400 {
+        let (mut g, _dir) = new_game();
+        g.rom_room = Some(4);
+        g.enter_gate(1);
+        g.story.set(0xd793, 8);
+        g.story.set(0xd794, 0xff);
+        g.story.set(0xd795, g.player_x as u8);
+        g.story.set(0xd796, g.player_y as u8);
+        g.story.set(0xd797, 0xff);
+        g.floor_items.clear();
+        let (dx, dy) = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .find(|&(dx, dy)| g.walkable(g.player_x + dx, g.player_y + dy))
+            .unwrap();
+        g.player_x += dx;
+        g.player_y += dy;
+        g.rng = dwm_port::rng::Rng::seeded(seed);
+        g.move_player(-dx, -dy);
+        assert_eq!(g.enemy_id, MIMIC_ENEMIES[0]);
+        assert!(g.battle_message.starts_with(&MIMIC_TEXT.replace('\n', " ")));
+        let text = g.battle_message.to_uppercase();
+        kinds.insert(
+            if text.contains("SUDDENLY") || text.contains("SURPRISE ATTACK") {
+                "ambush"
+            } else if g.first_round == 0 {
+                "first strike"
+            } else {
+                "plain"
+            },
+        );
+    }
+    assert_eq!(kinds, ["ambush", "first strike", "plain"].into());
+}

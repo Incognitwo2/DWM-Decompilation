@@ -156,6 +156,8 @@ impl Game {
     }
     pub fn select_gate_floor(&mut self) {
         let config = *self.gate_config();
+        // `$16:$5B5E`: a new floor clears StepGuard and Repellent.
+        self.story.set(0xc93e, 0);
         self.story
             .set(0xc939, (self.dungeon_depth - 1).clamp(0, 98) as u8);
         self.story.set(0xc937, config.floor_type2 as u8);
@@ -275,6 +277,113 @@ impl Game {
         self.scene = Scene::Dungeon;
         self.play_music(0x34);
         self.advance_gate_floor();
+    }
+}
+impl Game {
+    /// `$01:$54EB`: the authored rooms where the gate step passes run (the
+    /// forest entrance `$53`, conveyor rooms `$54`-`$56`, maze rooms
+    /// `$57`-`$59` and the forest `$61`-`$64`); `C969` = 0 marks authored.
+    pub fn authored_gate_room(&self) -> bool {
+        self.story.get(0xc969) == 0 && matches!(self.rom_room, Some(0x53..=0x59 | 0x61..=0x64))
+    }
+    /// Where a battle started on this field returns.
+    pub fn gate_field_scene(&self) -> Scene {
+        if self.authored_gate_room() {
+            Scene::Farm
+        } else {
+            Scene::Dungeon
+        }
+    }
+    /// `$16:$6F05`: Repellent (`C93E` bit 1) stops the check; otherwise the
+    /// base rate times the pool's `$702B` modifier / 64 drains `CA39`, and a
+    /// drain larger than the counter starts an encounter (`$01:$0B`).
+    pub fn drain_encounter_counter(&mut self, base: i32) -> bool {
+        if self.story.get(0xc93e) & 2 != 0 {
+            return false;
+        }
+        let code = self
+            .gate_pool()
+            .rate_code
+            .min(ENCOUNTER_RATE_MODIFIERS.len() - 1);
+        let drain = base * i32::from(ENCOUNTER_RATE_MODIFIERS[code]) / 64;
+        if self.encounter_counter < drain {
+            self.steps_since_fight = 0;
+            self.seed_encounter_counter();
+            self.start_gate_encounter();
+            true
+        } else {
+            self.encounter_counter -= drain;
+            false
+        }
+    }
+    /// `$0B:$4674` on an authored gate-room step: `$50` for the conveyor
+    /// rooms `$54`-`$56`, `$64` elsewhere, then the damage-floor pass.
+    pub fn authored_gate_step(&mut self, x: i32, y: i32) {
+        if !self.authored_gate_room() {
+            return;
+        }
+        let base = if matches!(self.rom_room, Some(0x54..=0x56)) {
+            0x50
+        } else {
+            0x64
+        };
+        if !self.drain_encounter_counter(base) {
+            let class = self.rom_cell_tile(x, y).map_or(0, |t| t >> 2);
+            self.damage_floor_step(class);
+        }
+    }
+    /// The tile `$AA` the step passes test: the bottom-right 8x8 tile of the
+    /// cell, as the maze collision tables sample it.
+    pub fn rom_cell_tile(&self, x: i32, y: i32) -> Option<u8> {
+        let screen = self.rom_screen(x, y)?;
+        let index = ((y % 8 * 2 + 1) * 32 + x % 10 * 2 + 1) as usize;
+        let live = self.story.enabled && screen.index == self.story.screen;
+        let tile = live.then(|| self.story.memory.get(&(0xe000 + index as u16)).copied());
+        tile.flatten().or_else(|| screen.layout.get(index).copied())
+    }
+    /// `$01:$5E19` and `$5EA9`: a class-`$0E` tile takes `$5E7D[C968]` HP
+    /// from each living member unless StepGuard set `C93E` bit 0 (sound
+    /// `$6C`). Members it fells are named (`$0218`/`$0219`); with none left
+    /// `$021A` and music `$4F` end the dive. Returns whether a message opened.
+    pub fn damage_floor_step(&mut self, class: u8) -> bool {
+        if class != 0x0e || self.story.get(0xc93e) & 1 != 0 {
+            return false;
+        }
+        let room = usize::from(self.story.get(0xc968));
+        let damage = FLOOR_DAMAGE.get(room).copied().unwrap_or(0);
+        if damage == 0 {
+            return false;
+        }
+        let mut fainted = vec![];
+        for m in &mut self.party {
+            if m.hp > 0 {
+                m.hp = (m.hp - i32::from(damage)).max(0);
+                if m.hp == 0 {
+                    fainted.push(upper(m.display_name()));
+                }
+            }
+        }
+        self.play_sound(0x6c);
+        if fainted.is_empty() {
+            return false;
+        }
+        let back = self.gate_field_scene();
+        if self.party.iter().all(|m| m.hp == 0) {
+            self.play_music(0x4f);
+            let mut result = String::new();
+            self.wipe_out(&mut result);
+            self.battle_message = result.trim().to_string();
+            self.return_scene = Scene::Farm;
+        } else {
+            let text = FLOOR_FAINT_TEXT[fainted.len().min(2) - 1];
+            let second = fainted.get(1).cloned().unwrap_or_default();
+            self.battle_message = text.replace("{0}", &fainted[0]).replace("{1}", &second);
+            self.return_scene = back;
+        }
+        self.scene = Scene::Message;
+        self.message_page = 0;
+        self.save_game();
+        true
     }
 }
 /// A `$16:$5C32` special room: map, spawn metatile and `D9CF` chest contents.

@@ -1271,7 +1271,7 @@ impl Game {
         self.set_who_hp(actor, 0);
         if !others && !self.special_battle() {
             self.scene = Scene::Message;
-            self.return_scene = Scene::Dungeon;
+            self.return_scene = self.gate_field_scene();
         }
     }
 }

@@ -113,6 +113,25 @@ def main() -> int:
     decoded["mimic_text"] = {"bank": 0x41, "address": "0x509B", "text": "".join(chars)}
     if not decoded["mimic_text"]["text"].endswith("!"):
         raise ValueError("unexpected Mimic text")
+    # $01:$5E19 damages each party member by $5E7D[C968] on a tile of class
+    # $0E (IDs $38-$3B) unless StepGuard set C93E bit 0. C968 is the terrain
+    # on maze floors and the room ID in authored gate rooms, where the read
+    # runs past the 16-byte table into code; rows cover rooms up to $64.
+    if rom[bank_offset(0x5E44, 0x01):bank_offset(0x5E44, 0x01) + 6] != bytes((0xFA, 0x68, 0xC9, 0x21, 0x7D, 0x5E)):
+        raise ValueError("unexpected damage-floor lookup")
+    damage = read_table(rom, 0x5E7D, 0x65, 1, 0x01)
+    if [row[0] for row in damage[:16]] != [0, 0, 0, 5, 0, 0, 10, 0, 0, 0, 0, 0, 2, 0, 2, 0]:
+        raise ValueError("unexpected damage-floor table")
+    decoded["floor_damage"] = {"bank": 0x01, "address": "0x5E7D", "rows": 0x65, "row_width": 1,
+                               "values": damage}
+    # $01:$5EA9 then names the members it just marked fainted: field text
+    # $0217 + count ($0218 one, $0219 two), or $021A when none is left.
+    from extract_battle_text import decode as decode_text, word as text_word
+    page = text_word(rom, 0x41, 0x4007 + 2 * 2)
+    faints = [decode_text(rom, text_word(rom, 0x41, page + i * 2), 0x41)[0] for i in (0x18, 0x19, 0x1A)]
+    if faints != ["{0} faints.", "{0} faints. {1} faints.", "{hero}'s side is wiped out!"]:
+        raise ValueError("unexpected damage-floor faint text")
+    decoded["floor_faint_text"] = {"bank": 0x41, "address": "page 2 $18-$1A", "text": faints}
     # $04:$69A9 (event $52): master team base by (party level sum + 1) / 20.
     master_rows = read_table(rom, 0x6A3C, 8, 2, 0x04)
     master_bases = [row[0] | row[1] << 8 for row in master_rows]

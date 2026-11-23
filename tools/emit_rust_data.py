@@ -88,6 +88,7 @@ def main():
     gates=docs['gate_generation']['tables']
     out.append(f"pub static MIMIC_ENEMIES: [usize;9] = {literal([r[0] for r in gates['mimic_enemies']['values']])};")
     out.append(f"pub static MIMIC_TEXT: &str = {literal(gates['mimic_text']['text'])};")
+    out.append(f"pub static FLOOR_FAINT_TEXT: [&str;3] = {literal(gates['floor_faint_text']['text'])};")
     out.append(f"pub static MASTER_TEAM_BASES: [usize;8] = {literal([r[0] for r in gates['master_team_bases']['values']])};")
     out.append(f"pub static STAT_NAMES: [&str;6] = {literal(gates['stat_names']['values'])};")
     keys=('floor_type1','floor_type2','floor_type3','last_floor','boss_map_type','boss_x','boss_y','depth_tier')
@@ -124,7 +125,7 @@ def main():
         rows=gates[key]['values']; array(name,rows,f'[u8;{len(rows[0])}]')
     for key,name in [('maze_screen_table','MAZE_COLLISION_TILES'),('maze_screen_table_b','MAZE_COLLISION_TILES_B')]:
         array(name,gates[key]['collision_tiles'],'[u8;80]')
-    for key,name in [('maze_cell_order','MAZE_CELL_ORDER'),('maze_shape_modes','MAZE_SHAPE_MODES'),('maze_npc_chance','MAZE_NPC_CHANCE'),('maze_item_sub_kind','MAZE_ITEM_SUB_KIND'),('rare_chest_items','RARE_CHEST_ITEMS'),('encounter_rate_modifiers','ENCOUNTER_RATE_MODIFIERS')]:
+    for key,name in [('maze_cell_order','MAZE_CELL_ORDER'),('maze_shape_modes','MAZE_SHAPE_MODES'),('maze_npc_chance','MAZE_NPC_CHANCE'),('maze_item_sub_kind','MAZE_ITEM_SUB_KIND'),('rare_chest_items','RARE_CHEST_ITEMS'),('encounter_rate_modifiers','ENCOUNTER_RATE_MODIFIERS'),('floor_damage','FLOOR_DAMAGE')]:
         array(name,[r[0] for r in gates[key]['values']],'u8')
     table('ITEMS','Item',[('name',"&'static str"),*[(k,'i32') for k in ('price','group','consume_chance','field_use','target','use_line','result_line','power','flags')]], [dict(name=r['name'],price=r['price'],group=r['group'],consume_chance=r['consume_chance'],field_use=r['field_use'],target=r['target'],use_line=r['use_line'],result_line=r['result_line'],power=r['power'],flags=r['flags']) for r in docs['items']['items']])
     out.append(f"pub static BATTLE_TEXT: [&str;{len(docs['battle_text']['messages'])}] = {literal(docs['battle_text']['messages'])};")
