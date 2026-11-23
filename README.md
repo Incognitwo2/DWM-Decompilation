@@ -448,10 +448,14 @@ separate scaling for previously caught species. Older saves infer caught history
 from the saved roster; historical species absent from that roster cannot be recovered.
 
 Use I or ITEMS in battle to feed BeefJerky, PorkChop, Rib, BadMeat, or Sirloin to
-the foe. Food uses the skill record's enemy-side power. Normal food caps the
-join score at 1600; BadMeat adds 5 with a separate cap of 1024. Native eligibility
-refuses bosses and sleeping/paralyzed foes; exact status eligibility, party feeding,
-and other effects that change the score remain open.
+a foe or to one of your monsters. Food uses the skill record's enemy-side power.
+Normal food caps the join score at 1600; BadMeat adds 5 with a separate cap of
+1024. Food fed to your own monster lowers its wildness instead. Herbs, MP items
+and cures can also be used on a foe: restoring its HP raises the score by half
+the HP restored, its MP by all of it, and an Antidote that cures its poison adds
+100. Every staff hit lowers the score by half the damage it deals, or by 2 when
+it deals none. These writers match the original routines
+(`tests/test_rom_join_score.py`).
 
 See [docs/ROM_RESEARCH.md](docs/ROM_RESEARCH.md) for source addresses, validation
 limits, and the current recruitment investigation.

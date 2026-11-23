@@ -446,6 +446,9 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.bag = vec![23, 19];
     g.handle_key(b'i'.into());
     g.handle_key(13);
+    // `$31`: the target menu starts on the opponent.
+    assert!(g.in_target_menu);
+    g.handle_key(13);
     assert_eq!(g.recruitment_score, 410);
     assert_eq!(g.bag, vec![19]);
     assert!(!g.in_target_menu);
@@ -456,15 +459,15 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.return_scene = Scene::Battle;
     g.bag = vec![19, 19];
-    g.use_field_item(0, 0);
+    g.use_field_item(0, 4);
     assert!(g.recruitment_score > 410);
     g.enemy_ailments = Ailments::from_legacy(0, 0);
     g.recruitment_score = 1599;
-    g.use_field_item(0, 0);
+    g.use_field_item(0, 4);
     assert_eq!(g.recruitment_score, 1600);
     g.bag = vec![22];
     g.return_scene = Scene::Battle;
-    g.use_field_item(0, 0);
+    g.use_field_item(0, 4);
     assert_eq!(g.recruitment_score, 1024);
     // `$03:$7015`: outside battle, meat lowers the monster's WLD by its power.
     g.bag = vec![19, 23];

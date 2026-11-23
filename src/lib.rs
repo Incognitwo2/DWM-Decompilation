@@ -1,5 +1,6 @@
 pub mod ai_scripts;
 pub mod combat_rules;
+pub mod join_score;
 #[allow(dead_code)]
 pub mod data {
     include!(concat!(env!("OUT_DIR"), "/game_data.rs"));

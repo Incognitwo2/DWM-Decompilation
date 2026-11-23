@@ -53,6 +53,29 @@ fn main() {
                 game.story.set(0xc935, v[0] as u8);
                 println!("{}", game.gate_pool_index());
             }
+            "--join-score" => {
+                // op score a b c: 0 staff hit (hp, damage, DB09), 1 HP and
+                // 2 MP restored (target, gain), 3 Antidote (target, DB02).
+                use dwm_port::join_score as js;
+                let s = v[1] as u16;
+                let out = match v[0] {
+                    0 => {
+                        let (s, hp) = js::staff_hit(s, v[2] as u16, v[3] as u16, v[4] as u8);
+                        format!("{s} {hp}")
+                    }
+                    1 => js::restored_hp(s, v[2] >= 4, v[3] as u16).to_string(),
+                    2 => js::restored_mp(s, v[2] >= 4, v[3] as u16).to_string(),
+                    _ => {
+                        let status = v[3] as u8;
+                        if status & 3 == 0 {
+                            format!("{s} {status}")
+                        } else {
+                            format!("{} {}", js::antidote(s, v[2] >= 4), status & !3)
+                        }
+                    }
+                };
+                println!("{out}");
+            }
             "--wild-formation" => {
                 // seed, gate (C935), C939; `$01:$683E` after `$69E1`.
                 let mut game = dwm_port::game::Game::default();

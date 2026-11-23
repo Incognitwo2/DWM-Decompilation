@@ -1416,16 +1416,30 @@ impl Game {
         } else {
             target
         };
-        if !staff_target && target >= self.party.len() {
+        // `$31` items aim at one monster on either side; an opponent is
+        // `4 + slot` (`DB89` bit 2).
+        let at_opponent = battle && target >= 4 && crate::join_score::either_side(id);
+        if at_opponent {
+            if target - 4 >= self.opponent_count() || self.opponent(target - 4).hp == 0 {
+                return;
+            }
+            self.select_opponent(target - 4);
+        }
+        if !staff_target && !at_opponent && target >= self.party.len() {
             return;
         }
-        let feeding = battle && (19..=23).contains(&id);
+        let feeding = at_opponent && (19..=23).contains(&id);
+        // `$52:$5984`/`$59E0`: meat fed to one of your own monsters.
+        let own_feeding = battle && !at_opponent && (19..=23).contains(&id);
         // `$52:$5589` only refuses a fainted target; the meat handlers
         // (`$5940`/`$59B8`) feed sleeping, paralyzed or stunned opponents and
         // bosses alike.
         let valid_food = feeding && self.enemy_hp > 0;
         let staff = staff_target;
-        if battle && !self.resolving_round && (id <= 12 || valid_food || staff) {
+        if battle
+            && !self.resolving_round
+            && (id <= 12 || valid_food || staff || own_feeding && self.party[target].hp > 0)
+        {
             self.submit_hero_item(id, target);
             return;
         }
@@ -1447,7 +1461,20 @@ impl Game {
             );
             applied = true;
         }
-        if battle && id <= 12 || !battle && item.field_use <= 1 {
+        let mut foe_line = String::new();
+        if at_opponent && id <= 12 {
+            let power = self.item_magnitude(id, true);
+            (applied, foe_line) = self.item_on_opponent(id, power);
+        } else if own_feeding {
+            // The battle WLD (`DC23`) drops by the record's party power
+            // (`DB4E` = `$0B`), or by 5 for BadMeat, floored at 0.
+            let m = &mut self.party[target];
+            if m.hp > 0 {
+                let power = SKILLS[175 + id].party_min.clamp(0, 255) as u8;
+                m.wild = m.wild.saturating_sub(if id == 22 { 5 } else { power });
+                applied = true;
+            }
+        } else if battle && id <= 12 || !battle && item.field_use <= 1 {
             // Calculate a power roll only in branches that used it in the C++ port.
             match id {
                 1 | 2 => {
@@ -1570,6 +1597,22 @@ impl Game {
             let hero = self.hero_text("{HERO}");
             let opening = announcement(0xaf + id, &hero, &upper(item.name), "");
             format!("{opening}{staff_text}").trim().to_string()
+        } else if at_opponent && id <= 12 {
+            let hero = self.hero_text("{HERO}");
+            let foe = upper(species(self.enemy().species_id).name);
+            let opening = announcement(0xaf + id, &hero, &upper(item.name), &foe);
+            let effect = if applied {
+                foe_line
+            } else {
+                rom_line(0xbb, "")
+            };
+            format!("{opening}{effect}").trim().to_string()
+        } else if own_feeding {
+            let hero = self.hero_text("{HERO}");
+            let who = upper(self.party[target].display_name());
+            announcement(0xaf + id, &hero, &upper(item.name), &who)
+                .trim()
+                .to_string()
         } else if battle {
             self.battle_item_text(id, target, applied, feeding)
         } else if applied {
@@ -1635,6 +1678,14 @@ impl Game {
             }
             let power = rules::skill_power(s.party_min, s.party_range, self.rng.byte());
             let damage = rules::resist_scale(power, rank, db05);
+            // `$52:$5AD4`: every staff hit moves the join score.
+            self.recruitment_score = crate::join_score::staff_hit(
+                self.recruitment_score,
+                self.enemy_hp.clamp(0, 0xffff) as u16,
+                damage.clamp(0, 0xffff) as u16,
+                0,
+            )
+            .0;
             self.enemy_hp = (self.enemy_hp - damage).max(0);
             text.push_str(&damage_line(&name, damage, false));
             if self.enemy_hp == 0 {
@@ -1658,7 +1709,10 @@ impl Game {
         let hero = self.hero_text("{HERO}");
         let item = upper(ITEMS[id].name);
         let foe = upper(species(self.enemy().species_id).name);
-        let who = upper(self.party[target].display_name());
+        let who = self
+            .party
+            .get(target)
+            .map_or_else(|| foe.clone(), |m| upper(m.display_name()));
         // `$58:$57A4`: meat (`$C2`-`$C6`) thrown at the opponents opens with
         // page 1 `$00` + their class (`$58E8`, `$5955`), and the result
         // (`$591E`) is `$03`/`$05`/`$07`, or `$04`/`$06`/`$08` for BadMeat.

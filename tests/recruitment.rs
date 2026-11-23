@@ -1,0 +1,90 @@
+//! The join score's item writers in bank `$52` and either-side items.
+mod common;
+use common::*;
+use dwm_port::{data::*, game::*};
+
+fn battle() -> (Game, TestDir) {
+    let (mut g, dir) = new_game();
+    g.enter_dungeon();
+    g.start_battle(Some(2), false);
+    // Resolve item effects at once instead of queueing the hero's turn.
+    g.resolving_round = true;
+    g.return_scene = Scene::Battle;
+    g.scene = Scene::Battle;
+    (g, dir)
+}
+
+#[test]
+fn healing_an_opponent_raises_the_score_by_half_the_hp_restored() {
+    let (mut g, _dir) = battle();
+    let max = g.enemy().stats.hp;
+    g.enemy_hp = 1;
+    g.recruitment_score = 10;
+    g.bag = vec![1];
+    g.use_field_item(0, 4);
+    let gained = g.enemy_hp - 1;
+    assert!(gained > 0 && g.enemy_hp <= max, "{}", g.battle_message);
+    assert_eq!(g.recruitment_score, 10 + gained as u16 / 2);
+}
+
+#[test]
+fn an_antidote_on_a_poisoned_opponent_adds_100_and_other_cures_nothing() {
+    let (mut g, _dir) = battle();
+    g.recruitment_score = 10;
+    g.enemy_ailments.set(Ailments::POISON);
+    g.bag = vec![7, 8];
+    g.use_field_item(0, 4);
+    assert!(!g.enemy_ailments.has(Ailments::POISON));
+    assert_eq!(g.recruitment_score, 110);
+    g.return_scene = Scene::Battle;
+    g.enemy_ailments.set(Ailments::PARALYZED);
+    g.use_field_item(0, 4);
+    assert!(!g.enemy_ailments.has(Ailments::PARALYZED));
+    assert_eq!(g.recruitment_score, 110);
+}
+
+#[test]
+fn meat_fed_to_your_own_monster_lowers_its_wildness() {
+    let (mut g, _dir) = battle();
+    g.party[0].wild = 50;
+    g.recruitment_score = 10;
+    g.bag = vec![20, 22];
+    g.use_field_item(0, 0);
+    assert_eq!(g.party[0].wild, 50 - SKILLS[175 + 20].party_min as u8);
+    assert_eq!(
+        g.recruitment_score, 10,
+        "your own monster eating leaves the score"
+    );
+    g.return_scene = Scene::Battle;
+    g.use_field_item(0, 0);
+    assert_eq!(g.party[0].wild, 50 - SKILLS[175 + 20].party_min as u8 - 5);
+}
+
+#[test]
+fn staff_hits_lower_the_score() {
+    let (mut g, _dir) = battle();
+    g.enemy_hp = 999;
+    g.recruitment_score = 1000;
+    g.bag = vec![37];
+    let before = g.enemy_hp;
+    g.use_field_item(0, 0);
+    let dealt = (before - g.enemy_hp) as u16;
+    let expected = if dealt == 0 { 998 } else { 1000 - dealt / 2 };
+    assert_eq!(g.recruitment_score, expected, "{}", g.battle_message);
+}
+
+#[test]
+fn the_battle_item_menu_lists_opponents_after_the_party_for_either_side_items() {
+    let (mut g, _dir) = battle();
+    g.resolving_round = false;
+    g.start_formation(&[2, 3]);
+    g.scene = Scene::Battle;
+    g.bag = vec![1];
+    assert_eq!(g.battle_item_targets(1), vec![0, 4, 5]);
+    assert_eq!(g.battle_item_targets(15), vec![0]);
+    g.handle_key(b'i'.into());
+    g.handle_key(13);
+    assert!(g.in_target_menu);
+    g.handle_key(b's'.into());
+    assert_eq!(g.target_choice, 1);
+}

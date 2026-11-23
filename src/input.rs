@@ -351,12 +351,21 @@ impl Game {
                     return;
                 }
                 if self.in_target_menu {
+                    // In battle the choice indexes the item's targets: the
+                    // party, then (`$31` items) the living opponents.
+                    let targets = if self.return_scene == Scene::Battle {
+                        self.battle_item_targets(self.bag[self.item_choice])
+                    } else {
+                        (0..self.party.len()).collect()
+                    };
                     if up(key) {
-                        self.target_choice = previous(self.target_choice, self.party.len());
+                        self.target_choice = previous(self.target_choice, targets.len());
                     } else if down(key) {
-                        self.target_choice = (self.target_choice + 1) % self.party.len();
-                    } else if confirm(key) {
-                        self.use_field_item(self.item_choice, self.target_choice);
+                        self.target_choice = (self.target_choice + 1) % targets.len();
+                    } else if confirm(key)
+                        && let Some(&target) = targets.get(self.target_choice)
+                    {
+                        self.use_field_item(self.item_choice, target);
                     }
                 } else if up(key) {
                     self.item_choice = previous(self.item_choice, self.bag.len());
@@ -368,10 +377,20 @@ impl Game {
                     self.save_game();
                 } else if confirm(key) {
                     let id = self.bag[self.item_choice];
-                    // Meat and staffs aim at the opponents, not a party member.
-                    let at_foe = self.return_scene == Scene::Battle
-                        && ((19..=23).contains(&id) || crate::battle::is_battle_staff(id));
-                    if !at_foe && matches!(ITEMS[id].target, 0 | 2 | 4) {
+                    let battle = self.return_scene == Scene::Battle;
+                    // Staffs aim at the opponents, not a party member.
+                    let at_foe = battle && crate::battle::is_battle_staff(id);
+                    if battle && crate::join_score::either_side(id) && !self.party.is_empty() {
+                        // Meat starts on the first opponent, the rest on
+                        // the monster whose turn it is.
+                        self.in_target_menu = true;
+                        self.target_choice =
+                            if (19..=23).contains(&id) && !self.living_opponents().is_empty() {
+                                self.party.len()
+                            } else {
+                                self.active_index
+                            };
+                    } else if !at_foe && matches!(ITEMS[id].target, 0 | 2 | 4) {
                         if self.party.is_empty() {
                             return;
                         }

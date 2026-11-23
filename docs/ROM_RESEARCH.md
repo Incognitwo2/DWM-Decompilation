@@ -213,9 +213,29 @@ at 1024. These paths match in 90 cases, including wrap/cap boundaries. Earlier
 claims that bank `$58:$5C0B` computes the bonus are wrong: that routine selects a
 message subject. `$58:$591E` is the food-message path, not the score update.
 
-Native victory now runs the join decision and records caught history. Feeding
-is available from ITEMS. Food status eligibility, all other score writers,
-and full creation state still need matching. The hero's items take battle slot 3
+Native victory now runs the join decision and records caught history. Every
+writer of `DB83/84` is now known. They all sit in the hero's item handlers
+(`$52:$55C1`, indexed by item id − 1), and each applies to whichever side
+`DB89` names (bit 2 = an opponent):
+- `$5BD1` adds BC unchecked; `$5BE3` subtracts BC, floored at 0.
+- HP items (`$5672`: Herb, Lovewater; SageStone and WorldDew are all-party)
+  add half the HP actually restored to an opponent (`$5733`, `$6B32`).
+- Potion/ElfWater (`$577A`) add all the MP restored to an opponent (`$5811`).
+- Antidote (`$584D`) adds 100 when it cures an opponent's poison (`DB02`
+  bits 0-1, `$5868` → `$5BAA`). The other cures (`$5872`-`$58FF`) and
+  WorldLeaf leave the score alone.
+- Staffs (`$5A03`-`$5A9A` → `$5AD4`): a hit cut to 0 by resistance or by the
+  `DB09` guard (bit 1 a tenth, bit 0 half, `$5AF6`) costs 2 (`$5B98`).
+  Otherwise `$5B26` takes up to the target's HP and subtracts half of what it
+  took, on either side.
+- Meat (`$5940`/`$59B8`) on an opponent raises the score as above. On your own
+  monster it lowers its battle WLD (`DC23`) by the record's party power
+  (`DB4E` = `$0B`), or by 5 for BadMeat, floored at 0.
+The item records' target mode `$31` means one monster on either side, so the
+battle ITEM menu lists the living opponents after the party for those items.
+Physical damage and spells never touch the score. The arithmetic matches 1,000
+original-routine cases (`tests/test_rom_join_score.py`). Not modelled: the
+`DB09` guard on staff hits (the port passes 0). The hero's items take battle slot 3
 (key 2 after `$5662`'s AGL clamp; see README).
 Normal stat updates do not automatically imply a join-score change: the calls
 to `$52:$5BD1` must be traced in context (HP healing, MP healing, and cures).
@@ -360,8 +380,7 @@ own orders (Fight and skills, not the hero's items or Run) under the COMMAND
 tactic, the one its per-monster orders correspond to. Saves keep WLD in an
 optional `WILD` trailer; older saves load 0.
 
-Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, feeding meat to your
-own monster in battle (the port throws meat at the opponents), BadMeat's roster
+Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, BadMeat's roster
 flag, and wildness for gift monsters and the starter (left at 0).
 
 ## Bank `$57` action AI

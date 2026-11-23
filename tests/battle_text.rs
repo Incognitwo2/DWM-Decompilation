@@ -473,7 +473,7 @@ fn feeding_a_gang_uses_the_gang_lines() {
     g.scene = Scene::Battle;
     g.bag = vec![19, 22];
     g.return_scene = Scene::Battle;
-    g.use_field_item(0, 0);
+    g.use_field_item(0, 4);
     let text = g.battle_message.clone();
     assert!(text.contains("GIVES BEEFJERKY TO THE"), "{text}");
     assert!(
@@ -482,7 +482,7 @@ fn feeding_a_gang_uses_the_gang_lines() {
     );
     g.scene = Scene::Battle;
     g.return_scene = Scene::Battle;
-    g.use_field_item(0, 0);
+    g.use_field_item(0, 4);
     assert!(
         g.battle_message
             .contains("GANG NIBBLES THE TREAT! THEY FROWN AT TERRY!"),
@@ -493,7 +493,7 @@ fn feeding_a_gang_uses_the_gang_lines() {
     g.scene = Scene::Battle;
     g.bag = vec![19];
     g.return_scene = Scene::Battle;
-    g.use_field_item(0, 0);
+    g.use_field_item(0, 4);
     assert!(
         g.battle_message.contains("TO THE MONSTERS!"),
         "{}",

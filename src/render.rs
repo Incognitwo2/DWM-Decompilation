@@ -1337,6 +1337,32 @@ impl Canvas<'_> {
         self.ui_text(8, 128, "ENTER MOVE X BACK");
     }
     fn targets(&mut self, g: &Game, _mp: bool) {
+        // `$31` battle items list the living opponents after the party.
+        let item = g.bag.get(g.item_choice).copied();
+        if g.scene == Scene::Inventory
+            && g.return_scene == Scene::Battle
+            && item.is_some_and(crate::join_score::either_side)
+        {
+            for (row, target) in g.battle_item_targets(item.unwrap()).into_iter().enumerate() {
+                let y = 36 + row as i32 * 14;
+                let line = if target < 4 {
+                    let m = &g.party[target];
+                    format!("{} H{}", truncate(m.display_name(), 9), m.hp)
+                } else {
+                    let o = g.opponent(target - 4);
+                    format!(
+                        "{} H{}",
+                        truncate(species(ENEMIES[o.id].species_id).name, 9),
+                        o.hp
+                    )
+                };
+                self.ui_text(16, y, line);
+                if row == g.target_choice {
+                    self.ui_text(8, y, ">");
+                }
+            }
+            return;
+        }
         for (i, m) in g.party.iter().enumerate() {
             let y = 40 + i as i32 * 24;
             self.ui_text(16, y, truncate(m.display_name(), 12));
