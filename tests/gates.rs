@@ -251,8 +251,10 @@ fn exploring_every_screen_of_a_floor_sets_the_exploration_code() {
 fn an_empty_floor_object_is_a_mimic_battle() {
     let mut found = None;
     for gate in 1..GATE_FLOOR_CONFIGS.len() {
-        for _ in 0..40 {
+        for seed in 0..40 {
             let (mut g, dir) = new_game();
+            // New games share a start state; vary it per try.
+            g.rng = dwm_port::rng::Rng::seeded(seed);
             g.story.enabled = true;
             g.rom_room = Some(35);
             g.story.set(0xcab4, 2);
