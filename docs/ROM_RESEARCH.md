@@ -1420,6 +1420,22 @@ number of times; and `$1C`'s other effects in these scripts wait 32 frames.
   `$5B` formation are not bosses. Fights from `$05`/`$5B` can also still be
   fled.
 
+## Travelers' gate doors
+
+- Gate doors are `$0B:$4B43` screen exits with gate flag 1. They are picked
+  per screen state like every other exit, so some doors exist only in later
+  states: gate 8 on map 24 screen 4 (states 1-2), gate 14 on map 7 screen 1
+  (states 2-7), gate 29 there too (states 4-7), and gate 28 on map 2 screen 6
+  (states 5-8). Every other gate from 0 to 30 has a door in its gate-hall room
+  (maps 35-46) or town (maps 4, 13, 19, 22) from state 0 or 1. The port emits
+  these states and selects them from the screen's counter, so the doors open
+  with the story. A game without story state stays in state 0, where those
+  four gates have no door (native-only mode).
+- Gate 31 (`$70A6` row `[15, 15, 15, 99, 79, 5, 6, 3]`, a 99-floor gate whose
+  boss map 79 has only an empty script table) has no door in bank `$0B`. No
+  script writes it through `C8FB`/`C8FC` for `$43`/`$4F` or `$0F`/`$3B`, and no
+  code stores `$1F` to `C935` or `C8FB` directly. Its entry point is not found.
+
 ## Gate forest (special-room kind 2, rooms `$53` and `$61`-`$64`)
 
 Kind 2 (`$16:$5CCB`) enters room `$53` at (4, 6). The forest rooms are

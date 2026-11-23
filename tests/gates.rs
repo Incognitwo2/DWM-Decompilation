@@ -778,3 +778,23 @@ fn gate_bosses_are_the_fights_their_rooms_start_and_join_through_the_swap_table(
     g.start_formation(&[0xcd]);
     assert_eq!(g.boss_join_eid(), 0xce);
 }
+
+#[test]
+fn every_gate_but_the_last_has_a_travelers_gate_door_in_some_room_state() {
+    // $0B:$4B43 screen-state exits with gate flag 1. Gates 8, 14, 28 and 29
+    // open in later states (maps 24, 7 and 2); gate 31 is entered by script.
+    let mut doors: Vec<Vec<(usize, u8)>> = vec![Vec::new(); GATE_FLOOR_CONFIGS.len()];
+    for room in ROM_ROOMS.iter() {
+        for s in room.screens.iter() {
+            for e in s.exits.iter().filter(|e| e.gate == 1) {
+                doors[e.destination].push((room.id, s.state));
+            }
+        }
+    }
+    for (gate, d) in doors.iter().enumerate() {
+        assert_eq!(d.is_empty(), gate == 31, "gate {gate}: {d:?}");
+    }
+    assert!(doors[8].iter().all(|&(m, st)| m == 24 && st >= 1));
+    assert!(doors[28].iter().all(|&(m, st)| m == 2 && st >= 5));
+    assert!(doors[29].iter().all(|&(m, st)| m == 7 && st >= 4));
+}
