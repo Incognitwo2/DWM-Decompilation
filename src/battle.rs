@@ -2757,17 +2757,21 @@ impl Game {
         }
         self.message_page = 0;
     }
+    /// The current opponent's target (`$58:$441B`, see
+    /// `rules::enemy_target`), chosen among the living party slots `living`.
     pub fn choose_enemy_target(&mut self, living: &[usize]) -> usize {
-        if living.len() == 1 {
-            return living[0];
+        let clamp = |v: i32| v.clamp(0, 0xffff) as u16;
+        let me = Who::Enemy(self.current_opponent());
+        let class = rules::ai_class(clamp(self.who_intelligence(me)), true);
+        let mut slots = [(false, 0, 0); 3];
+        for (i, slot) in slots.iter_mut().enumerate() {
+            if living.contains(&i) {
+                let (defense, _) = self.who_defense_agility(Who::Party(i));
+                *slot = (true, clamp(self.party[i].hp), clamp(defense));
+            }
         }
-        if living.len() == 2 {
-            return living[usize::from(self.rng.byte() >= 0xaa)];
-        }
-        if self.rng.byte() < 0x80 {
-            return living[0];
-        }
-        living[if self.rng.byte() >= 0xaa { 2 } else { 1 }]
+        let rng = &mut self.rng;
+        rules::enemy_target(class, slots, || rng.byte()).unwrap_or(living[0])
     }
     /// `None` chooses an action; `Some(None)` is a previously planned basic attack.
     pub fn enemy_turn(

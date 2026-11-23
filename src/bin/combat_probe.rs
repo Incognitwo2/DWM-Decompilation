@@ -469,6 +469,18 @@ fn main() {
                     v[8] as u8,
                 )
             ),
+            // class, then (alive, HP, DEF) for party slots 0-2, then the
+            // `$C899` rolls: prints the target and the rolls used.
+            "--enemy-target" => {
+                let slot = |k: usize| (v[1 + 3 * k] != 0, v[2 + 3 * k] as u16, v[3 + 3 * k] as u16);
+                let rolls = &v[10..];
+                let mut used = 0;
+                let target = r::enemy_target(v[0] as u8, [slot(0), slot(1), slot(2)], || {
+                    used += 1;
+                    rolls[used - 1] as u8
+                });
+                println!("{} {used}", target.map_or(-1, |t| t as i32));
+            }
             "--guard" => println!(
                 "{}",
                 r::guarded_damage(v[0], v[1] as u8, v[2] as u8, v[3] != 0)

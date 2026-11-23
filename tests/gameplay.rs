@@ -196,23 +196,35 @@ fn invalid_save_fields_are_rejected_transactionally() {
 }
 #[test]
 fn target_bias_skips_dead_slots() {
+    use dwm_port::combat_rules::enemy_target;
+    use dwm_port::rng::{Rng, RomRng};
+    let all = [(true, 10, 10); 3];
+    let mut rng = Rng::default();
+    let mut count = |class: u8, slots: [(bool, u16, u16); 3]| {
+        let mut counts = [0; 3];
+        for state in 0..=u16::MAX {
+            rng.set_rom(RomRng { state });
+            counts[enemy_target(class, slots, || rng.byte()).unwrap()] += 1;
+        }
+        counts
+    };
     // Every `$C899:$C89A` start state once: the first `$C899` below `$80`
     // takes slot 0, else a second one at `$AA`+ takes the last slot.
-    let mut g = Game::default();
-    let mut counts = [0; 3];
-    for state in 0..=u16::MAX {
-        g.set_rom_rng(dwm_port::rng::RomRng { state });
-        counts[g.choose_enemy_target(&[0, 1, 2])] += 1;
-    }
-    assert_eq!(counts, [32768, 19559, 13209]);
-    counts = [0; 3];
-    for state in 0..=u16::MAX {
-        g.set_rom_rng(dwm_port::rng::RomRng { state });
-        counts[g.choose_enemy_target(&[0, 2])] += 1;
-    }
-    // One roll: `$AA`+ (86 of 256 high bytes) takes the second slot.
-    assert_eq!(counts, [65536 - 86 * 256, 0, 86 * 256]);
-    assert_eq!(g.choose_enemy_target(&[2]), 2);
+    assert_eq!(count(1, all), [32768, 19559, 13209]);
+    // One roll: `$AA`+ (86 of 256 high bytes) takes the second living slot.
+    let middle_down = [(true, 10, 10), (false, 0, 0), (true, 10, 10)];
+    assert_eq!(count(1, middle_down), [65536 - 86 * 256, 0, 86 * 256]);
+    // Class 0 (`$642C`): `C899 % 3` (86, 85 and 85 of 256 high bytes).
+    assert_eq!(count(0, all), [86 * 256, 85 * 256, 85 * 256]);
+    // Class 2 sorts the weakest (HP/2 + DEF/2) to the front of the bias and
+    // the strongest to the back: the list becomes slots 2, 0, 1.
+    let sorted = count(2, [(true, 100, 100), (true, 900, 900), (true, 2, 2)]);
+    assert_eq!(sorted, [19559, 13209, 32768]);
+    assert_eq!(
+        enemy_target(1, [(false, 0, 0), (false, 0, 0), (true, 1, 1)], || 0),
+        Some(2)
+    );
+    assert_eq!(enemy_target(2, [(false, 0, 0); 3], || 0), None);
 }
 #[test]
 fn field_recovery_targets_and_pagination_preserve_encounter_state() {
@@ -441,8 +453,8 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.party[0].hp = 999;
     g.enter_dungeon();
     g.start_battle(Some(2), false);
-    // The monster sleeps, so the opponent survives to eat every meal.
-    g.party[0].ailments = Ailments::from_legacy(1, 99);
+    // A weak monster cannot knock the opponents out before they eat.
+    g.party[0].stats.attack = 0;
     g.bag = vec![23, 19];
     g.handle_key(b'i'.into());
     g.handle_key(13);
@@ -460,7 +472,7 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.return_scene = Scene::Battle;
     g.bag = vec![19, 19];
     g.use_field_item(0, 4);
-    assert!(g.recruitment_score > 410);
+    assert!(g.recruitment_score > 410, "{}", g.battle_message);
     g.enemy_ailments = Ailments::from_legacy(0, 0);
     g.recruitment_score = 1599;
     g.use_field_item(0, 4);

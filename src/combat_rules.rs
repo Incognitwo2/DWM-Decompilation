@@ -954,6 +954,70 @@ pub fn escape_succeeds(
 pub fn escape_holds(state: [u8; 8]) -> bool {
     state[0] & 0xd0 != 0 || state[3] & 0x3f != 0 || state[5] & 0xc0 != 0
 }
+/// `$58:$441B`: the party slot an opponent of AI class `class` (`$DD0B`)
+/// targets, from each party slot's (alive, HP, DEF). Class 0 takes living
+/// slot `C899 % count` (`$642C`). Class 2 first sorts the living slots by
+/// HP/2 + DEF/2 (`$448A`): the lowest to the front (`$5CEF`, two comparisons
+/// when two or more live) and, with three alive, the highest to the back
+/// (`$5D86`); each comparison rolls, and a tie moves on a roll of `$80` or
+/// more. Classes 1 and 2 then take list entry 0 for one monster, 0 or 1
+/// (a roll of `$AA` or more) for two, and for three 0 below `$80`, else 1 or
+/// 2 by a second roll against `$AA` (`$4436`).
+pub fn enemy_target(
+    class: u8,
+    slots: [(bool, u16, u16); 3],
+    mut roll: impl FnMut() -> u8,
+) -> Option<usize> {
+    let mut list: Vec<usize> = (0..3).filter(|&s| slots[s].0).collect();
+    let n = list.len();
+    if n == 0 {
+        return None;
+    }
+    if class == 0 {
+        return Some(list[usize::from(roll()) % n]);
+    }
+    if class == 2 && n >= 2 {
+        // `$66E7` keeps the scores aligned with the living list, `$FFFF`
+        // (a fainted slot) last.
+        let mut score = [0xffff_u16; 3];
+        for (k, &s) in list.iter().enumerate() {
+            score[k] = (slots[s].1 >> 1).wrapping_add(slots[s].2 >> 1);
+        }
+        let mut best = 0;
+        for e in 1..3 {
+            let byte = roll();
+            if score[e] < score[best] || score[e] == score[best] && byte >= 0x80 {
+                best = e;
+            }
+        }
+        list.swap(0, best);
+        score.swap(0, best);
+        if n == 3 {
+            let mut best = 0;
+            for e in 1..3 {
+                let byte = roll();
+                if score[e] > score[best] || score[e] == score[best] && byte >= 0x80 {
+                    best = e;
+                }
+            }
+            list.swap(2, best);
+        }
+    }
+    let index = match n {
+        1 => 0,
+        2 => usize::from(roll() >= 0xaa),
+        _ => {
+            if roll() < 0x80 {
+                0
+            } else if roll() < 0xaa {
+                1
+            } else {
+                2
+            }
+        }
+    };
+    Some(list[index])
+}
 /// `$50:$625B`: experience saturates at 9,999,999 (`$98967F`).
 pub const EXPERIENCE_CAP: i64 = 9_999_999;
 /// `$57:$7997`: the obedience bonus, 27 entries per tactic (CHARGE, MIXED,

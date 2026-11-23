@@ -470,6 +470,8 @@ fn feeding_a_gang_uses_the_gang_lines() {
     let (mut g, _dir) = battle_game();
     g.resolving_round = false;
     g.start_formation(&[2, 2]);
+    // A weak monster cannot knock the opponents out before they eat.
+    g.party[0].stats.attack = 0;
     g.scene = Scene::Battle;
     g.bag = vec![19, 22];
     g.return_scene = Scene::Battle;
