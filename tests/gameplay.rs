@@ -196,23 +196,22 @@ fn invalid_save_fields_are_rejected_transactionally() {
 }
 #[test]
 fn target_bias_skips_dead_slots() {
-    let mut g = Game {
-        rng: Rng::seeded(113),
-        ..Game::default()
-    };
+    // Every `$C899:$C89A` start state once: the first `$C899` below `$80`
+    // takes slot 0, else a second one at `$AA`+ takes the last slot.
+    let mut g = Game::default();
     let mut counts = [0; 3];
-    for _ in 0..20000 {
+    for state in 0..=u16::MAX {
+        g.set_rom_rng(dwm_port::rng::RomRng { state });
         counts[g.choose_enemy_target(&[0, 1, 2])] += 1;
     }
-    assert!((9500..10500).contains(&counts[0]));
-    assert!((6100..7100).contains(&counts[1]));
-    assert!((2800..3900).contains(&counts[2]));
+    assert_eq!(counts, [32768, 19559, 13209]);
     counts = [0; 3];
-    for _ in 0..20000 {
+    for state in 0..=u16::MAX {
+        g.set_rom_rng(dwm_port::rng::RomRng { state });
         counts[g.choose_enemy_target(&[0, 2])] += 1;
     }
-    assert!((12700..13900).contains(&counts[0]));
-    assert_eq!(counts[1], 0);
+    // One roll: `$AA`+ (86 of 256 high bytes) takes the second slot.
+    assert_eq!(counts, [65536 - 86 * 256, 0, 86 * 256]);
     assert_eq!(g.choose_enemy_target(&[2]), 2);
 }
 #[test]

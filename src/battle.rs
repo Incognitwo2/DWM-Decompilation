@@ -2640,12 +2640,12 @@ impl Game {
             return living[0];
         }
         if living.len() == 2 {
-            return living[usize::from(self.rng.range(0, 255) >= 0xaa)];
+            return living[usize::from(self.rng.byte() >= 0xaa)];
         }
-        if self.rng.range(0, 255) < 0x80 {
+        if self.rng.byte() < 0x80 {
             return living[0];
         }
-        living[if self.rng.range(0, 255) >= 0xaa { 2 } else { 1 }]
+        living[if self.rng.byte() >= 0xaa { 2 } else { 1 }]
     }
     /// `None` chooses an action; `Some(None)` is a previously planned basic attack.
     pub fn enemy_turn(

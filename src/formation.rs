@@ -137,6 +137,13 @@ impl Game {
     }
     pub fn formation_snapshot(&self) -> Story {
         let mut snapshot = self.story.clone();
+        // `$C899:$C89A` lives in [`Game::rng`]; story saves carry it here.
+        let state = self.rng.rom().state;
+        if state != 0 {
+            let [high, low] = state.to_be_bytes();
+            snapshot.set(0xc899, high);
+            snapshot.set(0xc89a, low);
+        }
         if self.story.get(0xf700) > 1 {
             self.captured_opponent()
                 .write(&mut snapshot, self.current_opponent());

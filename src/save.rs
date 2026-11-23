@@ -667,6 +667,14 @@ impl Game {
         } else {
             crate::story::Story::default()
         };
+        // The snapshot's `$C899:$C89A` is the shared generator's state.
+        let high = self.story.memory.remove(&0xc899);
+        let low = self.story.memory.remove(&0xc89a);
+        if high.is_some() || low.is_some() {
+            self.rng.set_rom(crate::rng::RomRng {
+                state: u16::from_be_bytes([high.unwrap_or(0), low.unwrap_or(0)]),
+            });
+        }
         if version >= 14 {
             for monster in &mut roster {
                 let name = r.get::<String>()?;

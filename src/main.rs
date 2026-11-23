@@ -6,7 +6,10 @@ use dwm_port::{
     rng::Rng,
 };
 fn run() -> Result<(), String> {
-    let mut game = Game::default();
+    let mut game = Game {
+        rng: Rng::from_entropy(),
+        ..Game::default()
+    };
     let mut frames = None;
     let mut muted = false;
     let mut args = std::env::args().skip(1);
@@ -75,6 +78,8 @@ fn run() -> Result<(), String> {
         }
         let mut ticks = 0;
         while std::time::Instant::now() >= story_clock && ticks < 4 {
+            // `$00:$02DB`: the frame wait steps the generator while idle.
+            game.rng.idle_step();
             game.tick_walking(held.direction());
             game.tick_story();
             story_clock += tick_duration;
