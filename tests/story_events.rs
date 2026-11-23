@@ -180,10 +180,9 @@ fn boss_fight_commands_mark_da09_and_only_the_gate_boss_runs_the_join() {
         g.run_story_word().unwrap();
         assert_eq!(g.story.get(0xda09), da09, "{op:02X}");
         assert_eq!(g.scripted_boss_fight(), da09 == 3);
-        assert_eq!(
-            g.story.get(dwm_port::story::GATE_BOSS_FIGHT),
-            u8::from(g.boss_encounter)
-        );
+        // Outside the gate boss room: boss rules, but no boss join.
+        assert_eq!(g.boss_encounter, da09 == 3, "boss rules for {op:02X}");
+        assert_eq!(g.story.get(dwm_port::story::GATE_BOSS_FIGHT), 0);
     }
 }
 
@@ -206,4 +205,56 @@ fn window_placement_commands_last_until_the_window_closes() {
     g.story.pc = 0x5d82; // map 9 script 0: `$06`
     g.run_story_word().unwrap();
     assert_eq!(g.story.forced_window_top(), None);
+}
+
+/// Runs map 22's `$04 $A $720` (Medal Man, `$0D:$68CA`) to the end of the
+/// script, returning every text shown.
+fn visit_medal_man(g: &mut Game) -> Vec<String> {
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x68ca;
+    let mut shown = Vec::new();
+    for _ in 0..40 {
+        if !g.story.pages.is_empty() {
+            shown.push(g.story.pages.join(" ").replace('\n', " "));
+            g.story.pages.clear();
+            continue;
+        }
+        if !g.story.active {
+            return shown;
+        }
+        g.run_story_word().unwrap();
+    }
+    panic!("the Medal Man did not finish: {shown:?}");
+}
+
+#[test]
+fn the_medal_man_keeps_the_medals_and_gives_eggs_at_each_total() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.story.name = "Terry".into();
+    g.bag = vec![1; 1];
+    g.bag.extend([0x1e; 14]);
+    let shown = visit_medal_man(&mut g);
+    assert_eq!(g.bag, vec![1]);
+    assert_eq!((g.story.get(0xc903), g.story.get(0xd9e1)), (14, 1));
+    assert!(g.story.flag(0x50) && !g.story.flag(0x51));
+    let egg = g.reserve.last().unwrap();
+    assert!(egg.egg && egg.species == 86, "ZapBird egg");
+    assert!(shown[0].contains("take them for you"), "{shown:?}");
+    assert!(shown[1].contains("total of 14 medals") && shown[1].contains("exceeded 13"));
+    assert!(shown[2].contains("ZapBird"), "{shown:?}");
+    assert_eq!(shown.len(), 3);
+
+    // No medals: the next price, with C180/C1A0/C190 in the text's own order.
+    let shown = visit_medal_man(&mut g);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(
+        shown[0].contains("total of 14 medal(s)")
+            && shown[0].contains("1 Trumpeter egg")
+            && shown[0].contains("exceed 18"),
+        "{shown:?}"
+    );
+    assert_eq!(g.story.get(0xd9e1), 1);
 }

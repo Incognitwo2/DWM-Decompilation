@@ -107,6 +107,18 @@ def text_sounds(rom,text_id):
         elif value==0xe8:at+=2
     return voice,sound
 
+def text_subject_slots(rom,text_id):
+    """The `$F9 n` placeholders' buffers in text order, as offsets from `C180`
+    (0, `$10`, `$20`, `$30`); most texts use them in order, three do not."""
+    bank,pc=text_source(rom,text_id);at=offset(bank,pc);slots=[]
+    for _ in range(8192):
+        value=rom[at];at+=1
+        if value==0xf0:break
+        if value==0xf9:slots.append(rom[at]);at+=1
+        elif value in (0xe9,0xf8,0xfb,0xfc):at+=1
+        elif value==0xe8:at+=2
+    return slots
+
 if __name__=='__main__':
     from pathlib import Path
     r=Path('Dragon_Warrior_Monsters.gbc').read_bytes()

@@ -23,8 +23,8 @@ all jump targets (including those of the branch ops listed here).
 |----|-----|---------|--------|
 | `$00`/`$01` | `$5711`/`$5740` | jump if flag clear/set | verified (translation) |
 | `$02`/`$03` | `$576F`/`$5788` | clear/set flag | verified (translation) |
-| `$04` | `$57A1` | open menu `arg0` (`C8EF`), text base `arg1` | approximated: menus 0 shop, 3 storage, 4 arena, 5/6 breeding, 15 naming. **Missing:** 2 Vault (map 15), 7 (map 12), 8 Library (map 18), 9 Monster Namer (map 26), `$A` Medal Man (map 22), `$B` (map 9), `$D` Travelers' Gate list (map 3); they answer as if cancelled |
-| `$05`/`$5A` | `$57EB`/`$6D56` | fight enemy `arg` (`DA02` = 0, `DA03`; `DA09` 1 / 3) | verified (translation): `DA09` is written, `Game::scripted_boss_fight()` reads it during the scripted fight, and `GATE_BOSS_FIGHT` marks the gate's own boss for the join. Pending: `$5A` passing `boss = true` once the join at `game.rs:1140` keys on `GATE_BOSS_FIGHT`; the battle rules keyed on `DA09` (no escape, `$50:$654D` music `C8ED = $0E`) are battle-side |
+| `$04` | `$57A1` | open menu `arg0` (`C8EF`; banks `$09`/`$0A`/`$12` dispatch), text base `arg1` | approximated: menus 0 shop, 3 storage, 4 arena, 5/6 breeding, 15 naming; **`$A` Medal Man verified** (translation of `$12:$6AFE`; `tests/story_events.rs`): TinyMedals into the total `C903` (max 999), eggs at 13/18/25/30 (ZapBird, Trumpeter, Spikerous, Metabble; flags `$50`–`$53`). **Missing:** 2 Vault (`$09:$4EF9`, map 15), 7 (`$0A:$6095`, map 12), 8 Library (`$12:$6061`, map 18), 9 Monster Namer (`$12:$6842`, map 26), `$B` (`$0A:$6966`, map 9), `$D` Travelers' Gate list (`$09:$5ECA`, map 3); they answer as if cancelled |
+| `$05`/`$5A` | `$57EB`/`$6D56` | fight enemy `arg` (`DA02` = 0, `DA03`; `DA09` 1 / 3) | verified (translation): `DA09` is written and `Game::scripted_boss_fight()` reads it; `$5A`/`$5B` fights use the boss rules (no escape, `DB73`), and only the gate's own boss (`GATE_BOSS_FIGHT`) runs the boss join (9868caa). Music `C8ED = $0E` (`$50:$654D`) is battle-side |
 | `$06`/`$07`/`$08` | `$5819`/`$5824`/`$5842` | close/open the text window (`C8EB` bit 0, `C915` state) / no-op | approximated: the port closes the window after every text; the ROM keeps it open until `$06` |
 | `$09`/`$4D` | `$5843`/`$68BA` | wait `arg` ticks (every 8th frame / every frame) | verified |
 | `$0A`/`$0B`/`$1A`/`$1B` | `$5860`… | move actor by delta (waiting / queued) | approximated: bedroom route deltas are replaced at three addresses |
@@ -93,6 +93,10 @@ all jump targets (including those of the branch ops listed here).
   map 7 scripts 1 and 3–5 (Goopi's rock-paper-scissors prize and stairs).
   `tests/test_rom_story_events.py` now checks that every text word reachable
   from any script is a dialogue id; `tests/story_events.rs` runs the scenes.
+
+- Text placeholders `$F9 n` name a buffer (`n` = offset from `C180`); texts
+  `$686`, `$68D` and `$72C` use them out of order. `RomText::subjects` records
+  each placeholder's buffer and `story_say` fills it from that buffer.
 
 ## Story chronology
 
