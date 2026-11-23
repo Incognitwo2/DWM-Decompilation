@@ -282,7 +282,16 @@ impl Game {
         if self.story.naming {
             match key {
                 13 | 32 | 122 => {
-                    if !self.story.name_edit.is_empty() {
+                    let rename = usize::from(self.story.get(RENAME_SLOT));
+                    if rename != 0 {
+                        // `$09:$6120` with `C8F2` = the Namer's monster.
+                        if let Some(m) = self.party.get_mut(rename - 1)
+                            && !self.story.name_edit.is_empty()
+                        {
+                            m.nickname = self.story.name_edit.clone();
+                        }
+                        self.story.set(RENAME_SLOT, 0);
+                    } else if !self.story.name_edit.is_empty() {
                         self.story.name = self.story.name_edit.clone();
                     }
                     self.story.naming = false;
@@ -297,6 +306,10 @@ impl Game {
                     .push((key as u8 as char).to_ascii_uppercase()),
                 _ => {}
             }
+            return true;
+        }
+        if self.story.pages.is_empty() && self.story.get(PICKER) != 0 {
+            self.picker_input(key);
             return true;
         }
         if !self.story.pages.is_empty() {
@@ -378,6 +391,7 @@ impl Game {
             || !matches!(self.scene, Scene::Farm)
             || self.story.naming
             || !self.story.pages.is_empty()
+            || self.story.get(PICKER) != 0
         {
             return;
         }
@@ -732,7 +746,10 @@ impl Game {
                 }
                 15 => {
                     self.story.naming = true;
-                    self.story.name_edit.clear();
+                    // The Namer's monster starts from its current name.
+                    if self.story.get(RENAME_SLOT) == 0 {
+                        self.story.name_edit.clear();
+                    }
                 }
                 4 => self.open_arena(),
                 3 => {
@@ -747,6 +764,12 @@ impl Game {
                 // command repeats until the menu closes.
                 10 => {
                     if !self.medal_man_step(a[1]) {
+                        self.story.pc = address;
+                    }
+                }
+                // `$12:$6842`: the Monster Namer.
+                9 => {
+                    if !self.namer_step(a[1]) {
                         self.story.pc = address;
                     }
                 }
@@ -1337,6 +1360,111 @@ impl Game {
             self.party = self.reserve.drain(..count).collect();
         }
     }
+    fn open_picker(&mut self, kind: u8, prompt: u16) {
+        self.story.set(PICKER, kind);
+        self.story.set(PICKER_CURSOR, 0);
+        self.story.set(PICKER_RESULT, 0xff);
+        self.story.set(PICKER_PROMPT, prompt as u8);
+        self.story.set(PICKER_PROMPT + 1, (prompt >> 8) as u8);
+    }
+    /// The open picker's lines.
+    pub fn picker_options(&self) -> Vec<String> {
+        match self.story.get(PICKER) {
+            picker::PARTY => self
+                .party
+                .iter()
+                .map(|m| m.display_name().to_string())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    /// The question shown above the open picker.
+    pub fn picker_prompt(&self) -> Option<String> {
+        if self.story.get(PICKER) == 0 {
+            return None;
+        }
+        let id = u16::from_le_bytes([
+            self.story.get(PICKER_PROMPT),
+            self.story.get(PICKER_PROMPT + 1),
+        ]);
+        ROM_TEXTS.iter().find(|t| t.id == usize::from(id)).map(|t| {
+            t.text
+                .replace("{hero}", &self.story.name)
+                .replace('\u{c}', " ")
+        })
+    }
+    /// `$43C0`/`$4241`-style list cursor: up/down move, A picks, B cancels.
+    fn picker_input(&mut self, key: i32) {
+        let count = self.picker_options().len() as u8;
+        let cursor = self.story.get(PICKER_CURSOR);
+        match key {
+            1073741906 | 119 if count > 0 => {
+                self.story.set(PICKER_CURSOR, (cursor + count - 1) % count)
+            }
+            1073741905 | 115 if count > 0 => self.story.set(PICKER_CURSOR, (cursor + 1) % count),
+            13 | 32 | 122 if count > 0 => {
+                // `$59`: the confirm sound.
+                self.play_sound(0x59);
+                self.story.set(PICKER_RESULT, cursor.min(count - 1));
+                self.story.set(PICKER, 0);
+            }
+            27 | 120 | 13 | 32 | 122 => {
+                self.story.set(PICKER_RESULT, 0xff);
+                self.story.set(PICKER, 0);
+            }
+            _ => {}
+        }
+    }
+    /// `$12:$6842` (`$04` menu 9, text base `base`): pick a party monster
+    /// (`$68DC` sub-states), confirm, then the script's naming screen
+    /// (`$04` menu `$F`) renames it while `C8F4` is not `$FF`. The ROM refuses
+    /// (text `+4`) a monster whose master name (`+$0C`) is not Terry's
+    /// (`CA42`); every monster here was raised by Terry, as the port has no
+    /// link trades.
+    fn namer_step(&mut self, base: u16) -> bool {
+        let state = match self.story.get(MENU_STATE) {
+            0 => {
+                self.story.set(0xc8f4, 0xff);
+                self.story_say(usize::from(base + 3));
+                1
+            }
+            1 => {
+                self.open_picker(picker::PARTY, base + 3);
+                2
+            }
+            2 => match self.story.get(PICKER_RESULT) {
+                0xff => 9,
+                slot => {
+                    self.story.set(RENAME_SLOT, slot + 1);
+                    // `$69F7`: "Are you sure?" with the YES/NO window `$6A62`.
+                    self.story_say(usize::from(base + 5));
+                    self.story.choice = true;
+                    self.story.answer = 0;
+                    3
+                }
+            },
+            3 => {
+                let slot = usize::from(self.story.get(RENAME_SLOT)).saturating_sub(1);
+                if self.story.get(0xc83c) != 0 || slot >= self.party.len() {
+                    self.story.set(RENAME_SLOT, 0);
+                    self.story_say(usize::from(base + 1));
+                    1
+                } else {
+                    // `$6AA4`: `C8F4` = species + `$10` opens the naming.
+                    let m = &self.party[slot];
+                    self.story.set(0xc8f4, (m.species as u8).wrapping_add(0x10));
+                    self.story.name_edit = m.nickname.clone();
+                    9
+                }
+            }
+            _ => {
+                self.story.set(MENU_STATE, 0);
+                return true;
+            }
+        };
+        self.story.set(MENU_STATE, state);
+        false
+    }
     /// One state of `$12:$6AFE` (`$04` menu `$A`, text base `base`): takes
     /// every TinyMedal from the bag into the total `C903` (capped at 999),
     /// then gives the next egg (`D9E1`, flag `$50 + n`) once the total
@@ -1355,7 +1483,7 @@ impl Game {
             g.story.set(at + 2, (n >> 8) as u8);
             g.story.set(at + 3, 0);
         };
-        let state = match self.story.get(MEDAL_MAN_STATE) {
+        let state = match self.story.get(MENU_STATE) {
             0 => {
                 let handed = self.bag.iter().filter(|&&i| i == TINY_MEDAL).count() as u16;
                 self.bag.retain(|&i| i != TINY_MEDAL);
@@ -1423,11 +1551,11 @@ impl Game {
                 5
             }
             _ => {
-                self.story.set(MEDAL_MAN_STATE, 0);
+                self.story.set(MENU_STATE, 0);
                 return true;
             }
         };
-        self.story.set(MEDAL_MAN_STATE, state);
+        self.story.set(MENU_STATE, state);
         false
     }
     /// `DA09 = 3`: the current fight was started by op `$5A` or `$5B`
@@ -1509,10 +1637,27 @@ pub const GATE_BOSS_FIGHT: u16 = 0xf321;
 /// (0 automatic, 1 bottom, 2 top).
 pub const WINDOW_PLACEMENT: u16 = 0xf322;
 
-/// Native: the Medal Man's menu state (`C905` in the ROM, which the port's
-/// screen effects use) and the medals handed this visit (`C907`).
-pub const MEDAL_MAN_STATE: u16 = 0xf323;
+/// Native: a service menu's state (`C905` in the ROM, which the port's
+/// screen effects use) and the Medal Man's medals this visit (`C907`).
+pub const MENU_STATE: u16 = 0xf323;
 pub const MEDALS_HANDED: u16 = 0xf324;
+
+/// Native list picker of the service menus: its kind (0 closed, see
+/// [`picker`]), cursor, result (index, `$FF` cancelled), prompt text (word)
+/// and a kind argument.
+pub const PICKER: u16 = 0xf325;
+pub const PICKER_CURSOR: u16 = 0xf326;
+pub const PICKER_RESULT: u16 = 0xf327;
+pub const PICKER_PROMPT: u16 = 0xf329;
+pub const PICKER_ARG: u16 = 0xf32b;
+/// Native: the party slot + 1 the next naming screen renames (Monster
+/// Namer); 0 names the hero.
+pub const RENAME_SLOT: u16 = 0xf32c;
+
+pub mod picker {
+    /// The party (`C0D8` copy of `CA8E`–`CA90`).
+    pub const PARTY: u8 = 1;
+}
 
 /// Native flag: event `$62` blanked the BG until `$63` redraws it.
 pub const BG_BLANK: u16 = 0xf320;

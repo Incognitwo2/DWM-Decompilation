@@ -296,6 +296,28 @@ impl Canvas<'_> {
             self.ui_text(8, 128, "Enter to confirm");
             return;
         }
+        if g.story.pages.is_empty()
+            && let Some(prompt) = g.picker_prompt()
+        {
+            // The service menus' list beside their question.
+            self.window(0, 96, 20, 6);
+            for (row, line) in prompt.lines().take(2).enumerate() {
+                self.ui_text(8, 104 + row as i32 * 16, line);
+            }
+            let options = g.picker_options();
+            let cursor = usize::from(g.story.get(crate::story::PICKER_CURSOR));
+            let top = cursor.saturating_sub(4);
+            let shown = options.len().clamp(1, 5) as i32;
+            self.window(0, 0, 12, shown * 2 + 2);
+            for (row, line) in options.iter().enumerate().skip(top).take(5) {
+                let y = 8 + (row - top) as i32 * 16;
+                self.ui_text(16, y, truncate(line, 9));
+                if row == cursor {
+                    self.ui_text(8, y, ">");
+                }
+            }
+            return;
+        }
         if let Some(page) = g.story.pages.get(g.story.page) {
             let top = g.story.forced_window_top().unwrap_or(g.player_y % 8 >= 5);
             let y = if top { 0 } else { 96 };

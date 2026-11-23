@@ -258,3 +258,42 @@ fn the_medal_man_keeps_the_medals_and_gives_eggs_at_each_total() {
     );
     assert_eq!(g.story.get(0xd9e1), 1);
 }
+
+#[test]
+fn the_monster_namer_renames_the_picked_party_monster() {
+    // Map 26 `$0D:$6CD4`: `$04 9 $780`, then `$04 $F` while `C8F4` != `$FF`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.story.name = "Terry".into();
+    g.party = vec![PartyMonster::from_enemy(1), PartyMonster::from_enemy(2)];
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x6cd4;
+    let mut picked = false;
+    for _ in 0..200 {
+        if g.story.naming {
+            for key in [8, 8, 8, 8, 8, 8, 8, 8, 98, 111, 98, 13] {
+                g.story_input(key);
+            }
+            break;
+        }
+        if !g.story.pages.is_empty() {
+            g.story.set(0xf502, 200);
+            g.story_input(13);
+        } else if g.story.get(dwm_port::story::PICKER) != 0 {
+            assert_eq!(g.picker_options().len(), 2);
+            assert!(!picked, "the list opens once");
+            picked = true;
+            g.story_input(115);
+            g.story_input(13);
+        } else {
+            g.run_story_word().unwrap();
+        }
+    }
+    assert!(picked);
+    assert_eq!(g.party[1].nickname, "BOB");
+    assert!(g.party[0].nickname.is_empty());
+    assert_ne!(g.story.name, "BOB");
+    assert_eq!(g.story.get(dwm_port::story::RENAME_SLOT), 0);
+}
