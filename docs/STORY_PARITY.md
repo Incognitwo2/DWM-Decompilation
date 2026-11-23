@@ -77,7 +77,7 @@ all jump targets (including those of the branch ops listed here).
 | `$51` | `$696C` | `C180` = species owned, `D8E1` = bracket (`$699D`) | **verified** (oracle) |
 | `$52`–`$59` | `$69A9`–`$6BDF` | gate NPC events (`npc.rs`, owned by the gate work) | see gate checklist |
 | `$5B` | `$6D84` | op `$20`'s formation fight with `DA09 = 3` | approximated (`DA09` not modelled) |
-| `$5C`/`$5D` | `$6D93`/`$6F64` | coliseum reward: pick / give `D9D0` | **missing** (map 82) |
+| `$5C`/`$5D` | `$6D93`/`$6F64` | coliseum rerun: count `D9CF`, three teams for the party's max level (`$6EB3`, generator in `gates.rs`), reward `$6F44`/`$6F54`[roll & 15] / pay `D9D0` into the bag | **verified** (oracle for `$5C`; `tests/story_events.rs` runs the payout and rerun) |
 | `$5E` | `$6F89` | `D951 = 7`, clear `C0D8` | approximated (no clear) |
 | `$5F` | `$6F9B` | jump if party slot is at its level cap | **missing** (map 4 script 29) |
 | `$60` | `$6FFB` | jump if gold < (plus + 1) × 10, else pay | **missing** (map 9) |

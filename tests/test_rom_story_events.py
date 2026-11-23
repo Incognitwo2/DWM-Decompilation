@@ -124,5 +124,31 @@ class RomStoryEventChecks(unittest.TestCase):
         self.compare(cases,(0,))
         self.compare([(b,pc,0,tier,0,[]) for b,pc in sites[0x36][:1] for tier in range(9)],(0,4))
 
+    def test_coliseum_reruns_match_the_original_handler(self):
+        # $04:$6D93 with the species lookup ($14 entry 1, sprites only) and
+        # the item-name printer stubbed.
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        self.assertEqual(word(rom,0x0f,0x5a30),0xff5c)
+        probe=Path(os.environ.get('DWM_COMBAT_PROBE',ROOT/'target/debug/combat-probe'))
+        if not probe.exists():self.skipTest('Run make check to build the native probe')
+        cases=[(seed,runs,levels) for seed in (0,1,0x1234,0xbeef,0xffff)
+               for runs in (0,7,8,9,20,0x80,0x8f)
+               for levels in ([1],[3,4],[9,10,2],[15,16,27],[21,33,45],[46],[99,1,1])]
+        run=subprocess.run([str(probe),'--coliseum-reward'],capture_output=True,text=True,check=True,
+            input=''.join(' '.join(map(str,[seed,runs,*levels]))+'\n' for seed,runs,levels in cases))
+        for (seed,runs,levels),line in zip(cases,run.stdout.splitlines(),strict=True):
+            cpu=LeafCpu(rom,4)
+            cpu.mem[0xc899],cpu.mem[0xc89a]=seed>>8,seed&255
+            cpu.mem[0xd9cf]=runs;cpu.mem[0xca8e:0xca91]=b'\xff\xff\xff'
+            for i,level in enumerate(levels):
+                cpu.mem[0xca8e+i]=i;cpu.mem[0xcac1+i*0x95]=2;cpu.mem[0xcb0c+i*0x95]=level
+            cpu.mem[0xca8d]=len(levels)
+            cpu.stubs.update({0x10:lambda _:None,0x097a:lambda _:None,0x55f5:lambda _:None})
+            cpu.run(0x6d93,60000)
+            expected=[cpu.mem[0xc899]<<8|cpu.mem[0xc89a],cpu.mem[0xd9cf],cpu.mem[0xd9d0],
+                      cpu.mem[0xd9cd],cpu.mem[0xda02],*cpu.mem[0xd9d1:0xd9d7],
+                      *cpu.mem[0xd9d9:0xd9df],*cpu.mem[0xda03:0xda09]]
+            self.assertEqual(list(map(int,line.split())),expected,(seed,runs,levels))
+
 if __name__=='__main__':
     unittest.main()

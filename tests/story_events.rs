@@ -70,3 +70,40 @@ fn a_fire_monster_can_be_handed_over_to_light_the_bonfire() {
     assert_eq!(g.party.len(), 1);
     assert_eq!(g.party[0].species, 0);
 }
+
+#[test]
+fn a_finished_coliseum_run_pays_its_reward_and_draws_three_new_teams() {
+    // Map 82 script 0 with `D9CD` = 3: `$5D` pays `D9D0`, then `$5C`
+    // draws the next teams and reward; accepting warps back for a rerun.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(0x52, 4, 4);
+    g.story.set(0xd9cd, 3);
+    g.story.set(0xd9cf, 1);
+    g.story.set(0xd9d0, 0x15);
+    g.bag.clear();
+    g.party[0].level = 30;
+    g.start_rom_script(0);
+    let mut shown = String::new();
+    for _ in 0..4000 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if !g.story.pages.is_empty() {
+            shown += &g.story.pages.join(" ");
+            g.handle_key(13);
+        }
+        if g.scene != Scene::Farm || shown.contains("again") && g.story.pages.is_empty() {
+            break;
+        }
+        g.tick_story();
+    }
+    assert!(shown.contains("reward"), "{shown}");
+    assert_eq!(g.bag, vec![0x15]);
+    assert_eq!(g.story.get(0xd9cf), 2);
+    assert_eq!(g.story.get(0xd9cd), 0);
+    assert_ne!(g.story.get(0xd9d0), 0);
+    // Level 30 is the `$69` band: ids `$69`-`$7A`.
+    let word = |at: u16| u16::from_le_bytes([g.story.get(at), g.story.get(at + 1)]);
+    for at in [0xd9d1, 0xd9d3, 0xd9d5, 0xd9d9, 0xda03, 0xda07] {
+        assert!((0x69..0x69 + 0x12).contains(&word(at)), "{at:04X}");
+    }
+}

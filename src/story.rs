@@ -1156,7 +1156,43 @@ impl Game {
             }
             // $04:$6D84: op $20's formation fight with `DA09 = 3`.
             0x5b => self.start_scripted_formation(),
-            0x50 | 0x5c | 0x5d | 0x5f | 0x60 | 0x62 | 0x63 | 0x64 | 0x65 => {}
+            // $04:$6D93: another coliseum run. Count it in `D9CF` (unless
+            // bit 7), draw three teams for the party's highest level
+            // (`$6EB3`), then the next reward from `$6F44`, or `$6F54` from
+            // the ninth run on, indexed by one cartridge roll.
+            0x5c => {
+                let runs = self.story.get(0xd9cf);
+                let runs = if runs & 0x80 == 0 { runs + 1 } else { runs };
+                self.story.set(0xd9cf, runs);
+                let level = self
+                    .party
+                    .iter()
+                    .take(3)
+                    .map(|m| m.level)
+                    .max()
+                    .unwrap_or(0);
+                self.store_coliseum_teams(level.clamp(0, 255) as u8);
+                let mut rng = self.rom_rng();
+                let roll = rng.next_high();
+                self.set_rom_rng(rng);
+                let table = if runs < 9 { 0x6f44 } else { 0x6f54 };
+                let item = event_byte(table + u16::from(roll & 15));
+                self.story.set(0xd9d0, item);
+                self.story.set(0xd9cd, 0);
+                self.story.set(0xc180, 0x08);
+                self.story.set(0xc181, item);
+            }
+            // $04:$6F64: the reward `D9D0` into the first free bag slot; a
+            // full bag gets nothing. `C180` names it either way.
+            0x5d => {
+                let item = self.story.get(0xd9d0);
+                self.story.set(0xc180, 0x08);
+                self.story.set(0xc181, item);
+                if self.bag.len() < 20 && (1..ITEMS.len()).contains(&usize::from(item)) {
+                    self.bag.push(usize::from(item));
+                }
+            }
+            0x50 | 0x5f | 0x60 | 0x62 | 0x63 | 0x64 | 0x65 => {}
             _ => {
                 return Err(format!(
                     "Untranslated event {:02X}:{address:04X} command {op:02X}",

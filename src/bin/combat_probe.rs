@@ -591,6 +591,34 @@ fn main() {
             ),
             "--create" => println!("{}", r::created_stat(v[0] as u16, v[1] as u8)),
             "--feed" => println!("{}", r::fed_join_score(v[0] as u16, v[1] as u16, v[2] != 0)),
+            // rng d9cf level×n: event $5C at map 82 ($0F:$5A30).
+            "--coliseum-reward" => {
+                let mut g = dwm_port::game::Game::default();
+                g.story.enabled = true;
+                g.story.active = true;
+                g.story.bank = 0x0f;
+                g.story.pc = 0x5a30;
+                g.set_rom_rng(dwm_port::rng::RomRng { state: v[0] as u16 });
+                g.story.set(0xd9cf, v[1] as u8);
+                for &level in &v[2..] {
+                    let mut m = dwm_port::game::PartyMonster::from_enemy(1);
+                    m.level = level;
+                    g.party.push(m);
+                }
+                g.run_story_word().expect("event word");
+                let mut out = vec![
+                    i32::from(g.rom_rng().state),
+                    i32::from(g.story.get(0xd9cf)),
+                    i32::from(g.story.get(0xd9d0)),
+                    i32::from(g.story.get(0xd9cd)),
+                    i32::from(g.story.get(0xda02)),
+                ];
+                for at in (0xd9d1..0xd9d7).chain(0xd9d9..0xd9df).chain(0xda03..0xda09) {
+                    out.push(i32::from(g.story.get(at)));
+                }
+                let text: Vec<_> = out.iter().map(|x| x.to_string()).collect();
+                println!("{}", text.join(" "));
+            }
             // bank pc d9df cab4 owned n (species skill×8)×n: one event word.
             "--event" => {
                 let mut g = dwm_port::game::Game::default();
