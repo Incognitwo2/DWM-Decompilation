@@ -1,0 +1,72 @@
+//! Event commands that were missing or miscounted, run through real scripts.
+mod common;
+use common::opening_route::settle;
+use common::*;
+use dwm_port::game::*;
+
+fn monster(species: usize, skills: &[usize]) -> PartyMonster {
+    let mut m = PartyMonster::from_enemy(1);
+    m.species = species;
+    m.learned_skills = [255; 8];
+    m.learned_skills[..skills.len()].copy_from_slice(skills);
+    m
+}
+
+#[test]
+fn attribute_patches_consume_their_pointer_and_finish_the_throne_room_scene() {
+    // Map 4 script 0 on screen 6 alternates `$61`/`$24` patches; reading the
+    // `$61` pointer as text used to stop the scene with the hero hidden.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(4, 24, 12);
+    settle(&mut g);
+    assert_eq!(g.story.screen, 6);
+    g.story.set(0xd9e2, 1);
+    g.start_rom_script(0);
+    settle(&mut g);
+    assert!(g.story.error.is_none(), "{:?}", g.story.error);
+    assert_eq!(g.story.get(0xd9e2), 0);
+    assert!(!g.story.hero.hidden);
+    assert!(g.story.memory.range(0xe200..0xe400).next().is_some());
+    assert!(g.story.memory.range(0xe200..0xe400).all(|(_, &v)| v < 16));
+}
+
+#[test]
+fn five_straight_rock_paper_scissors_wins_reveal_the_stairs() {
+    // Map 7 scripts 3-5 are the three panels; `$2E` reads Goopi's fixed hand
+    // for the round from `$04:$620D`. Some panel wins every round.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(7, 5, 5);
+    settle(&mut g);
+    let mut picks = vec![];
+    for round in 1..=5u8 {
+        let winner = (3..=5).find(|&panel| {
+            g.story.set(0xd9df, round);
+            g.start_rom_script(panel);
+            settle(&mut g);
+            assert!(g.story.error.is_none(), "{:?}", g.story.error);
+            g.story.get(0xd9df) == round + 1 || g.story.flag(0x0e)
+        });
+        picks.push(winner.expect("a winning panel"));
+    }
+    assert!(g.story.flag(0x0e), "{picks:?}");
+    assert_eq!(g.story.get(0xd94c), 1);
+    assert_eq!(g.story.get(0xd9df), 0);
+    assert!(g.story.memory.range(0xe200..0xe400).next().is_some());
+}
+
+#[test]
+fn a_fire_monster_can_be_handed_over_to_light_the_bonfire() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(2, 5, 5);
+    settle(&mut g);
+    g.party = vec![monster(0, &[]), monster(1, &[0x44])];
+    g.story.set_flag(0x37, true);
+    g.start_rom_script(22);
+    settle(&mut g);
+    assert!(g.story.error.is_none(), "{:?}", g.story.error);
+    assert_eq!(g.party.len(), 1);
+    assert_eq!(g.party[0].species, 0);
+}

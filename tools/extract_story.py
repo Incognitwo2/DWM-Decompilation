@@ -5,6 +5,9 @@ from extract_graphics import word, offset
 ARG_COUNTS = [2,2,1,1,2,1,0,0,0,1,2,2,2,3,2,3,2,2,2,2,1,3,0,0,1,0,2,2,1,0,0,0,0,1,0,2,0,0,0,0,1,1,1,1,1,1,1,1,2,1,2,1,2,0,0,1,2,1,0,3,0,0,0,0,2,1,2,0,0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0,1,1,0,0,0,0,2,1,0,0,0,1,0]
 
 ARG_COUNTS[0x24]=1
+# $04:$7038 forwards op $61 to entry 2 of the script bank ($0C:$4110),
+# which reads one word: the attribute patch pointer.
+ARG_COUNTS[0x61]=1
 
 def script_bank(map_id):
     return 12 if map_id<6 else 13 if map_id<32 else 14 if map_id<64 else 15

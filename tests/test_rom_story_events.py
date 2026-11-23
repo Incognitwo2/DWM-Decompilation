@@ -1,0 +1,128 @@
+"""Check native event commands against the unmodified bank-$04 handlers.
+
+Each case runs one command word taken from a real map script. The original
+handler executes with its argument reader ($71EF), jump ($7212) and
+fall-through ($55F5) replaced by recorders; name/number printers are stubbed.
+"""
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from sm83_leaf import LeafCpu
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT/'tools'))
+from extract_story import ARG_COUNTS,script_bank  # noqa: E402
+
+def word(rom,bank,at):
+    o=bank*0x4000+at-0x4000;return rom[o]|rom[o+1]<<8
+
+# Argument index of each command's jump target.
+BRANCHES={0:(1,),1:(1,),0x0e:(1,),0x14:(0,),0x15:(2,),0x23:(1,),0x28:(0,),0x2c:(0,),
+          0x31:(0,),0x34:(1,),0x38:(1,),0x40:(1,),0x5f:(1,),0x60:(0,),0x64:(0,)}
+
+# Warps hand over to the destination map; the words after them never run.
+WARPS=(0x0f,0x3b,0x43,0x4f)
+
+def occurrences(rom,ops,texts=None):
+    """Command words reached from every map's script table, in script order."""
+    found={op:[] for op in ops}
+    for m in range(128):
+        bank=script_bank(m);root=word(rom,bank,0x41ba+m*2)
+        if not 0x4000<=root<0x8000:continue
+        first=word(rom,bank,root)
+        if not root<=first<0x8000 or (first-root)//2>200:continue
+        for i in range((first-root)//2):
+            todo=[word(rom,bank,root+i*2)];seen=set()
+            while todo:
+                pc=todo.pop()
+                while 0x4000<=pc<0x7ffe and pc not in seen:
+                    seen.add(pc);value=word(rom,bank,pc)
+                    if value==0xffff:break
+                    if value<0xff00:
+                        if texts is not None:texts.append((bank,pc,value))
+                        pc+=2;continue
+                    op=value&255
+                    if op in found and (bank,pc) not in found[op]:found[op].append((bank,pc))
+                    args=[word(rom,bank,pc+2+2*k) for k in range(ARG_COUNTS[op])]
+                    todo+=[args[k] for k in BRANCHES.get(op,())]
+                    pc+=2+2*len(args)
+                    if op==0x14 or op in WARPS:break
+    return found
+
+def rom_event(rom,bank,pc,d9df,cab4,owned,party):
+    cpu=LeafCpu(rom,4);op=word(rom,bank,pc)&255
+    handler=word(rom,4,0x5620+op*2)
+    cpu.set_word(0xd8d5,0);cpu.mem[0xd9df]=d9df;cpu.mem[0xcab4]=cab4
+    for bit in range(owned):cpu.mem[0xca94+bit//8]|=0x80>>(bit%8)
+    cpu.mem[0xca8d]=len(party)
+    for i,(species,skills) in enumerate(party):
+        cpu.mem[0xca8e+i]=i;base=0xcac1+i*0x95
+        cpu.mem[base]=2;cpu.mem[base+9]=species
+        cpu.mem[base+0x29:base+0x31]=bytes(skills)
+    result={'next':pc+2+2*ARG_COUNTS[op],'number':0}
+    def argument(c):c.set_pair(0,word(rom,bank,pc+2*c.word(0xd8d5)))
+    def jump(c):result['next']=c.pair(0)
+    def number(c):result['number']=c.reg[7]
+    cpu.stubs.update({0x71ef:argument,0x7212:jump,0x55f5:lambda _:None,
+                      0x0c80:lambda _:None,0x09a4:number})
+    cpu.run(handler,60000)
+    return [result['next'],cpu.mem[0xd8e1],cpu.mem[0xd9e0],result['number'],cpu.word(0xda03)]
+
+class RomStoryEventChecks(unittest.TestCase):
+    def probe(self,cases):
+        probe=Path(os.environ.get('DWM_COMBAT_PROBE',ROOT/'target/debug/combat-probe'))
+        if not probe.exists():self.skipTest('Run make check to build the native probe')
+        lines=[' '.join(map(str,[b,pc,d9df,cab4,owned,len(party)]+[x for s,k in party for x in [s,*k]]))
+               for b,pc,d9df,cab4,owned,party in cases]
+        run=subprocess.run([str(probe),'--event'],input='\n'.join(lines)+'\n',capture_output=True,text=True,check=True)
+        return [list(map(int,l.split())) for l in run.stdout.splitlines()]
+
+    def compare(self,cases,fields):
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        for case,native in zip(cases,self.probe(cases),strict=True):
+            expected=rom_event(rom,*case)
+            self.assertEqual([native[i] for i in fields],[expected[i] for i in fields],case)
+
+    def test_every_reached_text_word_is_a_dialogue_id(self):
+        # A miscounted argument shifts the stream onto a non-text word.
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        texts=[];occurrences(rom,(),texts)
+        self.assertGreater(len(texts),2500)
+        self.assertEqual([t for t in texts if t[2]>=0xa00],[])
+
+    def test_party_skill_checks_match_the_original_handlers(self):
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        sites=occurrences(rom,(0x23,0x34,0x38))
+        none=[255]*8
+        parties=[[],[(0,none)],[(0,[0]+[255]*7)],[(1,none),(2,[0x5a]+[255]*7)],
+                 [(1,[7,8,0x44,255,255,255,255,255]),(2,none),(3,[0x87]+[255]*7)],
+                 [(4,none),(5,none),(6,[255]*7+[0x5f])],[(7,[0x10]*8),(8,[0x84]*8),(9,[3]*8)]]
+        cases=[(b,pc,0,0,0,p) for op in (0x23,0x34,0x38) for b,pc in sites[op] for p in parties]
+        self.assertGreater(len(cases),60)
+        self.compare(cases,(0,1))
+
+    def test_minigame_results_match_the_original_table(self):
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        sites=occurrences(rom,(0x2e,))[0x2e]
+        self.assertEqual(len(sites),9)
+        self.compare([(b,pc,r,0,0,[]) for b,pc in sites for r in range(0,7)],(0,2))
+
+    def test_species_counts_match_the_original_handlers(self):
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        sites=occurrences(rom,(0x31,0x51))
+        counts=[0,1,6,7,15,16,50,99,100,101,160,161,199,200,214,215,221]
+        cases=[(b,pc,0,0,n,[]) for op in (0x31,0x51) for b,pc in sites[op] for n in counts]
+        self.compare(cases,(0,1,3))
+
+    def test_owned_species_checks_and_mimics_match_the_original_handlers(self):
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        sites=occurrences(rom,(0x40,0x36))
+        species=[w for b,pc in sites[0x40] for w in [word(rom,b,pc+2)]]
+        cases=[(b,pc,0,0,0,p) for b,pc in sites[0x40]
+               for p in ([],[(species[0],[255]*8)],[(1,[255]*8),(word(rom,b,pc+2),[255]*8)])]
+        self.compare(cases,(0,))
+        self.compare([(b,pc,0,tier,0,[]) for b,pc in sites[0x36][:1] for tier in range(9)],(0,4))
+
+if __name__=='__main__':
+    unittest.main()

@@ -614,6 +614,8 @@ impl Game {
                         m.nickname.clone()
                     }
                 }),
+                // `$097A` with `h = 5`: a species name (event `$3F`).
+                0x05 => Some(species(usize::from(value(self, 1))).name.to_string()),
                 0x02 => STAT_NAMES
                     .get(usize::from(value(self, 1)))
                     .map(|s| s.to_string()),

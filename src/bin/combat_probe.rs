@@ -570,6 +570,38 @@ fn main() {
             ),
             "--create" => println!("{}", r::created_stat(v[0] as u16, v[1] as u8)),
             "--feed" => println!("{}", r::fed_join_score(v[0] as u16, v[1] as u16, v[2] != 0)),
+            // bank pc d9df cab4 owned n (species skill×8)×n: one event word.
+            "--event" => {
+                let mut g = dwm_port::game::Game::default();
+                g.story.enabled = true;
+                g.story.active = true;
+                g.story.bank = v[0] as usize;
+                g.story.pc = v[1] as u16;
+                g.story.set(0xd9df, v[2] as u8);
+                g.story.set(0xcab4, v[3] as u8);
+                for owned in g.caught_species.iter_mut().take(v[4] as usize) {
+                    *owned = true;
+                }
+                for slot in v[6..].chunks(9).take(v[5] as usize) {
+                    let mut m = dwm_port::game::PartyMonster::from_enemy(1);
+                    m.species = slot[0] as usize;
+                    for (k, s) in m.learned_skills.iter_mut().enumerate() {
+                        *s = slot[1 + k] as usize;
+                    }
+                    g.party.push(m);
+                }
+                g.run_story_word().expect("event word");
+                let word = |a: u16| u16::from_le_bytes([g.story.get(a), g.story.get(a + 1)]);
+                println!(
+                    "{} {} {} {} {} {}",
+                    g.story.pc,
+                    g.story.get(0xd8e1),
+                    g.story.get(0xd9e0),
+                    g.story.get(0xc181),
+                    word(0xda03),
+                    g.party.len()
+                );
+            }
             "" => println!("{}", r::physical_damage(v[0], v[1], v[2] as u16, v[3] != 0)),
             _ => println!(
                 "{}",

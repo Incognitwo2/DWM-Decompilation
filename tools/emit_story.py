@@ -162,7 +162,9 @@ def emit(rom,destination,maps):
     for b in range(12,16):
         name=f'story-bank-{b}.bin';(destination/name).write_bytes(rom[b*16384:(b+1)*16384])
         out.append(f'include_bytes!(concat!(env!("OUT_DIR"),"/{name}")),')
-    out+= ['];',f'pub static ROM_SCRIPT_ARGS: [usize;102] = {ARG_COUNTS};','pub static ROM_TEXTS: &[RomText] = &[']
+    # Bank $04 holds the event interpreter and the tables its handlers read.
+    (destination/'event-bank.bin').write_bytes(rom[4*16384:5*16384])
+    out+= ['];','pub static ROM_EVENT_BANK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"),"/event-bank.bin"));',f'pub static ROM_SCRIPT_ARGS: [usize;102] = {ARG_COUNTS};','pub static ROM_TEXTS: &[RomText] = &[']
     failures=[]
     for i in range(2560):
         try:

@@ -441,6 +441,18 @@ impl Canvas<'_> {
         self.rom_sprite(npc.x - vx, npc.y - vy, id, frame, monster, npc.facing == 1);
     }
     fn room_tile(&mut self, screen: &RomScreen, origin: (i32, i32), index: usize, tile: u8) {
+        self.room_tile_with(screen, origin, index, tile, None);
+    }
+
+    /// `attribute` overrides the screen's packed attribute nibble (event `$61`).
+    fn room_tile_with(
+        &mut self,
+        screen: &RomScreen,
+        origin: (i32, i32),
+        index: usize,
+        tile: u8,
+        attribute: Option<u8>,
+    ) {
         let (tx, ty) = (index % 32, index / 32);
         if tx >= 20 || ty >= 16 {
             return;
@@ -450,11 +462,11 @@ impl Canvas<'_> {
             return;
         };
         let packed = screen.attrs[ty * 16 + tx / 2];
-        let pal = usize::from(if tx % 2 == 0 {
+        let pal = usize::from(attribute.unwrap_or(if tx % 2 == 0 {
             packed >> 4
         } else {
             packed & 15
-        });
+        }));
         for y in 0..8 {
             for x in 0..8 {
                 let bit = 7 - x;
@@ -571,13 +583,25 @@ impl Canvas<'_> {
                 }
             }
             if g.story.enabled && screen.index == g.story.screen {
-                for (&address, &tile) in g.story.memory.range(0xe000..0xe200) {
-                    self.room_tile(
-                        screen,
-                        (sx - vx, sy - vy),
-                        usize::from(address - 0xe000),
-                        tile,
-                    );
+                // Event `$24` patches tiles ($E000+) and `$61` their
+                // attribute nibbles ($E200+); either redraws the cell.
+                let mut cells: Vec<usize> = g
+                    .story
+                    .memory
+                    .range(0xe000..0xe400)
+                    .map(|(&address, _)| usize::from(address - 0xe000) % 0x200)
+                    .collect();
+                cells.sort_unstable();
+                cells.dedup();
+                for index in cells {
+                    let tile = g
+                        .story
+                        .memory
+                        .get(&(0xe000 + index as u16))
+                        .copied()
+                        .unwrap_or_else(|| screen.layout.get(index).copied().unwrap_or(0));
+                    let attribute = g.story.memory.get(&(0xe200 + index as u16)).copied();
+                    self.room_tile_with(screen, (sx - vx, sy - vy), index, tile, attribute);
                 }
             }
             for npc in screen

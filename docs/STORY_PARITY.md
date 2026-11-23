@@ -1,0 +1,112 @@
+# Story parity checklist
+
+Scripted events and cutscenes compared with the original ROM. Status:
+
+- **verified**: matches a ROM oracle (`tests/test_rom_*.py`) or an exact
+  translation checked against the handler, with a script-level test;
+- **approximated**: runs, but timing, visuals or state differ as noted;
+- **missing**: the port skips the command or the scene.
+
+The event interpreter is bank `$04`: dispatch `$5605`, jump table `$5620`
+(op `n` at `$5620 + 2n`), argument reader `$71EF` (forwards to entry 0 of
+script banks `$0C`–`$0F`), relative jump `$7212`, next word `$55F5`.
+Script tables are `$41BA[map]` in banks `$0C`–`$0F` (`tools/extract_story.py`).
+Handlers that end in `ret` yield the frame; a handler that steps `$D8D5`
+back by one repeats itself next frame (a wait).
+
+Usage counts below come from walking every map's script table and following
+all jump targets (including those of the branch ops listed here).
+
+## Event commands
+
+| Op | ROM | Meaning | Status |
+|----|-----|---------|--------|
+| `$00`/`$01` | `$5711`/`$5740` | jump if flag clear/set | verified (translation) |
+| `$02`/`$03` | `$576F`/`$5788` | clear/set flag | verified (translation) |
+| `$04` | `$57A1` | open menu `arg0` (`C8EF`), text base `arg1` | approximated: menus 0 shop, 3 storage, 4 arena, 5/6 breeding, 15 naming. **Missing:** 2 Vault (map 15), 7 (map 12), 8 Library (map 18), 9 Monster Namer (map 26), `$A` Medal Man (map 22), `$B` (map 9), `$D` Travelers' Gate list (map 3); they answer as if cancelled |
+| `$05`/`$5A` | `$57EB`/`$6D56` | fight enemy `arg` (`DA09` 1 / 3) | approximated: `DA09 = 3` (`$50:$654D` sets `C8ED = $0E`) is not modelled |
+| `$06`/`$07`/`$08` | `$5819`/`$5824`/`$5842` | close/open the text window (`C8EB` bit 0, `C915` state) / no-op | approximated: the port closes the window after every text; the ROM keeps it open until `$06` |
+| `$09`/`$4D` | `$5843`/`$68BA` | wait `arg` ticks (every 8th frame / every frame) | verified |
+| `$0A`/`$0B`/`$1A`/`$1B` | `$5860`… | move actor by delta (waiting / queued) | approximated: bedroom route deltas are replaced at three addresses |
+| `$0C`/`$47`–`$4A` | `$58D0`, `$6822`… | face actor | verified (translation) |
+| `$0D` | `$5968` | write actor field | approximated: only type, sprite, cell X/Y, facing and pixel X/Y fields |
+| `$0E` | `$59D2` | jump if on screen `arg0` | verified (translation) |
+| `$0F`/`$3B` | `$5A02`/`$65AB` | warp (fade / GreatTree arrival) | approximated |
+| `$10`/`$11` | `$5A6F`/`$5AC5` | walk actor to X / Y | approximated |
+| `$12`/`$13`/`$2F` | `$5B1B`/`$5B49`/`$623A` | store byte / word, increment byte | verified (translation) |
+| `$14`/`$15` | `$5B79`/`$5B8F` | jump / jump if byte equals | verified (translation) |
+| `$16` | `$5BD4` | refresh party sprites and BG (`$2518`, `$25F1`) | approximated (no-op; the port redraws every frame) |
+| `$17` | `$5BDB` | bedroom: swap two VRAM tile rows | approximated (`FFF0` toggle) |
+| `$18` | `$5C14` | join enemy `arg` to the roster/party | unused by any script |
+| `$19` | `$5C6D` | wait for queued moves | verified |
+| `$1C` | `$5D1A` | actor animation code | approximated: unknown codes wait 32 ticks |
+| `$1D`/`$1E`/`$22` | `$5D4B`/`$5D53`/`$5E87` | keep facing / double-speed moves | verified |
+| `$1F`/`$20` | `$5D5B`/`$5E5E` | arena setup / formation fight | verified (`test_rom_arena.py`) |
+| `$21` | `$5E6D` | play sound | verified |
+| `$23` | `$5E8F` | jump if party slot knows a fire skill (0–5, `$44`, `$5C`–`$5F`); `D8E1`/`C180` = slot/name | **verified** (`test_rom_story_events.py`) |
+| `$24` | `$5F13` → `$0C:$402F` | BG tile patch | verified |
+| `$25` | `$5F36` | empty the roster slot of party member `D8E1` | verified (translation; `tests/story_events.rs`) |
+| `$26`/`$3E` | `$5F52`/`$6628` | fade and reload | approximated |
+| `$27`/`$35` | `$5F5C`/`$63BB` | restore all roster HP/MP/status | verified |
+| `$28`/`$2C` | `$5F67`/`$6064` | jump if roster / bag full | verified (translation) |
+| `$29` | `$5F9A` | gift enemy `arg` to the farm | verified (`test_rom_creation.py`) |
+| `$2A` | `$5FDB` | give item | verified (translation) |
+| `$2B` | `$6002` | jump if a level-10+ monster has a fixed name | unused by any script |
+| `$2D` | `$6093` | party-monster chatter: a line from `$60F4[$03:$01 class]` indexed by `$01:$07` | **missing** (map 6 scripts 2–4 say nothing) |
+| `$2E` | `$61E0` | rock-paper-scissors: Goopi's hand for game `arg`, round `D9DF` (`$620D`) | **verified** (oracle; five-round test) |
+| `$30`/`$32` | `$6253`/`$62DD` | jump if party HP ≥ 100 / species `$AF` | unused by any script |
+| `$31` | `$62AB` | jump if ≥ 100 species ever owned | **verified** (oracle) |
+| `$33` | `$6332` | add gold | verified (translation) |
+| `$34` | `$634F` | jump if party slot knows a lightning skill | **verified** (oracle) |
+| `$36` | `$63C6` | Mimic chest: fight `$63EF[CAB4]` | **verified** (oracle for the enemy id) |
+| `$37` | `$6401` | chest item into the bag | verified |
+| `$38` | `$643F` | jump if party slot knows a Call skill (`$84`–`$87`) | **verified** (oracle) |
+| `$39` | `$64A7` | open text `arg` | verified (translation) |
+| `$3A` | `$64C2` | hatch the egg (`$16` entry 4) and show the newborn | **missing** (map 9) |
+| `$3C`/`$3D` | `$6618`/`$6620` | set `D8D8` bit 0 / 1 before a text | **missing**; consumers `$01:$4247`, `$06:$61B7`, `$06:$685E` not yet decoded |
+| `$3F` | `$6632` | `C180` = species name of party slot 0 | verified (translation) |
+| `$40` | `$6646` | jump if a roster monster is species `arg0` | **verified** (oracle) |
+| `$41`/`$4B` | `$669D`/`$6898` | play music (saving the old one) / restore | verified |
+| `$42` | `$66BD` | NPC breeding partner | verified |
+| `$43`/`$4E`/`$4F` | `$6723`/`$68D7`/`$690B` | save / return to position | approximated |
+| `$44` | `$676F` | turn a follower to the hero and say its text | **missing** (maps 6, 30, 31) |
+| `$45` | `$67B1` | restore the party from `CAB9` | **missing** (map 0) |
+| `$46`/`$65` | `$67FD`/`$71D2` | wait for effect objects `DDB4…`/`DD80…` | approximated (no wait; the effects are not drawn) |
+| `$4C` | `$68A1` | wait for a direction key | approximated |
+| `$50` | `$6957` | follower 0 faces the hero | **missing** (map 9) |
+| `$51` | `$696C` | `C180` = species owned, `D8E1` = bracket (`$699D`) | **verified** (oracle) |
+| `$52`–`$59` | `$69A9`–`$6BDF` | gate NPC events (`npc.rs`, owned by the gate work) | see gate checklist |
+| `$5B` | `$6D84` | op `$20`'s formation fight with `DA09 = 3` | approximated (`DA09` not modelled) |
+| `$5C`/`$5D` | `$6D93`/`$6F64` | coliseum reward: pick / give `D9D0` | **missing** (map 82) |
+| `$5E` | `$6F89` | `D951 = 7`, clear `C0D8` | approximated (no clear) |
+| `$5F` | `$6F9B` | jump if party slot is at its level cap | **missing** (map 4 script 29) |
+| `$60` | `$6FFB` | jump if gold < (plus + 1) × 10, else pay | **missing** (map 9) |
+| `$61` | `$7038` → `$0C:$4110` | BG attribute patch (`C200` nibbles) | **verified** (one argument; was read as text and stopped six scripts) |
+| `$62`/`$63` | `$705B`/`$707F` | blank the screen / redraw the map | **missing** (Starry Night narration, map 0) |
+| `$64` | `$70D5` | jump if no party member is hurt or ailing | **missing** (map 81) |
+
+## Fixed in this pass
+
+- `$61` had no argument in `ROM_SCRIPT_ARGS`; its patch pointer was read as a
+  text id and the scene stopped with "Missing original text". Affected: map 2
+  scripts 22–23 (bonfire), map 4 script 0 (throne room, hero left hidden),
+  map 7 scripts 1 and 3–5 (Goopi's rock-paper-scissors prize and stairs).
+  `tests/test_rom_story_events.py` now checks that every text word reachable
+  from any script is a dialogue id; `tests/story_events.rs` runs the scenes.
+
+## Story chronology
+
+| Event | Status | Notes |
+|-------|--------|-------|
+| Bedroom wake-up (map 47) | approximated | route deltas replaced at `$0E:$4514/$451A/$4550` |
+| Warubou kidnap, Watabou, GreatTree arrival | approximated | `tests/opening.rs` runs the route |
+| Registration, first gate | approximated | `tests/opening.rs` |
+| Gates and bosses | see gate checklist | owned by the gate work |
+| Arena ranks G–S | approximated | `tests/arena.rs` runs all eight rank chains |
+| Reflection, Starry Night, ending | approximated | `tests/arena.rs`, `tests/staff_roll.rs`; `$62`/`$63` missing |
+| Rock-paper-scissors prize (map 7) | verified | see `$2E`, `$61` |
+| Bonfire (map 2) | verified | see `$23`, `$25`, `$61` |
+| Library rating and back room (map 18) | verified | see `$31`, `$51`; Library menu `$04 8` missing |
+
+Frame-by-frame comparison of movement timing, fades and music cues per scene
+is not yet done.

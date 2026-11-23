@@ -157,7 +157,7 @@ impl Game {
         );
         self.story
             .memory
-            .retain(|&a, _| !(0xe000..0xe200).contains(&a) && !(0xf000..0xf080).contains(&a));
+            .retain(|&a, _| !(0xe000..0xe400).contains(&a) && !(0xf000..0xf080).contains(&a));
         self.story
             .memory
             .retain(|&a, _| !(0xf520..0xf568).contains(&a));
@@ -661,7 +661,8 @@ impl Game {
             }
         }
     }
-    pub(crate) fn run_story_word(&mut self) -> Result<(), String> {
+    /// Executes one event word (a text id, `$FFFF` or a command).
+    pub fn run_story_word(&mut self) -> Result<(), String> {
         let address = self.story.pc;
         let word = self.story.fetch()?;
         if word == 0xffff {
@@ -732,7 +733,15 @@ impl Game {
                 self.open_encounter(false);
                 self.story.services = true;
             }
-            6 | 7 | 8 | 0x16 | 0x25 => {}
+            // $04:$5F36 empties the roster slot of party member `$D8E1`
+            // and compacts the party ($01 entries 5 and 3).
+            0x25 => {
+                let slot = usize::from(self.story.get(0xd8e1));
+                if slot < self.party.len() {
+                    self.party.remove(slot);
+                }
+            }
+            6 | 7 | 8 | 0x16 => {}
             0x24 => {
                 let bytes = ROM_SCRIPT_BANKS[self.story.bank - 12];
                 let mut p = usize::from(a[0].checked_sub(0x4000).ok_or("Invalid tile patch")?);
@@ -909,25 +918,17 @@ impl Game {
                 if self.rom_room == Some(93) {
                     self.start_arena_match();
                 } else {
-                    let count = usize::from(self.story.get(0xda02)).min(2) + 1;
-                    let team: Vec<_> = (0..count)
-                        .map(|i| {
-                            let at = 0xda03 + i as u16 * 2;
-                            usize::from(u16::from_le_bytes([
-                                self.story.get(at),
-                                self.story.get(at + 1),
-                            ]))
-                        })
-                        .collect();
-                    self.start_formation(&team);
-                    self.open_encounter(false);
-                    self.story.services = true;
+                    self.start_scripted_formation();
                 }
             }
-            0x5b => {}
             0x21 => self.play_sound(a[0] as u8),
             0x22 => self.story.set(0xd8d7, self.story.get(0xd8d7) | 0x40),
-            0x23 => {}
+            // $04:$5E8F: party slot knows a fire skill.
+            0x23 => {
+                if self.party_slot_knows(a[0], &[0, 1, 2, 3, 4, 5, 0x44, 0x5c, 0x5d, 0x5e, 0x5f]) {
+                    self.story.pc = a[1];
+                }
+            }
             0x26 => {
                 // $04:$5F52: fade out and reinitialize the current field.
                 self.story.set(0xf310, 2);
@@ -964,7 +965,29 @@ impl Game {
             }
             0x2f => self.story.set(a[0], self.story.get(a[0]).wrapping_add(1)),
             0x33 => self.set_gold(self.gold().saturating_add(u32::from(a[0]))),
-            0x2d | 0x2e | 0x30 | 0x31 | 0x32 | 0x34 => {}
+            // $04:$61E0: the minigame's fixed result (0 tie, 1 loss, 2 win)
+            // for game `arg`, round `$D9DF`, from the table at `$620D`.
+            0x2e => {
+                let at = (a[0] as u8)
+                    .wrapping_mul(5)
+                    .wrapping_add(self.story.get(0xd9df))
+                    .wrapping_sub(1);
+                self.story.set(0xd9e0, event_byte(0x620d + u16::from(at)));
+            }
+            // $04:$62AB: at least 100 of the first $F0 species ever owned.
+            0x31 => {
+                if self.owned_species_count() >= 100 {
+                    self.story.pc = a[0];
+                }
+            }
+            // $04:$634F: party slot knows Bolt, Zap, Thordain, BoltSlash or
+            // Lightning.
+            0x34 => {
+                if self.party_slot_knows(a[0], &[0x0f, 0x10, 0x45, 0x11, 0x5a]) {
+                    self.story.pc = a[1];
+                }
+            }
+            0x2d | 0x30 | 0x32 => {}
             // $04:$6415: chest D9CF[arg] into the first free bag slot; its
             // name ($08xx) goes to the C180 buffer that text code $F9 prints.
             0x37 => {
@@ -977,7 +1000,33 @@ impl Game {
                     self.story.set(0xc181, item as u8);
                 }
             }
-            0x36 | 0x38 | 0x39 | 0x3a | 0x3c | 0x3d => {}
+            // $04:$63C6: a Mimic chest fights `$63EF[CAB4]`, one enemy.
+            0x36 => {
+                let tier = u16::from(self.story.get(0xcab4));
+                let at = 0x63ef + tier * 2;
+                let eid = u16::from_le_bytes([event_byte(at), event_byte(at + 1)]);
+                self.story.set(0xda02, 0);
+                self.story.set(0xda03, eid as u8);
+                self.story.set(0xda04, (eid >> 8) as u8);
+                self.start_battle(Some(usize::from(eid)), false);
+                self.open_encounter(false);
+                self.story.services = true;
+            }
+            // $04:$643F: party slot knows a Call skill ($84-$87).
+            0x38 => {
+                if self.party_slot_knows(a[0], &[0x84, 0x85, 0x86, 0x87]) {
+                    self.story.pc = a[1];
+                }
+            }
+            // $04:$64A7 opens text `arg` through ROM0 `$0AD9`.
+            0x39 => self.story_say(actor),
+            // $04:$6632: `$C180` names party slot 0's species.
+            0x3f => {
+                let kind = self.party.first().map_or(0, |m| m.species as u8);
+                self.story.set(0xc180, 0x05);
+                self.story.set(0xc181, kind);
+            }
+            0x3a | 0x3c | 0x3d => {}
             0x3e => {
                 self.story.set(
                     0xf310,
@@ -991,7 +1040,6 @@ impl Game {
                 );
                 self.start_rom_fade(4);
             }
-            0x3f => {}
             0x41 => {
                 self.story.set(0xc8b6, self.story.get(0xc8b5));
                 self.play_music(a[0] as u8);
@@ -1027,7 +1075,18 @@ impl Game {
                 self.story.set(0xc8f7, a[0] as u8);
                 self.story.set(0xc8f8, (a[0] >> 8) as u8);
             }
-            0x40 | 0x44..=0x46 => {}
+            // $04:$6646: a roster monster (state 2+) of species `arg`.
+            0x40 => {
+                if self
+                    .party
+                    .iter()
+                    .chain(&self.reserve)
+                    .any(|m| !m.egg && m.species == actor)
+                {
+                    self.story.pc = a[1];
+                }
+            }
+            0x44..=0x46 => {}
             0x47..=0x4a => {
                 if let Some(n) = self.story.actor_mut(actor) {
                     n.facing = match op {
@@ -1054,7 +1113,50 @@ impl Game {
             }
             // Gate NPC events ($04:$69A9-$6BDF), in src/npc.rs.
             0x52..=0x59 => self.gate_event(op, actor),
-            0x50 | 0x51 | 0x5c | 0x5d | 0x5f | 0x60 | 0x61 | 0x62 | 0x63 | 0x64 | 0x65 => {}
+            // $04:$7038 -> script bank entry 2 ($0C:$4110): BG attribute
+            // nibbles into $C200 (and VRAM bank 1), with op $24's layout.
+            0x61 => {
+                let bytes = ROM_SCRIPT_BANKS[self.story.bank - 12];
+                let mut p = usize::from(a[0].checked_sub(0x4000).ok_or("Invalid attribute patch")?);
+                let pair = bytes.get(p..p + 2).ok_or("Invalid attribute patch")?;
+                let mut row = usize::from(u16::from_le_bytes([pair[0], pair[1]]));
+                let mut index = row;
+                p += 2;
+                for _ in 0..512 {
+                    let value = *bytes.get(p).ok_or("Unterminated attribute patch")?;
+                    p += 1;
+                    match value {
+                        0xd9 => break,
+                        0xd8 => {
+                            row += 32;
+                            index = row;
+                        }
+                        _ => {
+                            if index >= 512 {
+                                return Err("Attribute patch outside screen".into());
+                            }
+                            self.story.set(0xe200 + index as u16, value & 15);
+                            index += 1;
+                        }
+                    }
+                }
+            }
+            // $04:$696C: `$C180` = species ever owned, `$D8E1` = the first
+            // bracket of `$699D` above that count.
+            0x51 => {
+                let count = self.owned_species_count().min(255) as u8;
+                self.story.set(0xc180, 0x01);
+                self.story.set(0xc181, count);
+                self.story.set(0xc182, 0);
+                self.story.set(0xc183, 0);
+                let bracket = (0..=255u8)
+                    .find(|&i| count < event_byte(0x699d + u16::from(i)))
+                    .unwrap_or(255);
+                self.story.set(0xd8e1, bracket);
+            }
+            // $04:$6D84: op $20's formation fight with `DA09 = 3`.
+            0x5b => self.start_scripted_formation(),
+            0x50 | 0x5c | 0x5d | 0x5f | 0x60 | 0x62 | 0x63 | 0x64 | 0x65 => {}
             _ => {
                 return Err(format!(
                     "Untranslated event {:02X}:{address:04X} command {op:02X}",
@@ -1069,6 +1171,42 @@ impl Game {
             _ => (0, 1),
         };
         Ok(())
+    }
+    /// `$CA94`: species ever owned. `$04:$62AB` and `$696C` count its first
+    /// `$F0` bits, which cover every species.
+    pub fn owned_species_count(&self) -> usize {
+        self.caught_species.iter().filter(|&&c| c).count()
+    }
+    /// `$04:$5E8F`/`$634F`/`$643F`: whether party slot `slot` knows one of
+    /// `skills`. On a match `$D8E1` keeps the slot and `$C180` its name.
+    fn party_slot_knows(&mut self, slot: u16, skills: &[usize]) -> bool {
+        let slot = usize::from(slot);
+        let known = self
+            .party
+            .get(slot)
+            .is_some_and(|m| m.learned_skills.iter().any(|s| skills.contains(s)));
+        if known {
+            self.story.set(0xd8e1, slot as u8);
+            self.story.set(0xc180, 0x02);
+            self.story.set(0xc181, slot as u8);
+        }
+        known
+    }
+    /// `$04:$5E5E`/`$6D84`: fight the `DA02 + 1` enemies listed at `$DA03`.
+    fn start_scripted_formation(&mut self) {
+        let count = usize::from(self.story.get(0xda02)).min(2) + 1;
+        let team: Vec<_> = (0..count)
+            .map(|i| {
+                let at = 0xda03 + i as u16 * 2;
+                usize::from(u16::from_le_bytes([
+                    self.story.get(at),
+                    self.story.get(at + 1),
+                ]))
+            })
+            .collect();
+        self.start_formation(&team);
+        self.open_encounter(false);
+        self.story.services = true;
     }
     fn give_story_starter(&mut self) {
         self.give_story_monster(1);
@@ -1097,6 +1235,14 @@ impl Game {
         self.reserve.push(m);
         true
     }
+}
+
+/// A byte of bank `$04`, which holds the event handlers and their tables.
+fn event_byte(address: u16) -> u8 {
+    ROM_EVENT_BANK
+        .get(usize::from(address.wrapping_sub(0x4000)))
+        .copied()
+        .unwrap_or(0)
 }
 
 impl Story {
