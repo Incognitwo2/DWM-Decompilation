@@ -106,6 +106,11 @@ def room(rom, map_id, state=0, only_screen=None, wardrobe_open=False):
     root = word(rom, 11, 0x4B43 + map_id * 2)
     first = min(word(rom,11,root+i*2) for i in range(16) if root < word(rom,11,root+i*2) < 0x8000)
     count = (first - root) // 2
+    # The forest rooms `$61`-`$64` are one screen each; their lists at
+    # `$0B:$784D`-`$7853` overlap, so the first-pointer count runs on.
+    forest = 0x61 <= map_id <= 0x64
+    if forest:
+        count = 1
     attr_root = word(rom, 23, 0x476F + map_id * 2)
     screens = []
     for screen in range(min(16, count)):

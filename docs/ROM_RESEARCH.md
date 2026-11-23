@@ -1389,6 +1389,21 @@ Natively: the flicker is skipped and the NPC is removed; the merchant loop
 steps the RNG once per gift where the ROM's idle frames step it an unknown
 number of times; and `$1C`'s other effects in these scripts wait 32 frames.
 
+## Gate forest (special-room kind 2, rooms `$53` and `$61`-`$64`)
+
+Kind 2 (`$16:$5CCB`) enters room `$53` at (4, 6). The forest rooms are
+static: ROM0 `$26DD` gives each a 160×128 header (LZ `$23:$18`), and bank
+`$0B`'s screen lists (`$4B43` → `$784D`-`$7853`) hold one record per room
+whose state address is `$D998` and whose single state is layout
+`$23:$1A`-`$1D`, no NPCs (`$787D`), and exits `$789B`/`$78B8`/`$78CE`/`$78F9`.
+The lists overlap, so the extractor's first-pointer screen count is limited to
+one for these rooms. The exits form a lost-woods chain: from `$53`, (1, 0) and
+(9, 3) lead to `$61`, (0, 3) to `$62` and (8, 0) to `$63`. Wrong exits loop
+back. `$64`'s (4, 4) `$80` exit is the stairs. None of these rooms has damage
+or conveyor tiles; the single class-`$0F` cell in `$64` is the stairs. Their
+steps run the encounter check at base `$64`. Maps 97-100 share script table
+`$0F:$5A6C`, whose script 0 (`$6F72`) is empty.
+
 ## Gate coliseum (special-room kind 5, room `$52`)
 
 - `$16:$5D2E` clears `D9CF` (wins) and `D9D0` (reward), then calls `$5E38`

@@ -72,6 +72,7 @@ impl Game {
             self.reset_walking();
             // `$01:$4234`: loading a map clears StepGuard and Repellent.
             self.story.set(0xc93e, 0);
+            self.story.set(0xc968, id as u8);
             self.rom_room = Some(id);
             self.play_music(ROM_ROOM_MUSIC.get(id).copied().unwrap_or(9));
             self.scene = Scene::Farm;
@@ -83,7 +84,6 @@ impl Game {
             self.status = format!("{}  ENTER TALK  R FARM", room.name);
             if self.story.enabled {
                 self.story.hero.hidden = false;
-                self.story.set(0xc968, id as u8);
                 self.reset_field_palette();
                 self.refresh_story_actors();
                 self.start_rom_script(0);

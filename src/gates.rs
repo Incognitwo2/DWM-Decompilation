@@ -514,9 +514,10 @@ pub struct SpecialRoom {
     pub chests: Option<[u8; 8]>,
 }
 impl SpecialRoom {
-    /// The forest (kind 2: room `$53` and rooms 97-100) is not ported.
+    /// Every kind opens its authored room; the forest (kind 2) is room `$53`
+    /// and its static rooms `$61`-`$64`.
     pub fn supported(&self) -> bool {
-        self.kind != 2
+        true
     }
 }
 /// `$5C1C` and handlers `$5C42`-`$5F4C`. Rooms with three layouts choose by

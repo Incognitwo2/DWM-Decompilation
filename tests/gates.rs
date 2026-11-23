@@ -694,3 +694,64 @@ fn the_coliseum_fights_its_three_teams_in_turn() {
     assert_eq!(g.story.get(0xd9cd), 3);
     assert_eq!(g.story.get(0xd7cb), 0);
 }
+
+#[test]
+fn the_forest_leads_through_rooms_97_to_100_to_the_stairs() {
+    let (mut g, _dir) = authored_gate_room(0x53);
+    assert!(ROM_ROOMS.iter().any(|r| r.id == 100));
+    // Walk onto an exit cell from inside the screen.
+    let take = |g: &mut Game, x: i32, y: i32| {
+        let (dx, dy) = if y == 0 {
+            (0, -1)
+        } else if y == 7 {
+            (0, 1)
+        } else if x == 0 {
+            (-1, 0)
+        } else {
+            (1, 0)
+        };
+        (g.player_x, g.player_y) = (x - dx, y - dy);
+        g.encounter_counter = 30000;
+        g.move_rom_field(dx, dy);
+    };
+    // `$53` (1, 0) → 97, (1, 0) → 98; 98's (8, 0) returns to 97, and the
+    // (9, 3) exit leads back out to the entrance.
+    take(&mut g, 1, 0);
+    assert_eq!((g.rom_room, g.player_x, g.player_y), (Some(97), 1, 7));
+    assert_eq!(g.story.get(0xc968), 97);
+    assert!(g.authored_gate_room());
+    take(&mut g, 1, 0);
+    assert_eq!(g.rom_room, Some(98));
+    take(&mut g, 9, 3);
+    assert_eq!(g.rom_room, Some(0x53));
+    // `$53` (8, 0) → 99, (4, 0) → 100, whose (4, 4) stairs continue the dive.
+    take(&mut g, 8, 0);
+    assert_eq!(g.rom_room, Some(99));
+    take(&mut g, 4, 0);
+    assert_eq!((g.rom_room, g.player_x, g.player_y), (Some(100), 4, 7));
+    let depth = g.dungeon_depth;
+    (g.player_x, g.player_y) = (4, 5);
+    g.move_rom_field(0, -1);
+    assert_eq!(g.scene, Scene::Dungeon);
+    assert_eq!(g.dungeon_depth, depth + 1);
+}
+
+#[test]
+fn the_forest_rooms_load_in_the_story_without_scripts() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.rom_room = Some(35);
+    g.enter_gate(1);
+    g.story.set(0xc969, 0);
+    g.visit_rom_room(0x53, 4, 6);
+    settle(&mut g);
+    (g.player_x, g.player_y) = (1, 1);
+    g.story.hero.x = 16;
+    g.story.hero.y = 16;
+    g.encounter_counter = 30000;
+    g.move_rom_field(0, -1);
+    settle(&mut g);
+    assert_eq!(g.rom_room, Some(97), "{:?}", g.story.error);
+    assert_eq!((g.player_x, g.player_y), (1, 7));
+    assert!(g.story.error.is_none(), "{:?}", g.story.error);
+}

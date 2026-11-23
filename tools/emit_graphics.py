@@ -7,6 +7,8 @@ from emit_audio import emit as emit_audio
 
 NAMES={0:'CASTLE',1:'GREAT TREE',2:'BAZAAR',3:'GATE HALL',4:'MONSTER FARM',5:'STABLE',6:'ARENA',7:'ARENA',8:'SPIRIT CHAMBER',9:'STARRY SHRINE',93:'ARENA FLOOR',94:'SPIRIT PASSAGE',95:'LINK ROOM',35:'ROOM OF BEGINNING',47:'BEDROOM',48:'BEGINNING BOSS'}
 MAPS=[(i,NAMES.get(i,'GREAT TREE' if i<35 else "TRAVELERS' GATE")) for i in range(96)]
+# The gate forest (`$61`-`$64`), entered from room `$53` (special-room kind 2).
+MAPS+=[(i,'FOREST') for i in range(97,101)]
 MONSTERS = range(215) # Remaining species rows are human/debug records without field art.
 
 def emit(rom, destination):
