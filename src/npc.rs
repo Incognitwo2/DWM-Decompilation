@@ -652,14 +652,4 @@ impl Game {
         self.return_scene = Scene::Dungeon;
         true
     }
-    /// `$50:$57AD`/`$5826`: fleeing a non-wild battle always works and counts
-    /// as a loss (`DB55 = 1`).
-    pub fn master_battle_escape(&mut self) -> bool {
-        if !self.master_battle() {
-            return false;
-        }
-        self.story.set(0xdb55, 1);
-        self.story.set(0xda09, 0);
-        true
-    }
 }
