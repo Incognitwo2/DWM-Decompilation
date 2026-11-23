@@ -577,6 +577,8 @@ pub struct Game {
     pub enemy_id: usize,
     pub boss_encounter: bool,
     pub round_acted: u8,
+    /// `$DB76`: rounds begun this battle; a surprise opening round is 0.
+    pub battle_round: u8,
     pub planned_actions: [PlannedAction; 3],
     /// `$DB42` tendency flags of the party monster whose action is executing.
     pub acting_flags: u8,
@@ -667,6 +669,7 @@ impl Default for Game {
             enemy_id: 2,
             boss_encounter: false,
             round_acted: 0,
+            battle_round: 0,
             planned_actions: [PlannedAction::default(); 3],
             acting_flags: 0,
             party_round_flags: [0; 3],
