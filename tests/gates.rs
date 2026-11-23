@@ -800,3 +800,25 @@ fn every_gate_but_the_last_has_a_travelers_gate_door_in_some_room_state() {
     assert!(doors[28].iter().all(|&(m, st)| m == 2 && st >= 5));
     assert!(doors[29].iter().all(|&(m, st)| m == 7 && st >= 4));
 }
+
+#[test]
+fn only_the_gates_own_boss_fight_joins_after_a_scripted_boss_win() {
+    use dwm_port::story::GATE_BOSS_FIGHT;
+    for (gate, eid, flagged) in [(23u8, 0xcd, false), (0, 0x0b, true)] {
+        let (mut g, _dir) = new_game();
+        g.story.enabled = true;
+        g.story.set(0xc935, gate);
+        g.start_battle(Some(eid), true);
+        g.story.services = true;
+        g.story.set(GATE_BOSS_FIGHT, u8::from(flagged));
+        let mut result = String::new();
+        g.complete_win(&mut result);
+        assert_eq!(
+            g.pending_join.is_some(),
+            flagged,
+            "gate {gate} fight {eid:#x}"
+        );
+        assert!(!g.boss_encounter);
+        assert_eq!(g.story.get(GATE_BOSS_FIGHT), 0);
+    }
+}

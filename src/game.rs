@@ -1137,12 +1137,17 @@ impl Game {
         if self.story.enabled && self.story.services {
             self.story.set(0xc88b, 1);
             self.story.services = false;
-            if self.boss_encounter {
+            // Only the gate's own boss fight joins here. Other `DA09` = 3
+            // fights ($5A/$5B: Sidoh, gate 17's doors) keep the boss rules
+            // but join, as in the ROM, only through the regular pick that
+            // `$50:$63EA` swaps by the joining monster's id.
+            if self.story.get(crate::story::GATE_BOSS_FIGHT) != 0 {
                 let nickname = (self.story.get(0xc935) == 0).then_some("Hale");
                 self.try_join_named(self.boss_join_eid(), nickname, result);
                 self.dungeon_depth = 1;
-                self.boss_encounter = false;
+                self.story.set(crate::story::GATE_BOSS_FIGHT, 0);
             }
+            self.boss_encounter = false;
             self.coliseum_battle_end(true);
             self.scene = Scene::Message;
             self.return_scene = Scene::Farm;
