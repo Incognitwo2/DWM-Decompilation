@@ -1464,6 +1464,14 @@ Only two half-cell spawns, rooms 25 and 26 into the Great Tree, round onto a
 solid cell. Terry can still step off them, since the probe checks the cell
 he's moving into.
 
+Every map load (`$01:$42E4`) picks its music with `$432D` and restarts it only
+when it differs from `C8B5`. With `C969` = 0, rooms below `$50`, the coliseum
+`$52` and `$5D`-`$60` play their `$01:$4373` entry. Maze floors and the gate
+rooms `$50`/`$51`/`$53`-`$5C`/`$61`+ play `$34`, except when `C939 = C93A - 2`
+(the floor before the boss), which plays the boss map's entry `[$4373 +
+C93B]`. The port used to play the table entry for every authored room and
+`$34` for every floor.
+
 Map 96 (`$60`) was missing: its screen list at `$0B:$7144` is the tail of map
 66's at `$7142`, so its only screen is map 66's second record `$7184` and the
 first-pointer count ran on into WRAM pointers. It is the end of map 66's

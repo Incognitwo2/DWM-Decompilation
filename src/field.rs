@@ -84,7 +84,7 @@ impl Game {
             self.story.set(0xc93e, 0);
             self.story.set(0xc968, id as u8);
             self.rom_room = Some(id);
-            self.play_music(ROM_ROOM_MUSIC.get(id).copied().unwrap_or(9));
+            self.play_music(self.rom_map_music(false, id));
             self.scene = Scene::Farm;
             self.return_scene = Scene::Farm;
             self.player_x = x.clamp(0, room.width - 1);

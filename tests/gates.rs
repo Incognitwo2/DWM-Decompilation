@@ -822,3 +822,25 @@ fn only_the_gates_own_boss_fight_joins_after_a_scripted_boss_win() {
         assert_eq!(g.story.get(GATE_BOSS_FIGHT), 0);
     }
 }
+
+#[test]
+fn map_loads_pick_music_as_01_432d_does() {
+    let (mut g, _dir) = new_game();
+    g.enter_gate(1);
+    let config = GATE_FLOOR_CONFIGS[1];
+    // An ordinary maze floor plays the gate theme.
+    assert_eq!(g.story.get(0xc8b5), 0x34);
+    // The floor before the boss plays the boss map's own entry.
+    g.dungeon_depth = config.last_floor as i32 - 1;
+    g.select_gate_floor();
+    assert_eq!(g.story.get(0xc8b5), ROM_ROOM_MUSIC[config.boss_map_type]);
+    // Gate rooms from $50 up (but the coliseum and $5D-$60) keep the gate
+    // music; others play their table entry.
+    g.dungeon_depth = 2;
+    g.select_gate_floor();
+    assert_eq!(g.rom_map_music(false, 0x53), 0x34);
+    assert_eq!(g.rom_map_music(false, 0x61), 0x34);
+    assert_eq!(g.rom_map_music(false, 0x52), ROM_ROOM_MUSIC[0x52]);
+    assert_eq!(g.rom_map_music(false, 0x5d), ROM_ROOM_MUSIC[0x5d]);
+    assert_eq!(g.rom_map_music(false, 4), ROM_ROOM_MUSIC[4]);
+}

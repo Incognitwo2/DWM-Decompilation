@@ -1,6 +1,6 @@
 //! Game-facing audio IDs. Only the platform boundary owns decoder/device handles.
 #![forbid(unsafe_code)]
-use crate::{data::*, game::*};
+use crate::game::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioEvent {
     Music(u8),
@@ -91,12 +91,10 @@ impl Game {
         }
     }
     pub fn field_music(&self) -> u8 {
-        if self.in_dungeon() {
-            0x34
-        } else {
-            self.rom_room
-                .and_then(|id| ROM_ROOM_MUSIC.get(id).copied())
-                .unwrap_or(9)
+        match self.rom_room {
+            Some(id) if !self.in_dungeon() => self.rom_map_music(false, id),
+            _ if self.in_dungeon() => self.rom_map_music(true, 0),
+            _ => 9,
         }
     }
 }

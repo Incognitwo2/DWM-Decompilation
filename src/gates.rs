@@ -170,6 +170,23 @@ impl Game {
         self.story.set(0xc968, terrain as u8);
         self.story.set(0xc969, 1);
         self.story.set(0xca38, self.gate_pool_index() as u8);
+        self.play_music(self.rom_map_music(true, 0));
+    }
+    /// `$01:$432D`, run by every map load (`$42FE`). Authored rooms below
+    /// `$50`, the coliseum `$52` and `$5D`-`$60` play their `$4373` entry.
+    /// Maze floors and the other gate rooms play `$34`, except on the floor
+    /// before the boss (`C939 = C93A - 2`), which plays the boss map's entry.
+    pub fn rom_map_music(&self, maze: bool, room: usize) -> u8 {
+        if !maze && (room < 0x50 || room == 0x52 || (0x5d..0x61).contains(&room)) {
+            return ROM_ROOM_MUSIC.get(room).copied().unwrap_or(9);
+        }
+        if self.story.get(0xc939) != self.story.get(0xc93a).wrapping_sub(2) {
+            return 0x34;
+        }
+        ROM_ROOM_MUSIC
+            .get(usize::from(self.story.get(0xc93b)))
+            .copied()
+            .unwrap_or(0x34)
     }
     pub fn enter_gate(&mut self, gate: usize) {
         if gate >= GATE_FLOOR_CONFIGS.len() || !self.party.iter().any(|m| m.hp > 0) {
