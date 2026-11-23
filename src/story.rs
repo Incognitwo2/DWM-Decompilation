@@ -767,6 +767,12 @@ impl Game {
                         self.story.pc = address;
                     }
                 }
+                // `$09:$4EF9`: the Vault.
+                2 => {
+                    if !self.vault_step(a[1]) {
+                        self.story.pc = address;
+                    }
+                }
                 // `$12:$6842`: the Monster Namer.
                 9 => {
                     if !self.namer_step(a[1]) {
@@ -1388,6 +1394,24 @@ impl Game {
                 .iter()
                 .map(|m| m.display_name().to_string())
                 .collect(),
+            picker::CHOICES => picker::LISTS
+                .get(usize::from(self.story.get(PICKER_ARG)))
+                .map_or_else(Vec::new, |l| l.iter().map(|s| s.to_string()).collect()),
+            picker::BAG_ITEMS | picker::VAULT_ITEMS => {
+                let items = if self.story.get(PICKER) == picker::BAG_ITEMS {
+                    self.bag.clone()
+                } else {
+                    self.vault_items()
+                };
+                grouped(&items)
+                    .into_iter()
+                    .map(|(id, n)| {
+                        let name = ITEMS.get(id).map_or("?", |i| i.name);
+                        format!("{name:<8}{n:>2}")
+                    })
+                    .collect()
+            }
+            picker::NUMBER => vec![self.picker_number().0.to_string()],
             _ => Vec::new(),
         }
     }
@@ -1407,7 +1431,66 @@ impl Game {
         })
     }
     /// `$43C0`/`$4241`-style list cursor: up/down move, A picks, B cancels.
+    fn word24(&self, at: u16) -> u32 {
+        (0..3)
+            .map(|i| u32::from(self.story.get(at + i)) << (8 * i))
+            .sum()
+    }
+    fn set_word24(&mut self, at: u16, value: u32) {
+        for i in 0..3 {
+            self.story.set(at + i, (value >> (8 * i)) as u8);
+        }
+    }
+    /// The entered number, its digit count and the selected digit.
+    pub fn picker_number(&self) -> (u32, u8, u8) {
+        let digits = self.word24(PICKER_MAX).max(1).to_string().len() as u8;
+        (
+            self.word24(PICKER_VALUE),
+            digits,
+            self.story.get(PICKER_DIGIT),
+        )
+    }
+    fn open_number(&mut self, prompt: u16, min: u32, max: u32) {
+        self.open_picker(picker::NUMBER, prompt);
+        self.set_word24(PICKER_MIN, min);
+        self.set_word24(PICKER_MAX, max);
+        self.set_word24(PICKER_VALUE, min);
+        self.story.set(PICKER_DIGIT, 0);
+    }
+    fn number_input(&mut self, key: i32) {
+        let (value, digits, digit) = self.picker_number();
+        let (min, max) = (self.word24(PICKER_MIN), self.word24(PICKER_MAX));
+        let step = 10u32.pow(u32::from(digit));
+        let value = match key {
+            1073741906 | 119 => (value + step).min(max),
+            1073741905 | 115 => value.saturating_sub(step).max(min),
+            1073741904 | 97 => {
+                self.story.set(PICKER_DIGIT, (digit + 1).min(digits - 1));
+                value
+            }
+            1073741903 | 100 => {
+                self.story.set(PICKER_DIGIT, digit.saturating_sub(1));
+                value
+            }
+            13 | 32 | 122 => {
+                self.play_sound(0x59);
+                self.story.set(PICKER_RESULT, 0);
+                self.story.set(PICKER, 0);
+                value
+            }
+            27 | 120 => {
+                self.story.set(PICKER_RESULT, 0xff);
+                self.story.set(PICKER, 0);
+                value
+            }
+            _ => value,
+        };
+        self.set_word24(PICKER_VALUE, value);
+    }
     fn picker_input(&mut self, key: i32) {
+        if self.story.get(PICKER) == picker::NUMBER {
+            return self.number_input(key);
+        }
         let count = self.picker_options().len() as u8;
         let cursor = self.story.get(PICKER_CURSOR);
         match key {
@@ -1427,6 +1510,199 @@ impl Game {
             }
             _ => {}
         }
+    }
+    /// The Vault's items (`CA65`, 40 slots).
+    pub fn vault_items(&self) -> Vec<usize> {
+        (0..40)
+            .map(|i| self.story.get(VAULT_ITEMS + i))
+            .filter(|&b| b != 0 && b != 0xff)
+            .map(usize::from)
+            .collect()
+    }
+    fn set_vault_items(&mut self, items: &[usize]) {
+        for i in 0..40u16 {
+            let b = items.get(usize::from(i)).map_or(0xff, |&id| id as u8);
+            self.story.set(VAULT_ITEMS + i, b);
+        }
+    }
+    pub fn vault_gold(&self) -> u32 {
+        self.word24(VAULT_GOLD)
+    }
+    /// `$09:$4EF9` (`$04` menu 2, text base `base`): the Vault. STORE or
+    /// TAKE OUT, then ITEMS (a grouped list and a count) or GOLD (an amount).
+    /// Caps: 40 Vault slots, 20 bag slots, 999999 G stored, 99999 G carried.
+    fn vault_step(&mut self, base: u16) -> bool {
+        const MAIN: u8 = 1;
+        const KIND: u8 = 3;
+        const ITEMS_CHECK: u8 = 5;
+        const ITEM_PICK: u8 = 6;
+        const COUNT: u8 = 7;
+        const AGAIN: u8 = 8;
+        const GOLD: u8 = 9;
+        const ELSE: u8 = 10;
+        const CLOSE: u8 = 11;
+        const GOLD_AMOUNT: u8 = 12;
+        let say = |g: &mut Self, n: u16| g.story_say(usize::from(base + n));
+        let result = self.story.get(PICKER_RESULT);
+        let take = self.story.get(VAULT_MODE) == 1;
+        let state = match self.story.get(MENU_STATE) {
+            0 | MAIN => {
+                // The question is the line just shown ("May I help you?",
+                // then "Something else?").
+                self.open_picker(picker::CHOICES, self.story.last_text as u16);
+                self.story.set(PICKER_ARG, 0);
+                2
+            }
+            2 => match result {
+                0 | 1 => {
+                    self.story.set(VAULT_MODE, result);
+                    say(self, if result == 0 { 3 } else { 0x0e });
+                    KIND
+                }
+                _ => CLOSE,
+            },
+            KIND => {
+                self.open_picker(picker::CHOICES, base + if take { 0x0e } else { 3 });
+                self.story.set(PICKER_ARG, 1);
+                4
+            }
+            4 => match result {
+                0 => ITEMS_CHECK,
+                1 => GOLD,
+                _ => {
+                    say(self, 1);
+                    MAIN
+                }
+            },
+            ITEMS_CHECK => {
+                let (vault, bag) = (self.vault_items().len(), self.bag.len());
+                let refusal = if take {
+                    (vault == 0).then_some(0x11).or((bag >= 20).then_some(0x12))
+                } else {
+                    (bag == 0).then_some(5).or((vault >= 40).then_some(6))
+                };
+                match refusal {
+                    Some(n) => {
+                        say(self, n);
+                        ELSE
+                    }
+                    None => {
+                        let prompt = if take { 0x10 } else { 4 };
+                        say(self, prompt);
+                        let kind = if take {
+                            picker::VAULT_ITEMS
+                        } else {
+                            picker::BAG_ITEMS
+                        };
+                        self.open_picker(kind, base + prompt);
+                        ITEM_PICK
+                    }
+                }
+            }
+            ITEM_PICK => {
+                let source = if take {
+                    self.vault_items()
+                } else {
+                    self.bag.clone()
+                };
+                match grouped(&source).get(usize::from(result)) {
+                    Some(&(id, held)) => {
+                        self.story.set(VAULT_ITEM, id as u8);
+                        let prompt = if take { 0x13 } else { 7 };
+                        say(self, prompt);
+                        self.open_number(base + prompt, 1, held as u32);
+                        COUNT
+                    }
+                    None => {
+                        say(self, if take { 0x0e } else { 3 });
+                        KIND
+                    }
+                }
+            }
+            COUNT => {
+                if result == 0xff {
+                    ITEMS_CHECK
+                } else {
+                    let n = self.picker_number().0 as usize;
+                    let id = usize::from(self.story.get(VAULT_ITEM));
+                    let mut vault = self.vault_items();
+                    if take && self.bag.len() + n > 20 {
+                        say(self, 0x14);
+                    } else if !take && vault.len() + n > 40 {
+                        say(self, 8);
+                    } else {
+                        // `$03` entries 7/6 take from / add to the bag one at a time.
+                        for _ in 0..n {
+                            let (from, to) = if take {
+                                (&mut vault, &mut self.bag)
+                            } else {
+                                (&mut self.bag, &mut vault)
+                            };
+                            if let Some(i) = from.iter().position(|&x| x == id) {
+                                from.remove(i);
+                                to.push(id);
+                            }
+                        }
+                        self.set_vault_items(&vault);
+                        say(self, if take { 0x15 } else { 9 });
+                    }
+                    AGAIN
+                }
+            }
+            AGAIN => ITEMS_CHECK,
+            GOLD => {
+                let (carried, stored) = (self.gold(), self.vault_gold());
+                if take && stored == 0 {
+                    say(self, 0x0f);
+                    ELSE
+                } else {
+                    let prompt = if take { 0x16 } else { 0x0a };
+                    say(self, prompt);
+                    self.open_number(base + prompt, 0, if take { stored } else { carried.max(1) });
+                    GOLD_AMOUNT
+                }
+            }
+            GOLD_AMOUNT => {
+                if result == 0xff {
+                    say(self, if take { 0x0e } else { 3 });
+                    KIND
+                } else {
+                    let amount = self.picker_number().0;
+                    let (carried, stored) = (self.gold(), self.vault_gold());
+                    let n = if take {
+                        if amount > stored {
+                            0x17
+                        } else if carried + amount >= 100_000 {
+                            0x18
+                        } else {
+                            self.set_word24(VAULT_GOLD, stored - amount);
+                            self.set_gold(carried + amount);
+                            0x19
+                        }
+                    } else if amount > carried {
+                        0x0b
+                    } else if stored + amount >= 1_000_000 {
+                        0x0c
+                    } else {
+                        self.set_gold(carried - amount);
+                        self.set_word24(VAULT_GOLD, stored + amount);
+                        0x0d
+                    };
+                    say(self, n);
+                    ELSE
+                }
+            }
+            ELSE => {
+                say(self, 1);
+                MAIN
+            }
+            _ => {
+                self.story.set(MENU_STATE, 0);
+                return true;
+            }
+        };
+        self.story.set(MENU_STATE, state);
+        false
     }
     /// `$12:$6842` (`$04` menu 9, text base `base`): pick a party monster
     /// (`$68DC` sub-states), confirm, then the script's naming screen
@@ -1670,10 +1946,44 @@ pub const RENAME_SLOT: u16 = 0xf32c;
 pub mod picker {
     /// The party (`C0D8` copy of `CA8E`–`CA90`).
     pub const PARTY: u8 = 1;
+    /// Fixed choices; [`super::PICKER_ARG`] picks the list ([`CHOICES`]).
+    pub const CHOICES: u8 = 2;
+    /// Distinct bag items by id with counts (`$09:$5199`, `D665`).
+    pub const BAG_ITEMS: u8 = 3;
+    /// Distinct Vault items by id with counts (`$09:$55AF`).
+    pub const VAULT_ITEMS: u8 = 4;
+    /// A number from 1 (or 0) to [`super::PICKER_MAX`], digit by digit
+    /// (`$434A`): up/down change the digit, left/right move between digits.
+    pub const NUMBER: u8 = 5;
+    /// The Vault's windows `$501B` and `$50B0`. Their labels are the port's;
+    /// the ROM draws them from window tiles.
+    pub const LISTS: [&[&str]; 2] = [&["STORE", "TAKE OUT", "QUIT"], &["ITEMS", "GOLD"]];
 }
+
+/// Native: the number being entered, its maximum and minimum (24-bit) and
+/// the selected digit (0 = ones).
+pub const PICKER_VALUE: u16 = 0xf330;
+pub const PICKER_MAX: u16 = 0xf333;
+pub const PICKER_MIN: u16 = 0xf339;
+pub const PICKER_DIGIT: u16 = 0xf336;
+/// Native: Vault direction (0 store, 1 take out) and the item picked.
+pub const VAULT_MODE: u16 = 0xf337;
+pub const VAULT_ITEM: u16 = 0xf338;
+/// `CA65`: the Vault's 40 item slots (`0`/`$FF` empty); `CA4E`: its gold.
+pub const VAULT_ITEMS: u16 = 0xca65;
+pub const VAULT_GOLD: u16 = 0xca4e;
 
 /// Native flag: event `$62` blanked the BG until `$63` redraws it.
 pub const BG_BLANK: u16 = 0xf320;
+
+/// Distinct item ids in id order with their counts (`$09:$5199`).
+pub fn grouped(items: &[usize]) -> Vec<(usize, usize)> {
+    let mut counts = std::collections::BTreeMap::new();
+    for &id in items {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    counts.into_iter().collect()
+}
 
 /// `$01:$4C58`: a monster's personality 0-26 from its physical, support and
 /// status tendencies (`CB25`, `CB26`, `CB28`), each `$C0`+ → 0, `$40`+ → 1,

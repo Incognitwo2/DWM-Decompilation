@@ -353,3 +353,69 @@ fn the_growth_limit_npc_reports_each_party_member() {
     );
     assert_eq!(texts.last(), Some(&0x8cd));
 }
+
+/// Runs a script to its end, answering text with A and the native picker
+/// with `keys` in order; returns the texts shown.
+fn drive(g: &mut Game, bank: usize, pc: u16, keys: &[i32]) -> Vec<usize> {
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = bank;
+    g.story.pc = pc;
+    let mut keys = keys.iter();
+    let mut texts = Vec::new();
+    for _ in 0..2000 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if !g.story.pages.is_empty() {
+            if texts.last() != Some(&g.story.last_text) || g.story.page == 0 {
+                texts.push(g.story.last_text);
+            }
+            g.story.set(0xf502, 200);
+            g.story_input(13);
+        } else if g.story.get(dwm_port::story::PICKER) != 0 {
+            let key = *keys.next().expect("picker keys run out");
+            g.story_input(key);
+        } else if !g.story.active {
+            assert!(keys.next().is_none(), "unused picker keys");
+            return texts;
+        } else {
+            g.run_story_word().unwrap();
+        }
+    }
+    panic!("the script did not finish: {texts:X?}");
+}
+
+#[test]
+fn the_vault_stores_and_returns_items_and_gold() {
+    // Map 15 `$0D:$6478`: `$04 2 $6A0`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(15, 5, 5);
+    settle(&mut g);
+    g.bag = vec![1, 1, 2];
+    g.set_gold(500);
+    const A: i32 = 13;
+    const B: i32 = 27;
+    const DOWN: i32 = 115;
+    const UP: i32 = 119;
+    const LEFT: i32 = 97;
+    let keys = [
+        A, A, A, UP, A, // STORE, ITEMS, Herb, 2 of them
+        B, B, // leave the list, then the ITEMS/GOLD window
+        A, DOWN, A, LEFT, LEFT, UP, UP, UP, A, // STORE, GOLD, 300
+        DOWN, A, A, A, A, // TAKE OUT, ITEMS, Herb, 1
+        B, B, DOWN, DOWN, A, // back out and QUIT
+    ];
+    let texts = drive(&mut g, 0x0d, 0x6478, &keys);
+    assert_eq!(g.vault_items(), vec![1]);
+    let mut bag = g.bag.clone();
+    bag.sort();
+    assert_eq!(bag, vec![1, 2]);
+    assert_eq!((g.gold(), g.vault_gold()), (200, 300));
+    for id in [0x6a9, 0x6ad, 0x6b5, 0x6a2] {
+        assert!(texts.contains(&id), "{id:X} in {texts:X?}");
+    }
+    // Saved with the story memory.
+    g.save_game();
+    let loaded = resume(&g);
+    assert_eq!((loaded.vault_items(), loaded.vault_gold()), (vec![1], 300));
+}

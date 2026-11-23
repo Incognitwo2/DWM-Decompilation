@@ -304,6 +304,15 @@ impl Canvas<'_> {
             for (row, line) in prompt.lines().take(2).enumerate() {
                 self.ui_text(8, 104 + row as i32 * 16, line);
             }
+            if g.story.get(crate::story::PICKER) == crate::story::picker::NUMBER {
+                let (value, digits, digit) = g.picker_number();
+                let text = format!("{value:0width$}", width = usize::from(digits));
+                self.window(0, 0, digits as i32 + 4, 5);
+                self.ui_text(16, 8, &text);
+                let x = 16 + (i32::from(digits) - 1 - i32::from(digit)) * 8;
+                self.ui_text(x, 20, "^");
+                return;
+            }
             let options = g.picker_options();
             let cursor = usize::from(g.story.get(crate::story::PICKER_CURSOR));
             let top = cursor.saturating_sub(4);
