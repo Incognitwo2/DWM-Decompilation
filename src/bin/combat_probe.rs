@@ -625,6 +625,20 @@ fn main() {
                     g.story.get(0xc191)
                 );
             }
+            // species tendency×4: event $2D 0 at map 6 ($0D:$4792).
+            "--chatter" => {
+                let mut g = dwm_port::game::Game::default();
+                g.story.enabled = true;
+                g.story.active = true;
+                g.story.bank = 0x0d;
+                g.story.pc = 0x4792;
+                let mut m = dwm_port::game::PartyMonster::from_enemy(1);
+                m.species = v[0] as usize;
+                m.tendencies = [v[1] as u8, v[2] as u8, v[3] as u8, v[4] as u8];
+                g.party.push(m);
+                g.run_story_word().expect("event word");
+                println!("{}", g.story.last_text);
+            }
             // rng d9cf level×n: event $5C at map 82 ($0F:$5A30).
             "--coliseum-reward" => {
                 let mut g = dwm_port::game::Game::default();

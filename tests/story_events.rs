@@ -148,3 +148,62 @@ fn the_starry_night_narration_blanks_the_field_until_event_63() {
     g.run_story_word().unwrap();
     assert_eq!(g.story.get(dwm_port::story::BG_BLANK), 0);
 }
+
+#[test]
+fn boss_fight_commands_mark_da09_and_only_the_gate_boss_runs_the_join() {
+    // $5A (`$04:$6D56`) and $5B (`$6D84`) write `DA09 = 3`; $05 writes 1.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(65, 5, 5);
+    settle(&mut g);
+    let at = |op: u8| {
+        dwm_port::data::ROM_SCRIPTS
+            .iter()
+            .find_map(|s| {
+                let bank = dwm_port::data::ROM_SCRIPT_BANKS[s.bank - 12];
+                (s.pc..0x7ffe)
+                    .step_by(2)
+                    .find(|&pc| {
+                        let i = usize::from(pc - 0x4000);
+                        bank.get(i..i + 2) == Some(&[op, 0xff][..])
+                    })
+                    .map(|pc| (s.bank, pc))
+            })
+            .unwrap()
+    };
+    for (op, da09) in [(0x5a, 3), (0x05, 1)] {
+        let (bank, pc) = at(op);
+        g.scene = Scene::Farm;
+        g.story.active = true;
+        g.story.bank = bank;
+        g.story.pc = pc;
+        g.run_story_word().unwrap();
+        assert_eq!(g.story.get(0xda09), da09, "{op:02X}");
+        assert_eq!(g.scripted_boss_fight(), da09 == 3);
+        assert_eq!(
+            g.story.get(dwm_port::story::GATE_BOSS_FIGHT),
+            u8::from(g.boss_encounter)
+        );
+    }
+}
+
+#[test]
+fn window_placement_commands_last_until_the_window_closes() {
+    // Map 9 script 11 `$6238`: `$3C` then the receptionist's text.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x6238;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(0xd8d8), 1);
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.forced_window_top(), Some(false));
+    assert_eq!(g.story.get(0xd8d8), 0);
+    g.story.pages.clear();
+    g.story_say(0x1c8);
+    assert_eq!(g.story.forced_window_top(), Some(false));
+    g.story.pc = 0x5d82; // map 9 script 0: `$06`
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.forced_window_top(), None);
+}

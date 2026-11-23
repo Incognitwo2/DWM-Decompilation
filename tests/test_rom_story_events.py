@@ -181,5 +181,36 @@ class RomStoryEventChecks(unittest.TestCase):
             cpu.run(word(rom,4,0x5620+op*2),60000)
             self.assertEqual(list(map(int,line.split())),[result['next'],cpu.mem[0xd8e1],result['cap']],(hex(op),party))
 
+    def test_party_chatter_matches_the_original_handlers(self):
+        # $04:$6093 with its two far calls run as the ROM does: $03 entry 1
+        # copies the species record (byte 0, the family, to DA33) and $01
+        # entry 7 ($4C58) folds three tendency bytes into a personality.
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        self.assertEqual(word(rom,0x0d,0x4792),0xff2d)
+        probe=Path(os.environ.get('DWM_COMBAT_PROBE',ROOT/'target/debug/combat-probe'))
+        if not probe.exists():self.skipTest('Run make check to build the native probe')
+        levels=(0,0x3f,0x40,0x80,0xbf,0xc0,0xff)
+        cases=[(species,(t0,(t0*7)&255,t2,t3)) for species in range(0,221,11)
+               for t0 in levels for t2 in levels[::2] for t3 in levels[1::2]]
+        run=subprocess.run([str(probe),'--chatter'],capture_output=True,text=True,check=True,
+            input=''.join(' '.join(map(str,[s,*t]))+'\n' for s,t in cases))
+        for (species,tendencies),line in zip(cases,run.stdout.splitlines(),strict=True):
+            cpu=LeafCpu(rom,4);base=0xcac1
+            cpu.mem[0xca8d]=1;cpu.mem[0xca8e]=0;cpu.mem[base]=2;cpu.mem[base+9]=species
+            # Record +$64..+$67 (CB25..CB28): physical, support, evasion, status.
+            t=tendencies;cpu.mem[0xcb25:0xcb29]=bytes([t[0],t[2],t[3],t[1]])
+            def far(c):
+                hl=c.pair(2)
+                if hl==0x0301:
+                    c.mem[0xda33]=rom[3*0x4000+0x4461-0x4000+c.mem[0xda31]*0x2b]
+                elif hl==0x0107:
+                    sub=LeafCpu(rom,1);sub.mem[0xc000:]=c.mem[0xc000:]
+                    sub.reg[2]=c.reg[2];sub.run(0x4c58);c.reg[2]=sub.reg[2]
+                else:raise AssertionError(hex(hl))
+            cpu.stubs.update({0x10:far,0x71ef:lambda c:c.set_pair(0,word(rom,0x0d,0x4792+2*c.word(0xd8d5)))})
+            cpu.set_word(0xd8d5,0);cpu.run(0x6093,60000)
+            self.assertTrue(cpu.mem[0xd8d7]&2)
+            self.assertEqual(int(line),cpu.word(0xd8d9),(species,tendencies))
+
 if __name__=='__main__':
     unittest.main()

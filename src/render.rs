@@ -297,7 +297,8 @@ impl Canvas<'_> {
             return;
         }
         if let Some(page) = g.story.pages.get(g.story.page) {
-            let y = if g.player_y % 8 >= 5 { 0 } else { 96 };
+            let top = g.story.forced_window_top().unwrap_or(g.player_y % 8 >= 5);
+            let y = if top { 0 } else { 96 };
             self.window(0, y, 20, 6);
             let mut remaining = g.story.dialogue_visible();
             for (row, line) in page.lines().take(2).enumerate() {

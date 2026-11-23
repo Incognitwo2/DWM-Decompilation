@@ -24,7 +24,7 @@ all jump targets (including those of the branch ops listed here).
 | `$00`/`$01` | `$5711`/`$5740` | jump if flag clear/set | verified (translation) |
 | `$02`/`$03` | `$576F`/`$5788` | clear/set flag | verified (translation) |
 | `$04` | `$57A1` | open menu `arg0` (`C8EF`), text base `arg1` | approximated: menus 0 shop, 3 storage, 4 arena, 5/6 breeding, 15 naming. **Missing:** 2 Vault (map 15), 7 (map 12), 8 Library (map 18), 9 Monster Namer (map 26), `$A` Medal Man (map 22), `$B` (map 9), `$D` Travelers' Gate list (map 3); they answer as if cancelled |
-| `$05`/`$5A` | `$57EB`/`$6D56` | fight enemy `arg` (`DA09` 1 / 3) | approximated: `DA09 = 3` (`$50:$654D` sets `C8ED = $0E`) is not modelled |
+| `$05`/`$5A` | `$57EB`/`$6D56` | fight enemy `arg` (`DA02` = 0, `DA03`; `DA09` 1 / 3) | verified (translation): `DA09` is written, `Game::scripted_boss_fight()` reads it during the scripted fight, and `GATE_BOSS_FIGHT` marks the gate's own boss for the join. Pending: `$5A` passing `boss = true` once the join at `game.rs:1140` keys on `GATE_BOSS_FIGHT`; the battle rules keyed on `DA09` (no escape, `$50:$654D` music `C8ED = $0E`) are battle-side |
 | `$06`/`$07`/`$08` | `$5819`/`$5824`/`$5842` | close/open the text window (`C8EB` bit 0, `C915` state) / no-op | approximated: the port closes the window after every text; the ROM keeps it open until `$06` |
 | `$09`/`$4D` | `$5843`/`$68BA` | wait `arg` ticks (every 8th frame / every frame) | verified |
 | `$0A`/`$0B`/`$1A`/`$1B` | `$5860`… | move actor by delta (waiting / queued) | approximated: bedroom route deltas are replaced at three addresses |
@@ -52,7 +52,7 @@ all jump targets (including those of the branch ops listed here).
 | `$29` | `$5F9A` | gift enemy `arg` to the farm | verified (`test_rom_creation.py`) |
 | `$2A` | `$5FDB` | give item | verified (translation) |
 | `$2B` | `$6002` | jump if a level-10+ monster has a fixed name | unused by any script |
-| `$2D` | `$6093` | party-monster chatter: a line from `$60F4[$03:$01 class]` indexed by `$01:$07` | **missing** (map 6 scripts 2–4 say nothing) |
+| `$2D` | `$6093` | party-monster chatter: table `$60F4[family]` (`$03:$4461` byte 0), index = personality (`$01:$4C58`: `CB25`×9 + `CB26`×3 + `CB28`, each `$C0`+/`$40`+/else → 0/1/2) | **verified** (oracle runs `$6093`, `$03` entry 1 and `$01:$4C58`) |
 | `$2E` | `$61E0` | rock-paper-scissors: Goopi's hand for game `arg`, round `D9DF` (`$620D`) | **verified** (oracle; five-round test) |
 | `$30`/`$32` | `$6253`/`$62DD` | jump if party HP ≥ 100 / species `$AF` | unused by any script |
 | `$31` | `$62AB` | jump if ≥ 100 species ever owned | **verified** (oracle) |
@@ -63,20 +63,20 @@ all jump targets (including those of the branch ops listed here).
 | `$38` | `$643F` | jump if party slot knows a Call skill (`$84`–`$87`) | **verified** (oracle) |
 | `$39` | `$64A7` | open text `arg` | verified (translation) |
 | `$3A` | `$64C2` | hatch the egg (`$16` entry 4) and show the newborn | approximated: native in `breeding.rs` (`pay_and_hatch`) |
-| `$3C`/`$3D` | `$6618`/`$6620` | set `D8D8` bit 0 / 1 before a text | **missing**; consumers `$01:$4247`, `$06:$61B7`, `$06:$685E` not yet decoded |
+| `$3C`/`$3D` | `$6618`/`$6620` | next text window at the bottom / top (`D8D8` bits 0/1, consumed by `$06:$685E`; otherwise bottom when Terry's screen Y < `$50`) | verified (translation; `tests/story_events.rs`): kept until `$06` or the script ends. Maps 8 and `$5D` (`FFD3 = 0`) are not special-cased |
 | `$3F` | `$6632` | `C180` = species name of party slot 0 | verified (translation) |
 | `$40` | `$6646` | jump if a roster monster is species `arg0` | **verified** (oracle) |
 | `$41`/`$4B` | `$669D`/`$6898` | play music (saving the old one) / restore | verified |
 | `$42` | `$66BD` | NPC breeding partner | verified |
 | `$43`/`$4E`/`$4F` | `$6723`/`$68D7`/`$690B` | save / return to position | approximated |
-| `$44` | `$676F` | turn a follower to the hero and say its text | **missing** (maps 6, 30, 31) |
+| `$44` | `$676F` | after an NPC's breeding: the NPC (`C902`, from `$42`) faces Terry and says text base (`C8F0`) + 9 | approximated: the native NPC breeding in `breeding.rs` ends with that line in place; the ROM returns from the shrine first |
 | `$45` | `$67B1` | restore the party from `CAB9` | **verified** (translation): `$02:$5DC4`'s stash before the throne room epilogue is ported too (`Game::stash_party`; the monsters wait at the front of the farm), so map 0's `CAB9 = 1` branch (`$0C:$4524`) now works |
 | `$46`/`$65` | `$67FD`/`$71D2` | wait for effect objects `DDB4…`/`DD80…` | approximated (no wait; the effects are not drawn) |
 | `$4C` | `$68A1` | wait for a direction key | approximated |
-| `$50` | `$6957` | follower 0 faces the hero | **missing** (map 9; that path is native breeding dialogue) |
+| `$50` | `$6957` | follower 0 faces away from Terry | approximated: only on map 9's native breeding paths; follower facing is not modelled |
 | `$51` | `$696C` | `C180` = species owned, `D8E1` = bracket (`$699D`) | **verified** (oracle) |
 | `$52`–`$59` | `$69A9`–`$6BDF` | gate NPC events (`npc.rs`, owned by the gate work) | see gate checklist |
-| `$5B` | `$6D84` | op `$20`'s formation fight with `DA09 = 3` | approximated (`DA09` not modelled) |
+| `$5B` | `$6D84` | op `$20`'s formation fight with `DA09 = 3` | verified (translation): `DA09` as for `$5A` |
 | `$5C`/`$5D` | `$6D93`/`$6F64` | coliseum rerun: count `D9CF`, three teams for the party's max level (`$6EB3`, generator in `gates.rs`), reward `$6F44`/`$6F54`[roll & 15] / pay `D9D0` into the bag | **verified** (oracle for `$5C`; `tests/story_events.rs` runs the payout and rerun) |
 | `$5E` | `$6F89` | `D951 = 7`, clear `C0D8` | approximated (no clear) |
 | `$5F` | `$6F9B` | jump if party slot is at its level cap; `C180` name, `C190` cap | **verified** (oracle) |

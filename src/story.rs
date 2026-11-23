@@ -55,7 +55,24 @@ impl Story {
         })
     }
 
+    /// Where the text window opens: `Some(true)` at the top, `Some(false)`
+    /// at the bottom, `None` by Terry's height (`$06:$6858`).
+    pub fn forced_window_top(&self) -> Option<bool> {
+        match self.get(WINDOW_PLACEMENT) {
+            1 => Some(false),
+            2 => Some(true),
+            _ => None,
+        }
+    }
+
     pub(crate) fn start_dialogue(&mut self, text: &str, choice: bool) {
+        // `$06:$685E`: opening the window consumes `D8D8` bits 0/1; the
+        // placement lasts until the window closes (op `$06`, script end).
+        let forced = self.get(0xd8d8);
+        if forced & 3 != 0 {
+            self.set(WINDOW_PLACEMENT, if forced & 1 != 0 { 1 } else { 2 });
+            self.set(0xd8d8, forced & !3);
+        }
         self.pages = dialogue_pages(text);
         self.page = 0;
         self.choice = choice;
@@ -667,6 +684,7 @@ impl Game {
         let word = self.story.fetch()?;
         if word == 0xffff {
             self.story.active = false;
+            self.story.set(WINDOW_PLACEMENT, 0);
 
             self.save_game();
             return Ok(());
@@ -726,10 +744,17 @@ impl Game {
                     self.story.set(0xc83c, 0);
                 }
             },
+            // $04:$57EB/$6D56: one enemy (`DA02` = 0, `DA03`); `DA09` is 1,
+            // or 3 for the boss fights of op `$5A`.
             5 | 0x5a => {
-                let boss = self.story.map == self.gate_config().boss_map_type
+                let gate_boss = self.story.map == self.gate_config().boss_map_type
                     && a[0] as usize == self.gate_boss().fight_eid;
-                self.start_battle(Some(a[0] as usize), boss);
+                self.story.set(GATE_BOSS_FIGHT, u8::from(gate_boss));
+                self.story.set(0xda02, 0);
+                self.story.set(0xda03, a[0] as u8);
+                self.story.set(0xda04, (a[0] >> 8) as u8);
+                self.story.set(0xda09, if op == 5 { 1 } else { 3 });
+                self.start_battle(Some(a[0] as usize), gate_boss);
                 self.open_encounter(false);
                 self.story.services = true;
             }
@@ -741,7 +766,9 @@ impl Game {
                     self.party.remove(slot);
                 }
             }
-            6 | 7 | 8 | 0x16 => {}
+            // $04:$5819 closes the text window.
+            6 => self.story.set(WINDOW_PLACEMENT, 0),
+            7 | 8 | 0x16 => {}
             0x24 => {
                 let bytes = ROM_SCRIPT_BANKS[self.story.bank - 12];
                 let mut p = usize::from(a[0].checked_sub(0x4000).ok_or("Invalid tile patch")?);
@@ -918,6 +945,8 @@ impl Game {
                 if self.rom_room == Some(93) {
                     self.start_arena_match();
                 } else {
+                    self.story.set(GATE_BOSS_FIGHT, 0);
+                    self.story.set(0xda09, 1);
                     self.start_scripted_formation();
                 }
             }
@@ -987,7 +1016,20 @@ impl Game {
                     self.story.pc = a[1];
                 }
             }
-            0x2d | 0x30 | 0x32 => {}
+            // $04:$6093: a party monster's chatter. The family (`$03`
+            // entry 1, `DA33`) picks a table at `$60F4`; the personality
+            // (`$01:$4C58`) indexes it.
+            0x2d => {
+                if let Some(m) = self.party.get(actor) {
+                    let family = ROM_SPECIES_FAMILIES.get(m.species).copied().unwrap_or(0);
+                    let at = 0x60f4 + u16::from(family) * 2;
+                    let table = u16::from_le_bytes([event_byte(at), event_byte(at + 1)]);
+                    let at = table + u16::from(personality(&m.tendencies)) * 2;
+                    let text = u16::from_le_bytes([event_byte(at), event_byte(at + 1)]);
+                    self.story_say(usize::from(text));
+                }
+            }
+            0x30 | 0x32 => {}
             // $04:$6415: chest D9CF[arg] into the first free bag slot; its
             // name ($08xx) goes to the C180 buffer that text code $F9 prints.
             0x37 => {
@@ -1008,6 +1050,8 @@ impl Game {
                 self.story.set(0xda02, 0);
                 self.story.set(0xda03, eid as u8);
                 self.story.set(0xda04, (eid >> 8) as u8);
+                self.story.set(0xda09, 1);
+                self.story.set(GATE_BOSS_FIGHT, 0);
                 self.start_battle(Some(usize::from(eid)), false);
                 self.open_encounter(false);
                 self.story.services = true;
@@ -1026,7 +1070,11 @@ impl Game {
                 self.story.set(0xc180, 0x05);
                 self.story.set(0xc181, kind);
             }
-            0x3a | 0x3c | 0x3d => {}
+            // $04:$6618/$6620: the next text window opens at the bottom
+            // (`D8D8` bit 0) or the top (bit 1) whatever Terry's position.
+            0x3c => self.story.set(0xd8d8, self.story.get(0xd8d8) | 1),
+            0x3d => self.story.set(0xd8d8, self.story.get(0xd8d8) | 2),
+            0x3a => {}
             0x3e => {
                 self.story.set(
                     0xf310,
@@ -1155,7 +1203,11 @@ impl Game {
                 self.story.set(0xd8e1, bracket);
             }
             // $04:$6D84: op $20's formation fight with `DA09 = 3`.
-            0x5b => self.start_scripted_formation(),
+            0x5b => {
+                self.story.set(GATE_BOSS_FIGHT, 0);
+                self.story.set(0xda09, 3);
+                self.start_scripted_formation();
+            }
             // $04:$6D93: another coliseum run. Count it in `D9CF` (unless
             // bit 7), draw three teams for the party's highest level
             // (`$6EB3`), then the next reward from `$6F44`, or `$6F54` from
@@ -1266,6 +1318,12 @@ impl Game {
             self.party = self.reserve.drain(..count).collect();
         }
     }
+    /// `DA09 = 3`: the current fight was started by op `$5A` or `$5B`
+    /// (bosses). Every ROM battle start rewrites `DA09` (wild ones to 0), so
+    /// it only counts while the scripted fight (`services`) is running.
+    pub fn scripted_boss_fight(&self) -> bool {
+        self.story.services && self.story.get(0xda09) == 3
+    }
     /// `$CA94`: species ever owned. `$04:$62AB` and `$696C` count its first
     /// `$F0` bits, which cover every species.
     pub fn owned_species_count(&self) -> usize {
@@ -1331,8 +1389,28 @@ impl Game {
     }
 }
 
+/// Native flag: the scripted fight is the gate's own boss (map
+/// `boss_map_type`, enemy `fight_eid`), whose win runs the boss join.
+pub const GATE_BOSS_FIGHT: u16 = 0xf321;
+
+/// Native: the open text window's placement, latched from `D8D8`
+/// (0 automatic, 1 bottom, 2 top).
+pub const WINDOW_PLACEMENT: u16 = 0xf322;
+
 /// Native flag: event `$62` blanked the BG until `$63` redraws it.
 pub const BG_BLANK: u16 = 0xf320;
+
+/// `$01:$4C58`: a monster's personality 0-26 from its physical, support and
+/// status tendencies (`CB25`, `CB26`, `CB28`), each `$C0`+ → 0, `$40`+ → 1,
+/// else 2.
+pub fn personality(tendencies: &[u8; 4]) -> u8 {
+    let class = |t: u8| match t {
+        0xc0.. => 0,
+        0x40.. => 1,
+        _ => 2,
+    };
+    class(tendencies[0]) * 9 + class(tendencies[2]) * 3 + class(tendencies[1])
+}
 
 /// A byte of bank `$04`, which holds the event handlers and their tables.
 fn event_byte(address: u16) -> u8 {
