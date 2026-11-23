@@ -767,6 +767,12 @@ impl Game {
                         self.story.pc = address;
                     }
                 }
+                // `$0A:$6095`: egg evaluation and blessing (map 12).
+                7 => {
+                    if !self.egg_service_step(a[1]) {
+                        self.story.pc = address;
+                    }
+                }
                 // `$09:$4EF9`: the Vault.
                 2 => {
                     if !self.vault_step(a[1]) {
@@ -1412,6 +1418,12 @@ impl Game {
                     .collect()
             }
             picker::NUMBER => vec![self.picker_number().0.to_string()],
+            picker::EGGS => self
+                .egg_slots()
+                .into_iter()
+                .filter_map(|i| self.party.iter().chain(&self.reserve).nth(i))
+                .map(|m| m.display_name().to_string())
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1510,6 +1522,205 @@ impl Game {
             }
             _ => {}
         }
+    }
+    /// Roster indices (party, then farm) of the unhatched eggs (`$0A:$621C`).
+    pub fn egg_slots(&self) -> Vec<usize> {
+        self.party
+            .iter()
+            .chain(&self.reserve)
+            .enumerate()
+            .filter(|(_, m)| m.egg)
+            .map(|(i, _)| i)
+            .collect()
+    }
+    fn roster_mut(&mut self, index: usize) -> Option<&mut PartyMonster> {
+        let party = self.party.len();
+        if index < party {
+            self.party.get_mut(index)
+        } else {
+            self.reserve.get_mut(index - party)
+        }
+    }
+    /// `$0A:$6095` (`$04` menu 7, text base `base`): the egg service.
+    /// EVALUATE costs 20 G and reports, in order, the stat total (`+7`–`+9`
+    /// from 120/420/1020), the skill-line candidates (`+$A`–`+$C` from
+    /// 10/15/20), the level cap (`+$D` below 30, `+$E` below 40, none below
+    /// 50, `+$F` below 80, else `+$10`), the resistance sum against the
+    /// species row (`+$11` lower, `+$12` higher, 8-bit sums), and the gender.
+    /// BLESS costs plus × 50 + 100 G (at most 99999) and flips the gender
+    /// (`CACC` bit 0). The ROM marks an evaluated egg (`+$63 = 2`); the
+    /// port keeps one egg flag.
+    fn egg_service_step(&mut self, base: u16) -> bool {
+        const MAIN: u8 = 1;
+        const E_PICK: u8 = 3;
+        const E_CONFIRM: u8 = 4;
+        const E_STATS: u8 = 5;
+        const E_SKILLS: u8 = 6;
+        const E_GROWTH: u8 = 7;
+        const E_RESIST: u8 = 8;
+        const E_GENDER: u8 = 9;
+        const E_DONE: u8 = 10;
+        const B_PICK: u8 = 11;
+        const B_CONFIRM: u8 = 12;
+        const B_DONE: u8 = 13;
+        const ELSE: u8 = 14;
+        const CLOSE: u8 = 15;
+        let say = |g: &mut Self, n: u16| g.story_say(usize::from(base + n));
+        let ask = |g: &mut Self, n: u16| {
+            g.story_say(usize::from(base + n));
+            g.story.choice = true;
+            g.story.answer = 0;
+        };
+        let result = self.story.get(PICKER_RESULT);
+        let egg = usize::from(self.story.get(VAULT_ITEM));
+        let monster = self.party.iter().chain(&self.reserve).nth(egg).cloned();
+        let price = monster
+            .as_ref()
+            .map_or(100, |m| (m.plus.max(0) as u32 * 50 + 100).min(99_999));
+        let state = match self.story.get(MENU_STATE) {
+            0 | MAIN => {
+                self.open_picker(picker::CHOICES, self.story.last_text as u16);
+                self.story.set(PICKER_ARG, 2);
+                2
+            }
+            2 => {
+                let eggs = !self.egg_slots().is_empty();
+                match result {
+                    0 | 1 if !eggs => {
+                        say(self, if result == 0 { 4 } else { 0x17 });
+                        MAIN
+                    }
+                    0 | 1 => {
+                        let prompt = if result == 0 { 3 } else { 0x16 };
+                        say(self, prompt);
+                        self.open_picker(picker::EGGS, base + prompt);
+                        if result == 0 { E_PICK } else { B_PICK }
+                    }
+                    _ => CLOSE,
+                }
+            }
+            E_PICK | B_PICK => match self.egg_slots().get(usize::from(result)) {
+                None => {
+                    say(self, 1);
+                    MAIN
+                }
+                Some(&slot) => {
+                    self.story.set(VAULT_ITEM, slot as u8);
+                    if self.story.get(MENU_STATE) == E_PICK {
+                        ask(self, 5);
+                        E_CONFIRM
+                    } else {
+                        let price = self
+                            .party
+                            .iter()
+                            .chain(&self.reserve)
+                            .nth(slot)
+                            .map_or(100, |m| (m.plus.max(0) as u32 * 50 + 100).min(99_999));
+                        self.set_word24(0xc181, price);
+                        self.story.set(0xc180, 0x01);
+                        ask(self, 0x18);
+                        B_CONFIRM
+                    }
+                }
+            },
+            E_CONFIRM | B_CONFIRM => {
+                let evaluate = self.story.get(MENU_STATE) == E_CONFIRM;
+                let cost = if evaluate { 20 } else { price };
+                if self.story.get(0xc83c) != 0 {
+                    let prompt = if evaluate { 3 } else { 0x16 };
+                    say(self, prompt);
+                    self.open_picker(picker::EGGS, base + prompt);
+                    if evaluate { E_PICK } else { B_PICK }
+                } else if self.gold() < cost {
+                    say(self, 0x1c);
+                    ELSE
+                } else {
+                    self.set_gold(self.gold() - cost);
+                    if evaluate {
+                        say(self, 6);
+                        E_STATS
+                    } else {
+                        if let Some(m) = self.roster_mut(egg) {
+                            m.female = !m.female;
+                        }
+                        say(self, 0x1a);
+                        B_DONE
+                    }
+                }
+            }
+            E_STATS => {
+                if let Some(m) = &monster {
+                    let total: i32 = m.stats.values().iter().sum();
+                    match total {
+                        1020.. => say(self, 9),
+                        420.. => say(self, 8),
+                        120.. => say(self, 7),
+                        _ => {}
+                    }
+                }
+                E_SKILLS
+            }
+            E_SKILLS => {
+                if let Some(m) = &monster {
+                    let list = m
+                        .skill_candidates
+                        .unwrap_or_else(|| crate::breeding::default_candidates(m));
+                    match list.iter().filter(|&&c| c != 0xff).count() {
+                        20.. => say(self, 0x0c),
+                        15.. => say(self, 0x0b),
+                        10.. => say(self, 0x0a),
+                        _ => {}
+                    }
+                }
+                E_GROWTH
+            }
+            E_GROWTH => {
+                if let Some(m) = &monster {
+                    match m.max_level {
+                        ..30 => say(self, 0x0d),
+                        30..40 => say(self, 0x0e),
+                        40..50 => {}
+                        50..80 => say(self, 0x0f),
+                        _ => say(self, 0x10),
+                    }
+                }
+                E_RESIST
+            }
+            E_RESIST => {
+                if let Some(m) = &monster {
+                    let row = species(m.species).resistances;
+                    let sum = |r: &[u8; 27]| r.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+                    let (own, base_sum) = (sum(&m.resistances.unwrap_or(row)), sum(&row));
+                    if own != base_sum {
+                        say(self, if own < base_sum { 0x11 } else { 0x12 });
+                    }
+                }
+                E_GENDER
+            }
+            E_GENDER => {
+                let female = monster.as_ref().is_some_and(|m| m.female);
+                say(self, if female { 0x14 } else { 0x13 });
+                E_DONE
+            }
+            E_DONE => {
+                say(self, 0x15);
+                ELSE
+            }
+            B_DONE => {
+                say(self, 0x1b);
+                ELSE
+            }
+            ELSE => {
+                say(self, 1);
+                MAIN
+            }
+            _ => {
+                self.story.set(MENU_STATE, 0);
+                return true;
+            }
+        };
+        self.story.set(MENU_STATE, state);
+        false
     }
     /// The Vault's items (`CA65`, 40 slots).
     pub fn vault_items(&self) -> Vec<usize> {
@@ -1957,7 +2168,14 @@ pub mod picker {
     pub const NUMBER: u8 = 5;
     /// The Vault's windows `$501B` and `$50B0`. Their labels are the port's;
     /// the ROM draws them from window tiles.
-    pub const LISTS: [&[&str]; 2] = [&["STORE", "TAKE OUT", "QUIT"], &["ITEMS", "GOLD"]];
+    pub const LISTS: [&[&str]; 3] = [
+        &["STORE", "TAKE OUT", "QUIT"],
+        &["ITEMS", "GOLD"],
+        // `$0A:$6186`: the egg service's window.
+        &["EVALUATE", "BLESS", "QUIT"],
+    ];
+    /// Unhatched eggs among the party and farm (roster `+$63` ≠ 0).
+    pub const EGGS: u8 = 6;
 }
 
 /// Native: the number being entered, its maximum and minimum (24-bit) and

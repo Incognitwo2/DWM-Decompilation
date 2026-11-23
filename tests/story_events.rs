@@ -419,3 +419,35 @@ fn the_vault_stores_and_returns_items_and_gold() {
     let loaded = resume(&g);
     assert_eq!((loaded.vault_items(), loaded.vault_gold()), (vec![1], 300));
 }
+
+#[test]
+fn the_egg_service_evaluates_and_blesses_an_egg() {
+    // Map 12 `$0D:$6250`: `$04 7 $750`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    let mut egg = monster(0, &[]);
+    egg.egg = true;
+    egg.female = false;
+    egg.plus = 2;
+    egg.max_level = 45;
+    g.reserve.push(egg);
+    g.set_gold(300);
+    const A: i32 = 13;
+    const DOWN: i32 = 115;
+    let keys = [A, A, DOWN, A, A, DOWN, DOWN, A];
+    let texts = drive(&mut g, 0x0d, 0x6250, &keys);
+    // Evaluation: 20 G, the report, then the gender ("A boy?!") and $765.
+    for id in [0x755, 0x756, 0x763, 0x765] {
+        assert!(texts.contains(&id), "{id:X} in {texts:X?}");
+    }
+    // Cap 45 says nothing about growth.
+    assert!(
+        !texts.iter().any(|t| (0x75d..=0x760).contains(t)),
+        "{texts:X?}"
+    );
+    // Blessing: plus 2 costs 200 G and flips the gender.
+    assert!(texts.contains(&0x768) && texts.contains(&0x76a) && texts.contains(&0x76b));
+    assert_eq!(g.gold(), 300 - 20 - 200);
+    assert!(g.reserve.last().unwrap().female);
+    assert!(g.reserve.last().unwrap().egg);
+}
