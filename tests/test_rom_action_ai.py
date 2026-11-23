@@ -356,6 +356,54 @@ class RomActionAiChecks(unittest.TestCase):
         for label, want, got in zip(labels, expected, actual):
             self.assertEqual(got, want, f'handler/skill={label[:2]} case={label[2]}')
 
+    def test_first_opponent_loops_ignore_later_opponents(self):
+        """`$4E36`, `$6BCB` and `$44A7` (via `$4C41`) never advance their slot.
+
+        Changing the second and third opponents leaves the ROM's verdict alone,
+        and the port agrees on every case."""
+        rng = random.Random(0x4E36)
+        by_group = {}
+        for skill in range(218):
+            by_group.setdefault(record(self.rom, skill, 1) >> 4, []).append(skill)
+        rows, expected, labels = [], [], []
+        for handler, skills in ((0x4E36, (0x03, 0x4F, 0x60)), (0x6BCB, (0x80,)),
+                                (0x4C41, (0x49, 0x4C, 0xD6))):
+            seen = set()
+            for n in range(40):
+                case = random_case(rng, by_group)
+                case = case[:2] + (2,) + case[3:6] + ((3, 3),) + case[7:]
+                slots = case[8]
+                foe = (case[0] & 4) ^ 4
+                skill = rng.choice(skills)
+                verdicts = set()
+                for later in range(2):
+                    for c in (foe + 1, foe + 2):
+                        entry = slots[c]
+                        if later:
+                            # Alive, with the removable states and the family
+                            # the slayer wants.
+                            entry[0] = 2 | (entry[0] & 0xC) | rng.randrange(10) << 4
+                            entry[2][1 + rng.randrange(2)] |= 0x0C
+                        else:
+                            entry[0] = (entry[0] & ~3) | (n & 1)
+                            entry[2] = [0] * 8
+                    rows.append(flatten(case, []) + [1, skill, handler])
+                    want = original_scripts(self.rom, case, [[handler]], 1, skill)
+                    expected.append(want)
+                    verdicts.add(want)
+                    labels.append((hex(handler), hex(skill), later))
+                self.assertEqual(len(verdicts), 1, f'{hex(handler)} {hex(skill)} {case}')
+                seen.update(verdicts)
+            # The first opponent still decides: both verdicts occur.
+            self.assertGreater(len(seen), 1, hex(handler))
+        run = subprocess.run([str(self.probe), '--ai-script'],
+                             input=''.join(' '.join(map(str, r)) + '\n' for r in rows),
+                             capture_output=True, text=True, check=True)
+        actual = [tuple(map(int, line.split())) for line in run.stdout.splitlines()]
+        self.assertEqual(len(actual), len(rows))
+        for label, want, got in zip(labels, expected, actual):
+            self.assertEqual(got, want, f'handler/skill/later={label}')
+
     def test_group_scripts_match_original_bytes(self):
         rng = random.Random(0x7865)
         by_group = {}
