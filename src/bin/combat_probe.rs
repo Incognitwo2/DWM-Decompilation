@@ -53,6 +53,27 @@ fn main() {
                 game.story.set(0xc935, v[0] as u8);
                 println!("{}", game.gate_pool_index());
             }
+            "--coliseum" => {
+                // seed, then up to three party levels (0 = empty slot).
+                let mut game = dwm_port::game::Game::default();
+                game.party = v[1..4]
+                    .iter()
+                    .filter(|&&l| l > 0)
+                    .map(|&level| dwm_port::game::PartyMonster {
+                        level,
+                        ..Default::default()
+                    })
+                    .collect();
+                game.set_rom_rng(dwm_port::rng::RomRng { state: v[0] as u16 });
+                game.open_coliseum();
+                let ram = [0xc899..=0xc89a, 0xd9cd..=0xd9d6, 0xd9d9..=0xd9de]
+                    .into_iter()
+                    .chain([0xda02..=0xda08, 0xd7ca..=0xd7cf])
+                    .flatten()
+                    .map(|a| game.story.get(a).to_string())
+                    .collect::<Vec<_>>();
+                println!("{}", ram.join(" "));
+            }
             "--gate-floor" => {
                 use dwm_port::{gates::*, rng::RomRng};
                 let mut game = dwm_port::game::Game::default();

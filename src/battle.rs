@@ -2955,6 +2955,7 @@ impl Game {
             self.finish_arena_match(false, result);
             return;
         }
+        self.coliseum_battle_end(false);
         self.wipe_out(result);
     }
     /// The party is wiped out: `$50:$6559` in the story, else the native

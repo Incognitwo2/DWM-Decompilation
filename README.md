@@ -125,8 +125,10 @@ produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate
 entry. The wandering NPC walks as in the ROM. It is a master who challenges
 you with its original script: a three-monster battle scaled to your party's
 levels, then the script's rewards for a win or penalties for a loss.
-Treasure, rare-chest, priest, shop and maze special rooms open as in the ROM.
-Forest, coliseum and conveyor rooms still become maze floors. Empty floor
+Treasure, rare-chest, priest, shop, maze, conveyor and coliseum special rooms
+open as in the ROM. The coliseum's three teams follow the original generator
+(oracle-checked); its reward events `$5C`/`$5D` belong to the story work. The
+forest still becomes a maze floor. Empty floor
 objects are Mimics and start the ROM's Mimic battle. Gate rooms drain the
 encounter counter like maze floors (`$16:$6F05`), Repellent stops encounters
 until the next map, and damage floors take the ROM's HP per step. Conveyor

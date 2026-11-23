@@ -431,6 +431,15 @@ impl Canvas<'_> {
                     (id, false)
                 }
             }
+            // `D7CA` + 2k holds sprite `$F0` + k: the coliseum's teams in room
+            // `$52`. The native arena keeps its monsters at `$F790` instead.
+            0xf1..=0xf3 if g.rom_room == Some(0x52) => {
+                let at = 0xd7ca + (npc.sprite - 0xf0) as u16 * 2;
+                if g.story.get(at + 1) == 0 {
+                    return;
+                }
+                (usize::from(g.story.get(at)).saturating_sub(16), true)
+            }
             0xf1..=0xf3 => {
                 let at = 0xf790 + (npc.sprite - 0xf1) as u16 * 2;
                 let id = usize::from(u16::from_le_bytes([g.story.get(at), g.story.get(at + 1)]));

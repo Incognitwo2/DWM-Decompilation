@@ -1143,6 +1143,7 @@ impl Game {
                 self.dungeon_depth = 1;
                 self.boss_encounter = false;
             }
+            self.coliseum_battle_end(true);
             self.scene = Scene::Message;
             self.return_scene = Scene::Farm;
             self.save_game();

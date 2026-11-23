@@ -267,6 +267,9 @@ impl Game {
                 self.story.set(0xd9cf + i as u16, item);
             }
         }
+        if room.kind == 5 {
+            self.open_coliseum();
+        }
         self.visit_rom_room(room.map, room.x, room.y);
         self.seed_encounter_counter();
         self.clear_gate_npc();
@@ -401,6 +404,106 @@ impl Game {
         true
     }
 }
+/// `$16:$5E38`/`$04:$6EB3`: the coliseum team for a party level. The
+/// thresholds 4, 10, 16 ... 46 pick a base and range; each of the three ids is
+/// `base + C899 % range` after a `$12D0` step (`$5EC9`, `$1DFB`).
+pub fn coliseum_team(rng: &mut RomRng, level: u8) -> [usize; 3] {
+    const BANDS: [(u8, u8, u8); 8] = [
+        (4, 0x02, 9),
+        (10, 0x0d, 0x12),
+        (16, 0x21, 0x12),
+        (22, 0x39, 0x12),
+        (28, 0x51, 0x12),
+        (34, 0x69, 0x12),
+        (40, 0x81, 0x12),
+        (46, 0x9d, 0x12),
+    ];
+    let (base, range) = BANDS
+        .iter()
+        .find(|b| level < b.0)
+        .map_or((0xb5, 0x12), |b| (b.1, b.2));
+    std::array::from_fn(|_| usize::from(base + rng.next_high() % range))
+}
+impl Game {
+    /// `$16:$5D2E`: no wins or reward yet, three teams for the party's
+    /// average level, and the first match next (`D9CD` = 0).
+    pub fn open_coliseum(&mut self) {
+        self.story.set(0xd9cf, 0);
+        self.story.set(0xd9d0, 0);
+        self.store_coliseum_teams(self.coliseum_average_level());
+        self.story.set(0xd9cd, 0);
+    }
+    /// `$16:$5E91`: the party's summed levels over its size (`$1E0D`).
+    pub fn coliseum_average_level(&self) -> u8 {
+        let n = self.party.len().max(1) as i32;
+        let sum: i32 = self.party.iter().map(|m| m.level.clamp(0, 255)).sum();
+        (sum / n) as u8
+    }
+    /// The three `coliseum_team` calls in ROM order: the second match's team
+    /// to `D9D1`, the third's to `D9D9`, the first's to `DA02`-`DA08` with its
+    /// room sprites. Also used by event `$5C` with the highest level.
+    pub fn store_coliseum_teams(&mut self, level: u8) {
+        let mut rng = self.rom_rng();
+        let second = coliseum_team(&mut rng, level);
+        let third = coliseum_team(&mut rng, level);
+        let first = coliseum_team(&mut rng, level);
+        self.set_rom_rng(rng);
+        for (at, team) in [(0xd9d1, second), (0xd9d9, third)] {
+            for (i, &id) in team.iter().enumerate() {
+                let [low, high] = (id as u16).to_le_bytes();
+                self.story.set(at + 2 * i as u16, low);
+                self.story.set(at + 1 + 2 * i as u16, high);
+            }
+        }
+        self.load_coliseum_match(first);
+    }
+    /// `DA02` = 2 and `DA03`-`DA08` for the fight, and `$5DC6`'s `D7CA`
+    /// records: species + `$10` (`$14:$01` → `DA18`) and flag 1 for each.
+    fn load_coliseum_match(&mut self, team: [usize; 3]) {
+        self.story.set(0xda02, 2);
+        for (i, &id) in team.iter().enumerate() {
+            let [low, high] = (id as u16).to_le_bytes();
+            self.story.set(0xda03 + 2 * i as u16, low);
+            self.story.set(0xda04 + 2 * i as u16, high);
+            let species = ENEMIES.get(id).map_or(0, |e| e.species_id);
+            self.story
+                .set(0xd7ca + 2 * i as u16, (species + 0x10) as u8);
+            self.story.set(0xd7cb + 2 * i as u16, 1);
+        }
+    }
+    /// `$50:$64E7` → `$67AE` after any battle in room `$52`: `D9CD` moves to
+    /// the next match and its team (`D9D1`, then `D9D9`) is loaded, or to 3
+    /// after the third. A win reloads the room so its script 0 reruns.
+    pub fn coliseum_battle_end(&mut self, won: bool) {
+        if self.rom_room != Some(0x52) || self.story.get(0xc969) != 0 {
+            return;
+        }
+        let word = |g: &Game, at: u16| {
+            usize::from(u16::from_le_bytes([g.story.get(at), g.story.get(at + 1)]))
+        };
+        let next = |g: &Game, at: u16| std::array::from_fn(|i| word(g, at + 2 * i as u16));
+        match self.story.get(0xd9cd) {
+            0 => {
+                self.story.set(0xd9cd, 1);
+                self.load_coliseum_match(next(self, 0xd9d1));
+            }
+            1 => {
+                self.story.set(0xd9cd, 2);
+                self.load_coliseum_match(next(self, 0xd9d9));
+            }
+            _ => {
+                self.story.set(0xd9cd, 3);
+                for i in 0..3 {
+                    self.story.set(0xd7ca + 2 * i, 0xff);
+                    self.story.set(0xd7cb + 2 * i, 0);
+                }
+            }
+        }
+        if won && self.story.enabled {
+            self.visit_rom_room(0x52, self.player_x, self.player_y);
+        }
+    }
+}
 /// A `$16:$5C32` special room: map, spawn metatile and `D9CF` chest contents.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecialRoom {
@@ -411,9 +514,9 @@ pub struct SpecialRoom {
     pub chests: Option<[u8; 8]>,
 }
 impl SpecialRoom {
-    /// The forest (rooms 97-100), coliseum teams and conveyor belts are not ported.
+    /// The forest (kind 2: room `$53` and rooms 97-100) is not ported.
     pub fn supported(&self) -> bool {
-        matches!(self.kind, 0 | 1 | 3 | 4 | 6)
+        self.kind != 2
     }
 }
 /// `$5C1C` and handlers `$5C42`-`$5F4C`. Rooms with three layouts choose by

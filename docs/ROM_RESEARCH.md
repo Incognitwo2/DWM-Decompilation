@@ -1389,6 +1389,32 @@ Natively: the flicker is skipped and the NPC is removed; the merchant loop
 steps the RNG once per gift where the ROM's idle frames step it an unknown
 number of times; and `$1C`'s other effects in these scripts wait 32 frames.
 
+## Gate coliseum (special-room kind 5, room `$52`)
+
+- `$16:$5D2E` clears `D9CF` (wins) and `D9D0` (reward), then calls `$5E38`
+  three times. `$5E38` averages the party's levels (`$5E91`, `+$CB0C` per
+  `$95`-byte roster slot, divided by `$1E0D`). Below 4/10/16/22/28/34/40/46
+  it picks (base, range) `$02`/9, `$0D`/18, `$21`, `$39`, `$51`, `$69`, `$81`,
+  `$9D`, else `$B5` (all /18), and `$5EC9` draws each of three ids as base +
+  `C899 % range` after a `$12D0` step. The first two teams go to `D9D1` and
+  `D9D9` (matches 2 and 3), the third stays in `DA03`-`DA08` (`DA02` = 2) for
+  match 1. `$5DC6` writes `D7CA`/`D7CC`/`D7CE` = species (`$14:$01` → `DA18`) +
+  `$10` with flag 1; room NPC sprites `$F0`-`$F2` draw them. Spawn `(6, 6)`,
+  `D9CD` = 0. `tests/test_rom_coliseum.py` runs `$5D2E` unchanged, with only
+  the far call stubbed, and compares every byte.
+- Map 82 script 0 branches on `D9CD`: texts `$09FE`/`$09F3` (first match,
+  `D9CF` = 0 or not), `$09FD`, `$09FC`, then op `$20` fights `DA03`…. At 3 it
+  gives `D9D0` (op `$5D`) if set, offers the next reward (op `$5C`, `$09F0`),
+  and rewarps to `$52` on yes.
+- After every battle in room `$52`, `$50:$64E7` calls `$67AE`: `D7CA` is reset,
+  then `D9CD` 0 → 1 loads `D9D1`, 1 → 2 loads `D9D9`, else `D9CD` = 3. `C8EA`
+  bit 7 is cleared, so the map reloads fully and script 0 reruns. A loss then
+  takes `$6559` (wipe-out).
+- Op `$5C` (`$04:$6D93`) increments `D9CF` unless bit 7 is set and
+  regenerates the teams through its own copy `$6EB3`, which uses the highest
+  party level instead of the average. It then picks `D9D0` = `$6F44[C899 & 15]`
+  (`$6F54` once `D9CF` ≥ 9). Op `$5D` puts `D9D0` in the first free bag slot.
+
 ## Gate step passes (`$01:$53AF`)
 
 Each new cell runs, in order: floor objects (`$5A66`/`$5A29`/`$5A4D`), the

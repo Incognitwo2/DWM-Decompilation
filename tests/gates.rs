@@ -600,3 +600,97 @@ fn conveyor_belts_carry_terry_until_the_belt_ends() {
     g.story.set(0xc969, 1);
     assert_eq!(g.conveyor_at(x, y), None);
 }
+
+#[test]
+fn the_coliseum_fights_its_three_teams_in_turn() {
+    use dwm_port::{gates::special_room, rng::RomRng};
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.rom_room = Some(35);
+    let gate = (1..GATE_FLOOR_CONFIGS.len())
+        .find(|&i| FLOOR_TYPE_SELECTION2[GATE_FLOOR_CONFIGS[i].floor_type2][5] != 0)
+        .expect("a gate with coliseum rooms");
+    g.enter_gate(gate);
+    let config = *g.gate_config();
+    let seed = (0..=u16::MAX)
+        .find(|&s| {
+            s >> 8 & 0x10 != 0
+                && special_room(
+                    &mut RomRng { state: s },
+                    config.floor_type2,
+                    config.floor_type3,
+                )
+                .kind
+                    == 5
+        })
+        .unwrap();
+    g.dungeon_depth = 2;
+    g.set_rom_rng(RomRng { state: seed });
+    g.advance_gate_floor();
+    assert_eq!(g.rom_room, Some(0x52));
+    assert_eq!(g.story.get(0xd9cd), 0);
+    let word =
+        |g: &Game, at: u16| usize::from(g.story.get(at)) | usize::from(g.story.get(at + 1)) << 8;
+    let second = [word(&g, 0xd9d1), word(&g, 0xd9d3), word(&g, 0xd9d5)];
+    // Script 0 announces the first match and op $20 starts it.
+    let mut shown = String::new();
+    for _ in 0..4000 {
+        g.tick_story();
+        if !g.story.pages.is_empty() {
+            shown += &g.story.pages.join(" ");
+            g.handle_key(13);
+        }
+        if g.scene != Scene::Farm {
+            break;
+        }
+    }
+    assert!(shown.contains("coliseum"), "{shown}");
+    assert_ne!(g.scene, Scene::Farm, "{:?}", g.story.error);
+    assert_eq!(g.opponent_count(), 3);
+    let first = [word(&g, 0xda03), word(&g, 0xda05), word(&g, 0xda07)];
+    assert_eq!((0..3).map(|i| g.opponent(i).id).collect::<Vec<_>>(), first);
+    // A win moves to the second match and reloads the room.
+    for i in 0..3 {
+        g.set_who_hp(dwm_port::skill_effects::Who::Enemy(i), 0);
+    }
+    let mut text = String::new();
+    g.complete_win(&mut text);
+    assert_eq!(g.story.get(0xd9cd), 1);
+    assert_eq!(
+        [word(&g, 0xda03), word(&g, 0xda05), word(&g, 0xda07)],
+        second
+    );
+    let species = ENEMIES[second[0]].species_id + 0x10;
+    assert_eq!(
+        (g.story.get(0xd7ca), g.story.get(0xd7cb)),
+        (species as u8, 1)
+    );
+    assert_eq!(g.rom_room, Some(0x52));
+    assert_eq!(g.return_scene, Scene::Farm);
+    for _ in 0..2000 {
+        if g.scene != Scene::Message {
+            break;
+        }
+        g.tick_story();
+        g.handle_key(13);
+    }
+    assert_eq!(g.scene, Scene::Farm, "{}", g.battle_message);
+    let mut shown = String::new();
+    for _ in 0..4000 {
+        g.tick_story();
+        if !g.story.pages.is_empty() {
+            shown += &g.story.pages.join(" ");
+            g.handle_key(13);
+        }
+        if g.scene != Scene::Farm {
+            break;
+        }
+    }
+    assert!(shown.contains("second"), "{shown}");
+    assert_eq!(g.opponent(0).id, second[0]);
+    // Two more ends of battle finish the run (`D9CD` = 3).
+    g.coliseum_battle_end(true);
+    g.coliseum_battle_end(true);
+    assert_eq!(g.story.get(0xd9cd), 3);
+    assert_eq!(g.story.get(0xd7cb), 0);
+}
