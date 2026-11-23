@@ -149,8 +149,12 @@ intro dialogue choices before they are considered walking input.
 
 Choose commands for each living party member, then the round resolves using
 ROM-derived agility keys. Enemies can act before slower party members. Commands,
-items, and skills are checked again when their action arrives. Multi-enemy turns
-and the original separate hero-item action remain open.
+items, and skills are checked again when their action arrives. ITEM is the
+hero's own action (battle slot 3, `$50:$4FBB`): choosing it marks every monster
+still to be ordered as ordered (`$5697`), so CHARGE/MIXED/CAUTIOUS monsters act
+on their own and COMMAND monsters attack (`$57:$6F9E`). The hero has no AGL
+(`$DC09` stays 0, raised to 1 by `$58:$5662`) and no item is a priority action,
+so its key is 2 and it acts after every monster with an equal key.
 
 Run `make check` for native gameplay regression checks. They cover maze
 reachability, save/load and legacy migration, party rounds, field recovery,
@@ -410,9 +414,10 @@ remaining approximations.
 `tools/extract_items.py` reads 44 twelve-byte records at `$03:$71DA` and names
 from `$41:$48E7`. Native item behavior uses their field powers, consumption
 percentages, and stat caps; supported battle items use skill records indexed by
-`item_id + $AF`. Press I to open the bag and select a target. Effective battle
-item use consumes the current monster's turn in the native round model; the
-original game's separate hero item action remains to be ported.
+`item_id + $AF`. Press I to open the bag and select a target. In battle the hero
+uses the item in its own turn while the monsters act. Orders given earlier in
+the round are kept, a native allowance: the ROM asks for ITEM before any
+monster's order.
 
 Ground loot uses the active gate’s decoded item-count and cumulative item tables.
 Story floors also select gold from the original ground-object probabilities.

@@ -581,6 +581,8 @@ pub struct Game {
     /// `$DB76`: rounds begun this battle; a surprise opening round is 0.
     pub battle_round: u8,
     pub planned_actions: [PlannedAction; 3],
+    /// The hero's item (`$50:$4FBB`, battle slot 3), taken in its own turn.
+    pub hero_action: PlannedAction,
     /// `$DB42` tendency flags of the party monster whose action is executing.
     pub acting_flags: u8,
     /// `$DB42` flags of every party slot during round resolution.
@@ -672,6 +674,7 @@ impl Default for Game {
             round_acted: 0,
             battle_round: 0,
             planned_actions: [PlannedAction::default(); 3],
+            hero_action: PlannedAction::default(),
             acting_flags: 0,
             party_round_flags: [0; 3],
             enemy_wards: Wards::default(),

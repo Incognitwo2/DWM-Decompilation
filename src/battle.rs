@@ -1426,11 +1426,7 @@ impl Game {
         let valid_food = feeding && self.enemy_hp > 0;
         let staff = staff_target;
         if battle && !self.resolving_round && (id <= 12 || valid_food || staff) {
-            self.submit_battle_action(PlannedAction {
-                kind: ActionKind::Item,
-                id,
-                target,
-            });
+            self.submit_hero_item(id, target);
             return;
         }
         if staff && self.opponent(target).hp > 0 {
@@ -2036,6 +2032,42 @@ impl Game {
             self.submit_battle_action(tactic_action);
         }
     }
+    /// ITEM (`$50:$4FBB`): the hero uses `id` in its own turn (slot 3), and
+    /// `$5697` marks every monster ordered (`$DD13`). Monsters under CHARGE,
+    /// MIXED or CAUTIOUS act on their own; under COMMAND `$57:$6F9E` attacks.
+    /// Orders already given this round are kept (a native allowance: the ROM
+    /// asks for ITEM before any monster).
+    pub fn submit_hero_item(&mut self, id: usize, target: usize) {
+        self.hero_action = PlannedAction {
+            kind: ActionKind::Item,
+            id,
+            target,
+        };
+        self.in_skill_menu = false;
+        self.in_target_menu = false;
+        self.tactic_menu = None;
+        let foe = self.current_opponent();
+        for i in 0..self.party.len().min(3) {
+            if self.party[i].hp == 0 || self.round_acted & (1 << i) != 0 {
+                continue;
+            }
+            self.planned_actions[i] = if self.party[i].tactic == rules::TACTIC_COMMAND as u8 {
+                PlannedAction {
+                    kind: ActionKind::Fight,
+                    id: 255,
+                    target: if self.story.get(0xf7f2) != 0 { foe } else { i },
+                }
+            } else {
+                PlannedAction {
+                    kind: ActionKind::Tactic,
+                    id: 255,
+                    target: 0,
+                }
+            };
+            self.round_acted |= 1 << i;
+        }
+        self.resolve_battle_round();
+    }
     pub fn submit_battle_action(&mut self, action: PlannedAction) {
         if self.active_index >= self.party.len() || self.party[self.active_index].hp == 0 {
             return;
@@ -2351,6 +2383,15 @@ impl Game {
                 i,
             ));
         }
+        // `$58:$5504` walks slots 0-7: the hero (slot 3) has no AGL
+        // (`$DC09` stays 0, clamped to 1 by `$5662`), so its item keys at 2.
+        if self.hero_action.kind == ActionKind::Item {
+            let word = self.rng.word();
+            keys.push((
+                rules::turn_order_key(0, 0xaf + self.hero_action.id, word),
+                3,
+            ));
+        }
         for slot in self.living_opponents() {
             self.select_opponent(slot);
             let skill = enemy_skills[slot];
@@ -2373,13 +2414,25 @@ impl Game {
         let mut ended = false;
         self.battle_anim.clear();
         for (_, actor) in keys {
-            if actor < 4 && self.party[actor].hp == 0 {
+            if actor < 3 && self.party[actor].hp == 0 {
                 continue;
             }
             self.last_round_order.push(actor);
             self.scene = Scene::Battle;
             self.return_scene = Scene::Battle;
-            if actor >= 4 {
+            if actor == 3 {
+                let action = std::mem::take(&mut self.hero_action);
+                let (party_hp, foe_hp) = self.battle_hp_snapshot();
+                self.battle_message.clear();
+                if let Some(slot) = self.bag.iter().position(|&id| id == action.id) {
+                    self.use_field_item(slot, action.target);
+                } else {
+                    self.battle_message = "THAT ITEM IS NO LONGER IN THE BAG.".into();
+                }
+                self.queue_hit_animations(None, false, summary.len(), &party_hp, &foe_hp);
+                summary.push_str(&self.battle_message);
+                summary.push(' ');
+            } else if actor >= 4 {
                 let slot = actor - 4;
                 if self.opponent(slot).hp == 0 {
                     continue;
@@ -2556,6 +2609,7 @@ impl Game {
             ended = self.battle_ended();
         }
         self.planned_actions = [PlannedAction::default(); 3];
+        self.hero_action = PlannedAction::default();
         self.party_round_flags = [0; 3];
         self.round_acted = 0;
         self.in_skill_menu = false;

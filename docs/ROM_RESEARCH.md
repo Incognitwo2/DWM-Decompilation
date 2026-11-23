@@ -215,7 +215,8 @@ message subject. `$58:$591E` is the food-message path, not the score update.
 
 Native victory now runs the join decision and records caught history. Feeding
 is available from ITEMS. Food status eligibility, all other score writers,
-full creation state, and original hero-item turn scheduling still need matching.
+and full creation state still need matching. The hero's items take battle slot 3
+(key 2 after `$5662`'s AGL clamp; see README).
 Normal stat updates do not automatically imply a join-score change: the calls
 to `$52:$5BD1` must be traced in context (HP healing, MP healing, and cures).
 
@@ -232,7 +233,7 @@ enemy command, then sorts keys descending. Equal keys retain slot order.
 Conditions and resources are rechecked on execution; victory, escape, or defeat
 cancels the remaining actions. Status timers tick once at round end. Item plans
 store item IDs so prior consumption cannot invalidate bag indices. This is still
-a native scheduler: original hero-item slots, exact RNG
+a native scheduler: exact RNG
 sequencing, and the original sorter's unusual extra-pair behavior are not ported.
 
 DEF movers `$52:$5DFC/$5E3E` and AGL movers `$5EB4/$5F08` operate on current

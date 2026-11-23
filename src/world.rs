@@ -164,6 +164,7 @@ impl Game {
         self.battle_round = 0;
         self.tactic_menu = None;
         self.planned_actions = [PlannedAction::default(); 3];
+        self.hero_action = PlannedAction::default();
         self.last_round_order.clear();
         self.recruitment_score = 10;
         self.enemy_id = if let Some(id) = forced {

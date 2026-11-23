@@ -441,6 +441,8 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.party[0].hp = 999;
     g.enter_dungeon();
     g.start_battle(Some(2), false);
+    // The monster sleeps, so the opponent survives to eat every meal.
+    g.party[0].ailments = Ailments::from_legacy(1, 99);
     g.bag = vec![23, 19];
     g.handle_key(b'i'.into());
     g.handle_key(13);
@@ -576,35 +578,37 @@ fn queued_rounds_resume_and_order_by_agility() {
     );
 }
 #[test]
-fn queued_items_follow_ids_and_cannot_duplicate_the_last_item() {
+fn the_hero_item_takes_its_own_turn_after_the_monsters() {
     let (mut g, _dir) = new_game();
     g.party.push(g.party[0].clone());
     for m in &mut g.party {
         m.stats.hp = 999;
         m.hp = 1;
+        m.tactic = dwm_port::combat_rules::TACTIC_COMMAND as u8;
     }
     g.enter_dungeon();
     g.start_battle(Some(2), false);
+    g.first_round = 2;
     g.enemy_ailments = Ailments::from_legacy(1, 5);
-    g.party[0].battle_agility = 511;
-    g.party[1].battle_agility = 1;
+    g.enemy_hp = g.enemy().stats.hp;
+    g.party[0].stats.attack = 1;
+    g.party[1].stats.attack = 1;
     g.bag = vec![1, 2];
     g.return_scene = Scene::Battle;
-    g.use_field_item(0, 0);
-    g.use_field_item(1, 1);
-    assert!(g.bag.is_empty());
-    assert!(g.party.iter().all(|m| m.hp > 1));
-    dismiss(&mut g);
-    for m in &mut g.party {
-        m.hp = 1;
-    }
-    g.bag = vec![1];
-    g.use_field_item(0, 0);
     g.use_field_item(0, 1);
-    assert!(g.bag.is_empty());
-    assert!(g.party[0].hp > 1);
-    assert_eq!(g.party[1].hp, 1);
-    assert!(g.battle_message.contains("NO LONGER IN THE BAG"));
+    // `$50:$5697`: both monsters were ordered too (COMMAND attacks), and
+    // the hero (slot 3, key 2) acts after them.
+    assert_eq!(g.bag, vec![2]);
+    assert!(g.party[1].hp > 1);
+    let party: Vec<usize> = g
+        .last_round_order
+        .iter()
+        .copied()
+        .filter(|&a| a < 4)
+        .collect();
+    assert_eq!(party.len(), 3, "{:?}", g.last_round_order);
+    assert_eq!(party[2], 3, "{:?}", g.last_round_order);
+    assert_eq!(g.hero_action.kind, ActionKind::None);
 }
 #[test]
 fn victory_and_defeat_cancel_pending_actions() {

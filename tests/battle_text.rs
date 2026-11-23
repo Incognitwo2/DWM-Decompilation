@@ -521,13 +521,18 @@ fn staffs_strike_through_the_spell_ladder() {
     g.scene = Scene::Battle;
     g.return_scene = Scene::Battle;
     g.bag = vec![24, 37, 26];
+    // The monster sleeps, so the hero's staffs are the party's only hits.
+    g.party[0].ailments = Ailments::from_legacy(1, 99);
+    // Once woken it attacks under COMMAND, never the third opponent.
+    g.party[0].tactic = dwm_port::combat_rules::TACTIC_COMMAND as u8;
     g.use_field_item(0, 0);
     let text = g.battle_message.clone();
     assert!(
         text.contains("USES BOLTSTAFF! THE BOLT BURSTS OUT OF THE STAFF!"),
         "{text}"
     );
-    assert_eq!(text.matches("TAKES").count(), 3, "{text}");
+    let staff = &text[text.find("USES BOLTSTAFF").unwrap()..];
+    assert_eq!(staff.matches("TAKES").count(), 3, "{text}");
     let hurt: Vec<i32> = (0..3)
         .map(|slot| {
             g.select_opponent(slot);
@@ -550,7 +555,7 @@ fn staffs_strike_through_the_spell_ladder() {
     g.return_scene = Scene::Battle;
     g.use_field_item(fire, 1);
     let after: Vec<i32> = (0..3).map(|s| g.opponent(s).hp).collect();
-    assert_eq!(before[0], after[0]);
+    // Slot 0 may also take the monster's own attack in the hero's round.
     assert!(
         after[1] < before[1],
         "FireStaff strikes the chosen opponent"
