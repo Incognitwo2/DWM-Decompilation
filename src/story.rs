@@ -222,7 +222,8 @@ impl Game {
     }
     pub fn story_say(&mut self, id: usize) {
         if let Some(text) = ROM_TEXTS.iter().find(|t| t.id == id) {
-            let mut subjects = self.text_subjects().into_iter();
+            let mut subjects = self.text_subjects();
+            let slots = text.subjects;
             let fallback = self
                 .party
                 .first()
@@ -238,7 +239,15 @@ impl Game {
                     if i == 0 {
                         part.to_string()
                     } else {
-                        subjects.next().unwrap_or_else(|| fallback.to_string()) + part
+                        // The placeholder's own buffer, else (a buffer the
+                        // port has not filled) the next one in order.
+                        let own = slots
+                            .get(i - 1)
+                            .and_then(|&n| subjects.get_mut(usize::from(n / 16)))
+                            .and_then(Option::take);
+                        own.or_else(|| subjects.iter_mut().find_map(Option::take))
+                            .unwrap_or_else(|| fallback.to_string())
+                            + part
                     }
                 })
                 .collect::<String>();
@@ -734,6 +743,13 @@ impl Game {
                     self.scene = Scene::Storage;
                     self.return_scene = Scene::Farm;
                 }
+                // `$12:$6AFE`: the Medal Man, one state per text; the
+                // command repeats until the menu closes.
+                10 => {
+                    if !self.medal_man_step(a[1]) {
+                        self.story.pc = address;
+                    }
+                }
                 6 => self.open_breeding(Scene::Farm),
                 5 => {
                     let eid = usize::from(self.story.get(0xc8f7))
@@ -754,7 +770,9 @@ impl Game {
                 self.story.set(0xda03, a[0] as u8);
                 self.story.set(0xda04, (a[0] >> 8) as u8);
                 self.story.set(0xda09, if op == 5 { 1 } else { 3 });
-                self.start_battle(Some(a[0] as usize), gate_boss);
+                // Boss rules (no escape, `DB73`) for every `$5A` fight; only
+                // the gate's own boss runs the join (`GATE_BOSS_FIGHT`).
+                self.start_battle(Some(a[0] as usize), op == 0x5a || gate_boss);
                 self.open_encounter(false);
                 self.story.services = true;
             }
@@ -1207,6 +1225,7 @@ impl Game {
                 self.story.set(GATE_BOSS_FIGHT, 0);
                 self.story.set(0xda09, 3);
                 self.start_scripted_formation();
+                self.boss_encounter = true;
             }
             // $04:$6D93: another coliseum run. Count it in `D9CF` (unless
             // bit 7), draw three teams for the party's highest level
@@ -1318,6 +1337,99 @@ impl Game {
             self.party = self.reserve.drain(..count).collect();
         }
     }
+    /// One state of `$12:$6AFE` (`$04` menu `$A`, text base `base`): takes
+    /// every TinyMedal from the bag into the total `C903` (capped at 999),
+    /// then gives the next egg (`D9E1`, flag `$50 + n`) once the total
+    /// reaches its price. Returns true when the menu closes.
+    fn medal_man_step(&mut self, base: u16) -> bool {
+        const TINY_MEDAL: usize = 0x1e;
+        // `$6D29`: price and prize (ZapBird, Trumpeter, Spikerous, Metabble).
+        const PRIZES: [(u16, usize); 4] = [(13, 0x150), (18, 0x151), (25, 0x153), (30, 0x154)];
+        let total = u16::from_le_bytes([self.story.get(0xc903), self.story.get(0xc904)]);
+        let prize = usize::from(self.story.get(0xd9e1));
+        let next = PRIZES.get(prize).copied();
+        let say = |g: &mut Self, n: u16| g.story_say(usize::from(base + n));
+        let number = |g: &mut Self, at: u16, n: u16| {
+            g.story.set(at, 0x01);
+            g.story.set(at + 1, n as u8);
+            g.story.set(at + 2, (n >> 8) as u8);
+            g.story.set(at + 3, 0);
+        };
+        let state = match self.story.get(MEDAL_MAN_STATE) {
+            0 => {
+                let handed = self.bag.iter().filter(|&&i| i == TINY_MEDAL).count() as u16;
+                self.bag.retain(|&i| i != TINY_MEDAL);
+                self.story.set(MEDALS_HANDED, handed as u8);
+                if handed > 0 {
+                    let total = (total + handed).min(999);
+                    self.story.set(0xc903, total as u8);
+                    self.story.set(0xc904, (total >> 8) as u8);
+                    say(self, if next.is_some() { 1 } else { 15 });
+                }
+                1
+            }
+            1 => {
+                number(self, 0xc180, total);
+                match next {
+                    None => {
+                        let handed = u16::from(self.story.get(MEDALS_HANDED));
+                        if handed > 0 {
+                            number(self, 0xc180, handed);
+                            say(self, 0x10);
+                        }
+                        4
+                    }
+                    Some((price, _)) => {
+                        number(self, 0xc190, price);
+                        if total >= price {
+                            say(self, 2);
+                            2
+                        } else {
+                            4
+                        }
+                    }
+                }
+            }
+            2 => {
+                let (_, eid) = next.unwrap_or(PRIZES[0]);
+                if self.party.len() + self.reserve.len() >= 20 || !self.give_story_monster(eid) {
+                    say(self, 0x0b);
+                    5
+                } else {
+                    // `$6C33`: roster `+$63` = 1, an egg waiting at the farm.
+                    if let Some(m) = self.reserve.last_mut() {
+                        m.egg = true;
+                    }
+                    self.story.set_flag(0x50 + prize as u16, true);
+                    self.story.set(0xd9e1, prize as u8 + 1);
+                    3
+                }
+            }
+            3 => {
+                say(self, 2 + prize as u16);
+                5
+            }
+            4 => {
+                number(self, 0xc180, total);
+                match next {
+                    None => say(self, 0x11),
+                    Some((price, eid)) => {
+                        number(self, 0xc190, price);
+                        self.story.set(0xc1a0, 0x05);
+                        self.story.set(0xc1a1, ENEMIES[eid].species_id as u8);
+                        say(self, 0x0c);
+                    }
+                }
+                5
+            }
+            _ => {
+                self.story.set(MEDAL_MAN_STATE, 0);
+                return true;
+            }
+        };
+        self.story.set(MEDAL_MAN_STATE, state);
+        false
+    }
     /// `DA09 = 3`: the current fight was started by op `$5A` or `$5B`
     /// (bosses). Every ROM battle start rewrites `DA09` (wild ones to 0), so
     /// it only counts while the scripted fight (`services`) is running.
@@ -1396,6 +1508,11 @@ pub const GATE_BOSS_FIGHT: u16 = 0xf321;
 /// Native: the open text window's placement, latched from `D8D8`
 /// (0 automatic, 1 bottom, 2 top).
 pub const WINDOW_PLACEMENT: u16 = 0xf322;
+
+/// Native: the Medal Man's menu state (`C905` in the ROM, which the port's
+/// screen effects use) and the medals handed this visit (`C907`).
+pub const MEDAL_MAN_STATE: u16 = 0xf323;
+pub const MEDALS_HANDED: u16 = 0xf324;
 
 /// Native flag: event `$62` blanked the BG until `$63` redraws it.
 pub const BG_BLANK: u16 = 0xf320;

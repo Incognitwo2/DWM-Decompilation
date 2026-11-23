@@ -594,9 +594,11 @@ impl Game {
         }
     }
     /// Names in the `C180`/`C190` buffers that text code `$F9` prints, in order.
-    pub fn text_subjects(&mut self) -> Vec<String> {
-        let mut names = Vec::new();
-        for at in [0xc180u16, 0xc190] {
+    /// The subject buffers `C180`/`C190`/`C1A0`/`C1B0` (text `$F9 n`,
+    /// `n` = offset from `C180`), each consumed when read.
+    pub fn text_subjects(&mut self) -> [Option<String>; 4] {
+        let mut names = [None, None, None, None];
+        for (slot, at) in [0xc180u16, 0xc190, 0xc1a0, 0xc1b0].into_iter().enumerate() {
             let kind = self.story.get(at);
             let value = |g: &Self, i: u16| g.story.get(at + i);
             let name = match kind {
@@ -621,10 +623,10 @@ impl Game {
                     .map(|s| s.to_string()),
                 _ => None,
             };
-            if let Some(name) = name {
-                names.push(name);
+            if name.is_some() {
                 self.story.set(at, 0);
             }
+            names[slot] = name;
         }
         names
     }
