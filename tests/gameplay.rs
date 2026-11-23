@@ -889,6 +889,8 @@ fn keyboard_gate_to_boss_to_farm_loop() {
     g.enemy_hp = 1;
     g.enemy_ailments = Ailments::from_legacy(1, 5);
     g.enemy_battle_agility = 1;
+    // FIGHT, then COMMAND (the default tactic) attacks.
+    g.handle_key(13);
     g.handle_key(13);
     assert_eq!(g.return_scene, Scene::Farm);
     assert_eq!(g.dungeon_depth, 1);

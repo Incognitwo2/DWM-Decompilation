@@ -1026,6 +1026,40 @@ impl Canvas<'_> {
                 }
             }
         }
+        if let Some(menu) = g.tactic_menu {
+            match menu.each {
+                // `$50:$6F1A`: 8x5 at tile row 9; native labels for the
+                // runtime-drawn options.
+                None => {
+                    self.window(0, 72, 8, 5);
+                    for (row, label) in ["ALL", "EACH"].iter().enumerate() {
+                        let y = 80 + row as i32 * 16;
+                        self.ui_text(16, y, *label);
+                        if menu.cursor == row {
+                            self.ui_text(8, y, ">");
+                        }
+                    }
+                }
+                // `$50:$6F60`: 11x9 at tile row 9, from text `$0B00`.
+                Some(each) => {
+                    self.window(0, 72, 11, 9);
+                    for (row, label) in ["CHARGE", "MIXED", "CAUTIOUS", "COMMAND"]
+                        .iter()
+                        .enumerate()
+                    {
+                        let y = 80 + row as i32 * 16;
+                        self.ui_text(16, y, *label);
+                        if menu.cursor == row {
+                            self.ui_text(8, y, ">");
+                        }
+                    }
+                    if each && let Some(m) = g.party.get(g.active_index) {
+                        self.window(88, 72, 9, 3);
+                        self.ui_text(96, 80, truncate(m.display_name(), 7));
+                    }
+                }
+            }
+        }
         if g.story.get(0xf7f0) != 0 {
             self.window(0, 96, 20, 6);
             self.ui_text(8, 104, "WHICH ENEMY?");

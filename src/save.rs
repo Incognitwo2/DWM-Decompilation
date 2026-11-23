@@ -364,6 +364,19 @@ impl Game {
             }
             s.push('\n');
         }
+        // Optional tactics trailer (record byte 2 bits 4-7): the tactic and
+        // the last one other than COMMAND. Saves without it load COMMAND.
+        let command = crate::combat_rules::TACTIC_COMMAND as u8;
+        if roster
+            .iter()
+            .any(|m| m.tactic != command || m.last_plan != 0)
+        {
+            s.push_str("TACTICS");
+            for m in &roster {
+                write!(s, " {} {}", m.tactic, m.last_plan).unwrap();
+            }
+            s.push('\n');
+        }
         s
     }
     pub fn save_game(&self) {
@@ -591,6 +604,7 @@ impl Game {
                     1 => ActionKind::Skill,
                     2 => ActionKind::Item,
                     3 => ActionKind::Run,
+                    4 => ActionKind::Tactic,
                     255 => ActionKind::None,
                     _ => return Err("Invalid action".into()),
                 };
@@ -823,6 +837,13 @@ impl Game {
                 monster.skill_candidates = list(&r.get::<String>()?, 254)?;
             }
         }
+        if r.0.clone().next() == Some("TACTICS") {
+            r.get::<String>()?;
+            for monster in &mut roster {
+                monster.tactic = r.bounded(0, 3)? as u8;
+                monster.last_plan = r.bounded(0, 2)? as u8;
+            }
+        }
         if self.story.get(0xf7f2) == 0
             && self
                 .planned_actions
@@ -893,6 +914,7 @@ impl Game {
         self.resolving_round = false;
         self.in_skill_menu = false;
         self.in_target_menu = false;
+        self.tactic_menu = None;
         self.scene = if saved_scene == 0 || scripted_battle {
             Scene::Farm
         } else {

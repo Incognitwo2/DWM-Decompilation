@@ -1796,7 +1796,10 @@ impl Game {
     }
     /// The bank `$57` action AI input for the current opponent (`$DB88` 4+).
     pub fn opponent_ai_input(&self) -> rules::AiInput {
-        let me = self.current_opponent();
+        self.ai_input(Who::Enemy(self.current_opponent()))
+    }
+    /// The bank `$57` action AI input for any battler (`$DB88`).
+    pub fn ai_input(&self, actor: Who) -> rules::AiInput {
         let mut slots = [rules::AiSlot::default(); 8];
         let clamp = |v: i32| v.clamp(0, 0xffff) as u16;
         let mut side_flags = [0u8; 2];
@@ -1847,16 +1850,37 @@ impl Game {
         for s in 0..self.opponent_count() {
             fill(4 + s, Who::Enemy(s));
         }
-        let row = &ENEMIES[self.opponent(me).id];
-        let mut skills = [0xff; 8];
-        for (k, &id) in row.skills.iter().enumerate() {
-            skills[k] = id.min(0xff) as u8;
-        }
+        let (slot, tactic, class, tendencies, skills) = match actor {
+            Who::Enemy(me) => {
+                let row = &ENEMIES[self.opponent(me).id];
+                let mut skills = [0xff; 8];
+                for (k, &id) in row.skills.iter().enumerate() {
+                    skills[k] = id.min(0xff) as u8;
+                }
+                (
+                    4 + me,
+                    rules::TACTIC_NONE,
+                    rules::ai_class(clamp(row.stats.intelligence), true),
+                    crate::game::enemy_tendencies(row.id),
+                    skills,
+                )
+            }
+            Who::Party(i) => {
+                let m = &self.party[i];
+                (
+                    i,
+                    m.tactic,
+                    rules::ai_class(clamp(self.who_intelligence(Who::Party(i))), false),
+                    m.tendencies,
+                    m.learned_skills.map(|id| id.min(0xff) as u8),
+                )
+            }
+        };
         rules::AiInput {
-            slot: 4 + me,
-            tactic: rules::TACTIC_NONE,
-            class: rules::ai_class(clamp(row.stats.intelligence), true),
-            tendencies: crate::game::enemy_tendencies(row.id),
+            slot,
+            tactic,
+            class,
+            tendencies,
             skills,
             // `$DB76` is still 0 during a surprise opening round.
             round: u8::from(self.first_round == 2),
@@ -1891,6 +1915,125 @@ impl Game {
             0x3a => None,
             id if battle_skill_supported(id) => Some(id),
             _ => None,
+        }
+    }
+    /// `$57:$6F8C` → `$7129`: what a party monster under CHARGE, MIXED or
+    /// CAUTIOUS does this round. Targets follow `$58:$5498`'s living-battler
+    /// roll for opponents; a single-ally skill goes to the weakest ally.
+    pub fn choose_party_tactic_action(&mut self, i: usize) -> PlannedAction {
+        let input = self.ai_input(Who::Party(i));
+        let m = &self.party[i];
+        let (mp, wards, ailments) = (m.mp, m.wards, m.ailments);
+        let usable = |id: u8| {
+            let id = usize::from(id);
+            rules::ai_skill_usable(&input, id as u8)
+                && battle_skill_supported(id)
+                && enemy_skill_cost(id, mp).is_some()
+                && crate::skill_effects::shut_message(wards, id).is_none()
+                && !spell_blocked(ailments, SKILLS[id])
+        };
+        let rng = &mut self.rng;
+        let action = rules::ai_action(&input, &usable, &mut || rng.word());
+        let living = self.living_opponents();
+        let foe = if living.is_empty() {
+            0
+        } else {
+            living[usize::from(self.rng.byte()) % living.len()]
+        };
+        match action.map(usize::from) {
+            Some(id) if id != 0x3a && battle_skill_supported(id) => {
+                let target = match SKILLS[id].target_mode {
+                    0x21 => (0..self.party.len())
+                        .filter(|&k| self.party[k].hp > 0)
+                        .min_by_key(|&k| {
+                            i64::from(self.party[k].hp) * 1000
+                                / i64::from(self.party[k].stats.hp.max(1))
+                        })
+                        .unwrap_or(i),
+                    0x11 if self.story.get(0xf7f2) != 0 => foe,
+                    _ => i,
+                };
+                PlannedAction {
+                    kind: ActionKind::Skill,
+                    id,
+                    target,
+                }
+            }
+            _ => PlannedAction {
+                kind: ActionKind::Fight,
+                id: 255,
+                target: if self.story.get(0xf7f2) != 0 { foe } else { i },
+            },
+        }
+    }
+    /// The scope window (`$50:$6F1A`) only matters with two or more
+    /// monsters still to give orders to.
+    pub fn tactic_scope_open(&self) -> bool {
+        (0..self.party.len())
+            .filter(|&k| self.party[k].hp > 0 && self.round_acted & (1 << k) == 0)
+            .count()
+            > 1
+    }
+    /// `$50:$4507`-`$4523`: the tactic list opens on the active monster's
+    /// tactic.
+    pub fn tactic_cursor(&self) -> usize {
+        self.party
+            .get(self.active_index)
+            .map_or(0, |m| usize::from(m.tactic.min(3)))
+    }
+    /// FIGHT (`$50:$444F`): the scope window, or straight to the tactic list.
+    pub fn open_tactic_menu(&mut self) {
+        self.tactic_menu = Some(if self.tactic_scope_open() {
+            TacticMenu {
+                each: None,
+                cursor: usize::from(self.tactic_each),
+            }
+        } else {
+            TacticMenu {
+                each: Some(true),
+                cursor: self.tactic_cursor(),
+            }
+        });
+    }
+    /// Sets the active monster's tactic (`$50:$462F`; `$473D` remembers any
+    /// but COMMAND in `$C876`).
+    pub fn set_tactic(&mut self, i: usize, tactic: u8) {
+        let m = &mut self.party[i];
+        m.tactic = tactic.min(3);
+        if m.tactic != rules::TACTIC_COMMAND as u8 {
+            m.last_plan = m.tactic;
+        }
+    }
+    /// `$50:$4614`/`$466D`: a tactic chosen in the FIGHT window. COMMAND
+    /// leaves the active monster to the order menu; the others act on their
+    /// own, for the active monster alone or every monster yet to act.
+    pub fn choose_tactic(&mut self, tactic: u8, every: bool) {
+        self.tactic_menu = None;
+        let actors: Vec<usize> = if every {
+            (0..self.party.len())
+                .filter(|&k| self.party[k].hp > 0 && self.round_acted & (1 << k) == 0)
+                .collect()
+        } else {
+            vec![self.active_index]
+        };
+        for &k in &actors {
+            self.set_tactic(k, tactic);
+        }
+        if tactic == rules::TACTIC_COMMAND as u8 {
+            self.choose_battle();
+            return;
+        }
+        let tactic_action = PlannedAction {
+            kind: ActionKind::Tactic,
+            id: 255,
+            target: 0,
+        };
+        for k in actors {
+            if self.scene != Scene::Battle || self.resolving_round {
+                break;
+            }
+            self.active_index = k;
+            self.submit_battle_action(tactic_action);
         }
     }
     pub fn submit_battle_action(&mut self, action: PlannedAction) {
@@ -2150,6 +2293,15 @@ impl Game {
             || self.scene == Scene::Message && self.return_scene != Scene::Battle
     }
     pub fn resolve_battle_round(&mut self) {
+        for i in 0..self.party.len().min(3) {
+            if self.planned_actions[i].kind == ActionKind::Tactic {
+                self.planned_actions[i] = if self.party[i].hp > 0 {
+                    self.choose_party_tactic_action(i)
+                } else {
+                    PlannedAction::default()
+                };
+            }
+        }
         let actions = self.planned_actions;
         // `$58:$5478`: once each party command is fixed, `$5A40` and `$5BA1`
         // roll its tendency flags. Enemy slots return early outside link play.
@@ -2306,7 +2458,7 @@ impl Game {
                     if matches!(action.kind, ActionKind::Fight | ActionKind::Skill) {
                         let byte = self.rng.byte();
                         let m = &self.party[actor];
-                        if rules::disobeys(m.wild, m.tendencies, rules::TACTIC_COMMAND, byte) {
+                        if rules::disobeys(m.wild, m.tendencies, usize::from(m.tactic), byte) {
                             let name = upper(m.display_name());
                             ignored = rom_text(0xb4, &name, "", "");
                             action = match rules::disobedient_action(m.tendencies) {

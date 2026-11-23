@@ -506,6 +506,41 @@ impl Game {
                     }
                     return;
                 }
+                if let Some(mut menu) = self.tactic_menu {
+                    if cancel(key) {
+                        // `$50:$4581`: B steps back to the scope window.
+                        self.tactic_menu = match menu.each {
+                            Some(_) if self.tactic_scope_open() => Some(TacticMenu {
+                                each: None,
+                                cursor: usize::from(self.tactic_each),
+                            }),
+                            _ => None,
+                        };
+                        return;
+                    }
+                    let options = if menu.each.is_none() { 2 } else { 4 };
+                    if up(key) {
+                        menu.cursor = previous(menu.cursor, options);
+                    } else if down(key) {
+                        menu.cursor = (menu.cursor + 1) % options;
+                    } else if confirm(key) {
+                        match menu.each {
+                            None => {
+                                self.tactic_each = menu.cursor == 1;
+                                menu = TacticMenu {
+                                    each: Some(self.tactic_each),
+                                    cursor: self.tactic_cursor(),
+                                };
+                            }
+                            Some(each) => {
+                                self.choose_tactic(menu.cursor as u8, !each);
+                                return;
+                            }
+                        }
+                    }
+                    self.tactic_menu = Some(menu);
+                    return;
+                }
                 if key == b'i' as i32 && !self.in_skill_menu && !self.in_target_menu {
                     self.return_scene = Scene::Battle;
                     self.scene = Scene::Inventory;
@@ -568,7 +603,11 @@ impl Game {
                 } else if matches!(key, LEFT | RIGHT | 97 | 100) {
                     self.menu_choice ^= 2;
                 } else if confirm(key) {
-                    self.choose_battle();
+                    if self.menu_choice == 0 && !self.resolving_round {
+                        self.open_tactic_menu();
+                    } else {
+                        self.choose_battle();
+                    }
                 }
                 return;
             }

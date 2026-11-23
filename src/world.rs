@@ -169,6 +169,7 @@ impl Game {
         self.boss_encounter = boss;
         self.first_round = 2;
         self.round_acted = 0;
+        self.tactic_menu = None;
         self.planned_actions = [PlannedAction::default(); 3];
         self.last_round_order.clear();
         self.recruitment_score = 10;

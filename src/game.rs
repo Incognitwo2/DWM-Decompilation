@@ -29,8 +29,19 @@ pub enum ActionKind {
     Skill = 1,
     Item = 2,
     Run = 3,
+    /// CHARGE, MIXED or CAUTIOUS: `$57:$7129` picks the action when the round
+    /// resolves.
+    Tactic = 4,
     #[default]
     None = 255,
+}
+/// The FIGHT windows: the scope (`$50:$6F1A`, `$C8DB` = `$80` all or `$81`
+/// each) and the tactic list (`$6F60`, cursor `$C8DC`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TacticMenu {
+    /// `None` while the scope is being chosen.
+    pub each: Option<bool>,
+    pub cursor: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlannedAction {
@@ -272,6 +283,12 @@ pub struct PartyMonster {
     pub egg: bool,
     /// Roster `+$15/+$16`: father and mother species, `255` when unknown.
     pub parents: [u8; 2],
+    /// Record byte 2 bits 4-5 (`$51:$44F7` → `$DD03`, written back by
+    /// `$51:$4AC0`): 0 CHARGE, 1 MIXED, 2 CAUTIOUS, 3 COMMAND.
+    pub tactic: u8,
+    /// Record byte 2 bits 6-7 (`$C876`): the last tactic other than COMMAND
+    /// (`$50:$473D`).
+    pub last_plan: u8,
 }
 impl Default for PartyMonster {
     fn default() -> Self {
@@ -308,6 +325,9 @@ impl Default for PartyMonster {
             resistances: None,
             egg: false,
             parents: [255; 2],
+            // Saves from before tactics keep the per-monster orders.
+            tactic: crate::combat_rules::TACTIC_COMMAND as u8,
+            last_plan: 0,
         }
     }
 }
@@ -549,6 +569,10 @@ pub struct Game {
     pub breed_base: usize,
     pub in_skill_menu: bool,
     pub in_target_menu: bool,
+    /// The FIGHT tactic windows (`$50:$444F`-`$4714`), when open.
+    pub tactic_menu: Option<TacticMenu>,
+    /// `$D9FC`: the last scope chosen, `false` every monster at once.
+    pub tactic_each: bool,
     pub dungeon_depth: i32,
     pub enemy_id: usize,
     pub boss_encounter: bool,
@@ -637,6 +661,8 @@ impl Default for Game {
             breed_base: 0,
             in_skill_menu: false,
             in_target_menu: false,
+            tactic_menu: None,
+            tactic_each: false,
             dungeon_depth: 1,
             enemy_id: 2,
             boss_encounter: false,
