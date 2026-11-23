@@ -377,7 +377,8 @@ at `$1627`. Gate extraction decodes all 254 distinct screen layouts across both
 maze lookup tables. Collision uses the bottom-right tile of each 16-pixel cell;
 IDs below `$30` block movement. Floors use the ROM's plain/random variants and
 mode-2 patterns. Beginning-floor graphics and packed palette attributes now render from the ROM.
-Exact carving RNG, placement passes, and wandering NPC behavior remain open.
+The carving RNG, placement passes and the wandering NPC are checked against the
+original generator (`tests/test_rom_gate_floor.py`).
 
 ## Battle messages
 

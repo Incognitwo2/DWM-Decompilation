@@ -1089,8 +1089,12 @@ type 7 restores its authored facing on eighth-frame updates. Patrol types
 2–5 and 8–10 read their actual signed steps, target offsets and axes from the
 routines at `$4100/$416D/$41FA/$42B5/$438E/$43FD/$446D`. Ordinary turns pause
 for sixteen alternate-frame updates. NPC walking frames are independent of
-Terry's previous walk frame. Random-walking types outside the opening remain
-untranslated.
+Terry's previous walk frame. Type 6 (`$42D7`, rooms 4, 5, 7, 25, 26, 52 and
+67) never moves. It clears the talk-turn bit 6 of record +5 when `D8D7` is 0
+and otherwise only runs the shared animation (`$4A83`/`$4AA1`), so it keeps the
+facing a conversation gave it. Types 11-13 are idle (`$4070`). Types 14
+(`$44C5`) and 15 (`$4691`, the gate wanderer, see below) appear in no authored
+room in states 0-11, so towns have no random walkers.
 
 Event `$09` waits on `C8A4 & 7 == 0` (`$04:$41C8`); `$4D` waits every frame
 (`$04:$43DB`). Scripted movement skips phase 1 of each four-frame cycle
