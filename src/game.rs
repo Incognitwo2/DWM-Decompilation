@@ -1139,7 +1139,7 @@ impl Game {
             self.story.services = false;
             if self.boss_encounter {
                 let nickname = (self.story.get(0xc935) == 0).then_some("Hale");
-                self.try_join_named(self.gate_boss().join_eid, nickname, result);
+                self.try_join_named(self.boss_join_eid(), nickname, result);
                 self.dungeon_depth = 1;
                 self.boss_encounter = false;
             }
@@ -1151,7 +1151,7 @@ impl Game {
         }
         self.scene = Scene::Message;
         if self.boss_encounter {
-            self.try_post_battle_join(self.gate_boss().join_eid, result);
+            self.try_post_battle_join(self.boss_join_eid(), result);
             self.dungeon_depth = 1;
             self.return_scene = Scene::Farm;
             self.player_x = 7;

@@ -755,3 +755,26 @@ fn the_forest_rooms_load_in_the_story_without_scripts() {
     assert_eq!((g.player_x, g.player_y), (1, 7));
     assert!(g.story.error.is_none(), "{:?}", g.story.error);
 }
+
+#[test]
+fn gate_bosses_are_the_fights_their_rooms_start_and_join_through_the_swap_table() {
+    use dwm_port::gates::join_swap;
+    for b in GATE_BOSS_ENCOUNTERS.iter() {
+        assert_eq!(join_swap(b.fight_eid), b.join_eid);
+    }
+    // Map 71 fights Hargon and Sidoh, so the later gates' bosses are
+    // Baramos ($CF) onward, not the next $4897 row.
+    assert_eq!(GATE_BOSS_ENCOUNTERS[23].fight_eid, 0xcb);
+    assert_eq!(GATE_BOSS_ENCOUNTERS[24].fight_eid, 0xcf);
+    assert_eq!(GATE_BOSS_ENCOUNTERS[30].fight_eid, 0xdb);
+    // Gate 17's boss waits behind one of map 64's doors (map 65).
+    assert_eq!(GATE_BOSS_ENCOUNTERS[17].fight_eid, 0x99);
+    assert_eq!(join_swap(0xcd), 0xce);
+    // Gate 16's $5B formation: the Servant ($95) is the one that joins.
+    let (mut g, _dir) = new_game();
+    g.story.set(0xc935, 16);
+    g.start_formation(&[0x97, 0x95, 0x98]);
+    assert_eq!(g.boss_join_eid(), 0x96);
+    g.start_formation(&[0xcd]);
+    assert_eq!(g.boss_join_eid(), 0xce);
+}

@@ -404,6 +404,24 @@ impl Game {
         true
     }
 }
+/// `$14:$4869`: a joining monster's id passes through the `$4893` pairs,
+/// so a defeated boss joins as its own record (`$0B` → `$0C`, ...).
+pub fn join_swap(eid: usize) -> usize {
+    JOIN_SWAPS
+        .iter()
+        .find(|p| p[0] == eid)
+        .map_or(eid, |p| p[1])
+}
+impl Game {
+    /// The joining record for a boss fight: the first opponent the swap
+    /// table lists (a `$5B` formation's leader), else the gate's boss row.
+    pub fn boss_join_eid(&self) -> usize {
+        (0..self.opponent_count())
+            .map(|i| self.opponent(i).id)
+            .find(|&id| JOIN_SWAPS.iter().any(|p| p[0] == id))
+            .map_or(self.gate_boss().join_eid, join_swap)
+    }
+}
 /// `$16:$5E38`/`$04:$6EB3`: the coliseum team for a party level. The
 /// thresholds 4, 10, 16 ... 46 pick a base and range; each of the three ids is
 /// `base + C899 % range` after a `$12D0` step (`$5EC9`, `$1DFB`).

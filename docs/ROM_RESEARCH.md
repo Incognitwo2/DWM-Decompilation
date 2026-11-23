@@ -1389,6 +1389,37 @@ Natively: the flicker is skipped and the NPC is removed; the merchant loop
 steps the RNG once per gift where the ROM's idle frames step it an unknown
 number of times; and `$1C`'s other effects in these scripts wait 32 frames.
 
+## Gate bosses
+
+- `$16:$5B4E` advances `C939` and loads `C935`'s `$70A6` row: `C936`-`C93C`
+  (terrain row, special-room row, contents, last floor, boss map, boss depth
+  tier). When `C939 + 1` reaches the last floor (`$5BA6`), `$5BE1` loads the
+  boss map at `$70AA` with `C969` = 0 and the spawn cell (`x * 16 + 8`).
+  Otherwise, on gates other than 0, `C899` bit 4 and `C939 % 3 = 2` pick a
+  special room. All eight row fields are read natively.
+- Boss fights are started by the boss rooms' scripts with events `$5A`
+  (`$04:$6D56`) and `$5B` (`$6D84`, a formation built with `$13` writes to
+  `DA03`/`DA05`/`DA07`), both `DA09` = 3. Event `$05` (`$57EB`) uses `DA09` = 1.
+  There is no per-gate boss table: `$14:$4869` swaps a joining monster's id
+  through the 34 `[fight, join]` word pairs at `$4893` (FFFF-terminated; the
+  first is `$04` → `$1E6`). Reading 32 rows from `$4897` as one row per gate
+  holds only through gate 23, whose map 71 fights Hargon (`$CB`) and Sidoh
+  (`$CD`). From gate 24 on, the real bosses are `$CF` (Baramos) onward. Gate
+  17's map 64 is a lobby whose three doors (`D987`) lead to map 65's KingSlime
+  (`$99`), Toadstool (`$9B`) and Lipsy (`$9C`); only `$99` has a swap. Map 79
+  (gate 31) starts no fight. The extractor now derives each gate's row from
+  its boss room's `$5A`/`$5B` fights (one exit hop for map 64), and a boss win
+  joins through the swap table.
+- `$51:$43C9` turns `DA09` into `DB73`: 0 for wild fights, else 1, or 2 when
+  `D8D3` = `$5D` (and in link play). The RUN command (`$50:$571E`) prints `$F5`
+  for `DB73` = 1, so no scripted fight can be fled. `DB73` = 2 escapes through
+  `$5772`. After a `DA09` = 3 win with `D92B` = 7, `$50:$654D` sets `C8ED` =
+  `$0E`, which hides the three follower sprites (`$01:$5670`).
+- Natively the boss flag is still set only when the fought id equals the
+  gate's row in its boss map, so Sidoh, gate 17's door bosses and gate 16's
+  `$5B` formation are not bosses. Fights from `$05`/`$5B` can also still be
+  fled.
+
 ## Gate forest (special-room kind 2, rooms `$53` and `$61`-`$64`)
 
 Kind 2 (`$16:$5CCB`) enters room `$53` at (4, 6). The forest rooms are

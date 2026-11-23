@@ -32,6 +32,52 @@ def read_table(rom: bytes, address: int, rows: int, width: int, bank: int = BANK
             for row in range(rows)]
 
 
+def boss_fights(rom: bytes, map_id: int) -> list[int]:
+    """Enemy ids fought by events $5A and $5B in a map's scripts, in order.
+
+    $5B fights the formation that event $13 writes to DA03/DA05/DA07."""
+    from extract_story import ARG_COUNTS, script_bank
+    word = lambda b, a: rom[bank_offset(a, b)] | rom[bank_offset(a, b) + 1] << 8
+    branches = {0: 1, 1: 1, 0x0E: 1, 0x14: 0, 0x15: 2, 0x23: 1, 0x28: 0, 0x2C: 0, 0x31: 0,
+                0x34: 1, 0x38: 1, 0x40: 1, 0x5F: 1, 0x60: 0, 0x64: 0}
+    bank = script_bank(map_id)
+    root = word(bank, 0x41BA + map_id * 2)
+    first = word(bank, root)
+    found: list[int] = []
+    for i in range((first - root) // 2):
+        todo, seen, formation = [word(bank, root + i * 2)], set(), []
+        while todo:
+            pc = todo.pop()
+            while 0x4000 <= pc < 0x7FFE and pc not in seen:
+                seen.add(pc)
+                value = word(bank, pc)
+                if value == 0xFFFF:
+                    break
+                if value < 0xFF00:
+                    pc += 2
+                    continue
+                op = value & 255
+                args = [word(bank, pc + 2 + 2 * k) for k in range(ARG_COUNTS[op])]
+                if op == 0x13 and args[0] in (0xDA03, 0xDA05, 0xDA07):
+                    formation.append(args[1])
+                if op == 0x5A:
+                    found.append(args[0])
+                if op == 0x5B:
+                    found += formation
+                if op in branches:
+                    todo.append(args[branches[op]])
+                pc += 2 + 2 * len(args)
+                if op in (0x0F, 0x14, 0x3B, 0x43, 0x4F):
+                    break
+    return found
+
+
+def room_exits(rom: bytes, map_id: int) -> list[int]:
+    """Destination maps of a room's first-state screen exits ($0B:$4B43)."""
+    from extract_graphics import room
+    return sorted({e[2] for s in room(rom, map_id)["screens"] for e in s["exits"] if e[3] == 0})
+
+
 def table(address: int, rows: int, width: int, values: list[list[int]]) -> dict:
     return {"bank": BANK, "address": f"0x{address:04X}", "rows": rows,
             "row_width": width, "values": values}
@@ -67,12 +113,38 @@ def main() -> int:
     }
     decoded = {name: table(address, rows, width, read_table(rom, address, rows, width))
                for name, (address, rows, width) in layouts.items()}
-    boss_rows = read_table(rom, 0x4897, 32, 4, ENEMY_BANK)
+    # $14:$4869 swaps a joining monster's id (DA12) through the [fight, join]
+    # word pairs at $4893 (FFFF-terminated). Bosses are the fights started by
+    # events $5A/$5B (DA09 = 3) in each gate's boss room, or in a room one of
+    # its exits leads to (gate 17's doors), that the swap table lists.
+    if rom[bank_offset(0x4871, ENEMY_BANK):bank_offset(0x4871, ENEMY_BANK) + 3] != bytes((0x21, 0x93, 0x48)):
+        raise ValueError("unexpected join swap lookup")
+    swaps, at = [], bank_offset(0x4893, ENEMY_BANK)
+    while rom[at] & rom[at + 1] != 0xFF:
+        swaps.append([rom[at] | rom[at + 1] << 8, rom[at + 2] | rom[at + 3] << 8])
+        at += 4
+    if len(swaps) != 34 or swaps[0] != [4, 0x1E6] or swaps[1] != [0x0B, 0x0C]:
+        raise ValueError("unexpected join swap table")
+    decoded["join_swaps"] = {"bank": ENEMY_BANK, "address": "0x4893", "rows": len(swaps),
+                             "row_width": 4, "values": swaps}
+    join = dict(map(tuple, swaps))
+    bosses = []
+    for gate, row in enumerate(read_table(rom, 0x70A6, 32, 8)):
+        rooms = [row[4]]
+        fights = [eid for eid in boss_fights(rom, rooms[0]) if eid in join]
+        if not fights:
+            fights = [eid for m in room_exits(rom, rooms[0]) for eid in boss_fights(rom, m)
+                      if eid in join]
+        if fights:
+            bosses.append([fights[0], join[fights[0]]])
+        else:
+            # Map 79 (the last gate) starts no fight; keep the old row order.
+            bosses.append(swaps[1 + gate])
+    if bosses[0] != [0x0B, 0x0C] or bosses[23] != [0xCB, 0xCC] or bosses[24] != [0xCF, 0xD0]:
+        raise ValueError("unexpected gate boss fights")
     decoded["boss_gate_encounters"] = {
-        "bank": ENEMY_BANK, "address": "0x4897", "rows": 32,
-        "row_width": 4,
-        "values": [[int.from_bytes(bytes(row[:2]), "little"),
-                    int.from_bytes(bytes(row[2:]), "little")] for row in boss_rows],
+        "bank": ENEMY_BANK, "address": "0x4893 by boss-room script", "rows": 32,
+        "row_width": 4, "values": bosses,
     }
     pool_rows = read_table(rom, 0x6AAE, 128, 26, 0x01)
     decoded["encounter_pools"] = {

@@ -93,6 +93,7 @@ def main():
     out.append(f"pub static STAT_NAMES: [&str;6] = {literal(gates['stat_names']['values'])};")
     keys=('floor_type1','floor_type2','floor_type3','last_floor','boss_map_type','boss_x','boss_y','depth_tier')
     table('GATE_FLOOR_CONFIGS','GateFloorConfig',[(k,'usize') for k in keys],[dict(zip(keys,r)) for r in gates['gate_floor_data']['values']])
+    out.append(f"pub static JOIN_SWAPS: [[usize;2];{len(gates['join_swaps']['values'])}] = {literal(gates['join_swaps']['values'])};")
     table('GATE_BOSS_ENCOUNTERS','GateBossEncounter',[('fight_eid','usize'),('join_eid','usize')],[dict(zip(('fight_eid','join_eid'),r)) for r in gates['boss_gate_encounters']['values']])
     table('ENCOUNTER_POOLS','EncounterPool',[('rate_code','usize'),('group_chance','[u8;3]'),('slot_chance','[u8;5]'),('enemy_ids','[usize;5]'),('max_counts','[u8;5]'),('maze_size','usize')],[dict(rate_code=r['rate_code'],group_chance=r['group_chance_codes'],slot_chance=r['slot_chance_codes'],enemy_ids=r['enemy_ids'],max_counts=r['max_counts'],maze_size=r['maze_size']) for r in gates['encounter_pools']['values']])
     table('ENCOUNTER_COUNTERS','EncounterCounterEntry',[('threshold','i32'),('counter','i32')],[dict(threshold=r['threshold'],counter=r['counter']) for r in gates['encounter_counter_table']['values']])
