@@ -120,17 +120,31 @@ and each is listed with its source:
 
 ## Story chronology
 
-| Event | Status | Notes |
-|-------|--------|-------|
-| Bedroom wake-up (map 47) | approximated | route deltas replaced at `$0E:$4514/$451A/$4550` |
-| Warubou kidnap, Watabou, GreatTree arrival | approximated | `tests/opening.rs` runs the route |
-| Registration, first gate | approximated | `tests/opening.rs` |
-| Gates and bosses | see gate checklist | owned by the gate work |
-| Arena ranks G–S | approximated | `tests/arena.rs` runs all eight rank chains |
-| Reflection, Starry Night, ending | approximated | `tests/arena.rs`, `tests/staff_roll.rs`; `$62`/`$63` missing |
-| Rock-paper-scissors prize (map 7) | verified | see `$2E`, `$61` |
-| Bonfire (map 2) | verified | see `$23`, `$25`, `$61` |
-| Library rating and back room (map 18) | verified | see `$31`, `$51`; Library menu `$04 8` missing |
+`tests/playthrough.rs` plays one journey from a new game to the credits
+through the original scripts. At each chapter it checks: no event error, a
+party (or the epilogue stash), a save that resumes to the same story state,
+party and bag, and the flags the chapter sets. A flag may only be cleared
+where a script clears it with `$02`. Gates are walked floor by floor with
+random battles suppressed, and battles are won by setting enemy HP to 0
+(combat has its own tests).
+
+| Chapter | Flags set | Owned after | Status |
+|---------|-----------|-------------|--------|
+| Opening: bedroom, Warubou, Watabou, GreatTree, Slib, chests, first gate, Hale | `$00 $01 $02 $05 $07 $08 $09 $10 $3A $3B $3D` | Slib, Hale | approximated (bedroom route deltas replaced at `$0E:$4514/$451A/$4550`; `tests/opening.rs`) |
+| Arena G–D | `$30`–`$33`, `$3E $59 $121`, `$44 $5A`, `$48`, `$68 $69` | | approximated (`tests/arena.rs` per rank) |
+| Anger (gate 10: egg guardian, Rex) | `$1D $6F $70 $77 $78` | + BattleRex | approximated |
+| Arena C–S | `$34 $7D $89`, `$35 $122`, `$36 $94`, `$37 $99 $9A` | | approximated |
+| Reflection (gate 21: bodyguards, Terry, Durran) | `$25 $A9 $AA $AB` | + Durran | approximated |
+| Starry Night finals | `$E4 $E5 $158` | party set aside (`CAB9`) | approximated; `$62`/`$63` blank verified |
+| Homecoming | `$E9` | | approximated |
+| Credits and Watabou epilogue | `$EA $EB $ED $EE` | | approximated (`tests/staff_roll.rs`) |
+| Rock-paper-scissors prize (map 7) | | | verified (`$2E`, `$61`) |
+| Bonfire (map 2) | | | verified (`$23`, `$25`, `$61`, only-monster refusal) |
+| Library rating and back room (map 18) | | | verified (`$31`, `$51`); Library menu `$04 8` missing |
+| Medal Man (map 22) | `$50`–`$53` | eggs | verified |
+
+Optional gates outside the main route, link play (map 112) and the
+Vault, Library and egg-blessing menus are not covered by the playthrough.
 
 Frame-by-frame comparison of movement timing, fades and music cues per scene
 is not yet done.
