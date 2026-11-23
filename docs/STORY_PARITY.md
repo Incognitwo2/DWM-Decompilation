@@ -62,7 +62,7 @@ all jump targets (including those of the branch ops listed here).
 | `$37` | `$6401` | chest item into the bag | verified |
 | `$38` | `$643F` | jump if party slot knows a Call skill (`$84`–`$87`) | **verified** (oracle) |
 | `$39` | `$64A7` | open text `arg` | verified (translation) |
-| `$3A` | `$64C2` | hatch the egg (`$16` entry 4) and show the newborn | **missing** (map 9) |
+| `$3A` | `$64C2` | hatch the egg (`$16` entry 4) and show the newborn | approximated: native in `breeding.rs` (`pay_and_hatch`) |
 | `$3C`/`$3D` | `$6618`/`$6620` | set `D8D8` bit 0 / 1 before a text | **missing**; consumers `$01:$4247`, `$06:$61B7`, `$06:$685E` not yet decoded |
 | `$3F` | `$6632` | `C180` = species name of party slot 0 | verified (translation) |
 | `$40` | `$6646` | jump if a roster monster is species `arg0` | **verified** (oracle) |
@@ -70,20 +70,20 @@ all jump targets (including those of the branch ops listed here).
 | `$42` | `$66BD` | NPC breeding partner | verified |
 | `$43`/`$4E`/`$4F` | `$6723`/`$68D7`/`$690B` | save / return to position | approximated |
 | `$44` | `$676F` | turn a follower to the hero and say its text | **missing** (maps 6, 30, 31) |
-| `$45` | `$67B1` | restore the party from `CAB9` | **missing** (map 0) |
+| `$45` | `$67B1` | restore the party from `CAB9` | **verified** (translation): `$02:$5DC4`'s stash before the throne room epilogue is ported too (`Game::stash_party`; the monsters wait at the front of the farm), so map 0's `CAB9 = 1` branch (`$0C:$4524`) now works |
 | `$46`/`$65` | `$67FD`/`$71D2` | wait for effect objects `DDB4…`/`DD80…` | approximated (no wait; the effects are not drawn) |
 | `$4C` | `$68A1` | wait for a direction key | approximated |
-| `$50` | `$6957` | follower 0 faces the hero | **missing** (map 9) |
+| `$50` | `$6957` | follower 0 faces the hero | **missing** (map 9; that path is native breeding dialogue) |
 | `$51` | `$696C` | `C180` = species owned, `D8E1` = bracket (`$699D`) | **verified** (oracle) |
 | `$52`–`$59` | `$69A9`–`$6BDF` | gate NPC events (`npc.rs`, owned by the gate work) | see gate checklist |
 | `$5B` | `$6D84` | op `$20`'s formation fight with `DA09 = 3` | approximated (`DA09` not modelled) |
 | `$5C`/`$5D` | `$6D93`/`$6F64` | coliseum rerun: count `D9CF`, three teams for the party's max level (`$6EB3`, generator in `gates.rs`), reward `$6F44`/`$6F54`[roll & 15] / pay `D9D0` into the bag | **verified** (oracle for `$5C`; `tests/story_events.rs` runs the payout and rerun) |
 | `$5E` | `$6F89` | `D951 = 7`, clear `C0D8` | approximated (no clear) |
-| `$5F` | `$6F9B` | jump if party slot is at its level cap | **missing** (map 4 script 29) |
-| `$60` | `$6FFB` | jump if gold < (plus + 1) × 10, else pay | **missing** (map 9) |
+| `$5F` | `$6F9B` | jump if party slot is at its level cap; `C180` name, `C190` cap | **verified** (oracle) |
+| `$60` | `$6FFB` | jump if gold < (plus + 1) × 10, else pay | approximated: map 9's hatch dialogue runs natively in `breeding.rs` (`hatch_fee`) |
 | `$61` | `$7038` → `$0C:$4110` | BG attribute patch (`C200` nibbles) | **verified** (one argument; was read as text and stopped six scripts) |
-| `$62`/`$63` | `$705B`/`$707F` | blank the screen / redraw the map | **missing** (Starry Night narration, map 0) |
-| `$64` | `$70D5` | jump if no party member is hurt or ailing | **missing** (map 81) |
+| `$62`/`$63` | `$705B`/`$707F` | blank the BG (tile `$DA`, colour 3) / redraw the map | **verified** (translation): `BG_BLANK` makes the renderer fill each cell with colour 3 of its palette (Starry Night narration, map 0 `$4D04`–`$4D1C`) |
+| `$64` | `$70D5` | jump if no party member is hurt or ailing (map 81 healer) | **verified** (oracle) |
 
 ## Fixed in this pass
 

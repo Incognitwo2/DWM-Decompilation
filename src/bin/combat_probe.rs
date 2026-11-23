@@ -70,7 +70,11 @@ fn main() {
                     .into_iter()
                     .chain([0xda02..=0xda08, 0xd7ca..=0xd7cf])
                     .flatten()
-                    .map(|a| game.story.get(a).to_string())
+                    .map(|a| match a {
+                        0xc899 => game.rom_rng().high().to_string(),
+                        0xc89a => (game.rom_rng().state as u8).to_string(),
+                        _ => game.story.get(a).to_string(),
+                    })
                     .collect::<Vec<_>>();
                 println!("{}", ram.join(" "));
             }
@@ -92,7 +96,11 @@ fn main() {
                     .into_iter()
                     .chain([0xc962..=0xc967, 0xc96f..=0xc972, 0xd793..=0xd793 + 4 * 16])
                     .flatten()
-                    .map(|a| game.story.get(a).to_string())
+                    .map(|a| match a {
+                        0xc899 => game.rom_rng().high().to_string(),
+                        0xc89a => (game.rom_rng().state as u8).to_string(),
+                        _ => game.story.get(a).to_string(),
+                    })
                     .collect::<Vec<_>>();
                 println!("{}", ram.join(" "));
             }
@@ -591,6 +599,32 @@ fn main() {
             ),
             "--create" => println!("{}", r::created_stat(v[0] as u16, v[1] as u8)),
             "--feed" => println!("{}", r::fed_join_score(v[0] as u16, v[1] as u16, v[2] != 0)),
+            // bank pc (level cap hp max_hp mp max_mp ailments)×n: one event.
+            "--event-party" => {
+                let mut g = dwm_port::game::Game::default();
+                g.story.enabled = true;
+                g.story.active = true;
+                g.story.bank = v[0] as usize;
+                g.story.pc = v[1] as u16;
+                for slot in v[2..].chunks(7) {
+                    let mut m = dwm_port::game::PartyMonster::from_enemy(1);
+                    m.level = slot[0];
+                    m.max_level = slot[1];
+                    m.hp = slot[2];
+                    m.stats.hp = slot[3];
+                    m.mp = slot[4];
+                    m.stats.mp = slot[5];
+                    m.ailments = dwm_port::game::Ailments(slot[6] as u16);
+                    g.party.push(m);
+                }
+                g.run_story_word().expect("event word");
+                println!(
+                    "{} {} {}",
+                    g.story.pc,
+                    g.story.get(0xd8e1),
+                    g.story.get(0xc191)
+                );
+            }
             // rng d9cf level×n: event $5C at map 82 ($0F:$5A30).
             "--coliseum-reward" => {
                 let mut g = dwm_port::game::Game::default();

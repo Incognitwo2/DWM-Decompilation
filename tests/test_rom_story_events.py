@@ -150,5 +150,36 @@ class RomStoryEventChecks(unittest.TestCase):
                       *cpu.mem[0xd9d9:0xd9df],*cpu.mem[0xda03:0xda09]]
             self.assertEqual(list(map(int,line.split())),expected,(seed,runs,levels))
 
+    def test_level_cap_and_full_health_checks_match_the_original_handlers(self):
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        probe=Path(os.environ.get('DWM_COMBAT_PROBE',ROOT/'target/debug/combat-probe'))
+        if not probe.exists():self.skipTest('Run make check to build the native probe')
+        sites=occurrences(rom,(0x5f,0x64))
+        self.assertEqual((len(sites[0x5f]),len(sites[0x64])),(3,1))
+        # (level, cap, hp, max hp, mp, max mp, ailment bits)
+        well,capped,hurt,drained,sick=(5,20,30,30,9,9,0),(20,20,30,30,9,9,0),(5,20,29,30,9,9,0),(5,20,30,30,0,9,0),(5,20,30,30,9,9,1)
+        parties=[[],[well],[capped],[hurt],[well,drained],[well,well,sick],[capped,well,capped],
+                 [(0,0,1,1,0,0,0)],[(99,99,500,999,0,0,0)],[(1,1,1,1,1,1,0)]]
+        cases=[(b,pc,p) for op in (0x5f,0x64) for b,pc in sites[op] for p in parties]
+        lines=[' '.join(map(str,[b,pc,*[x for m in p for x in m]])) for b,pc,p in cases]
+        run=subprocess.run([str(probe),'--event-party'],input='\n'.join(lines)+'\n',capture_output=True,text=True,check=True)
+        for (bank,pc,party),line in zip(cases,run.stdout.splitlines(),strict=True):
+            cpu=LeafCpu(rom,4);op=word(rom,bank,pc)&255
+            cpu.set_word(0xd8d5,0);cpu.mem[0xca8d]=len(party)
+            for i,(level,cap,hp,max_hp,mp,max_mp,sick) in enumerate(party):
+                cpu.mem[0xca8e+i]=i;base=0xcac1+i*0x95
+                cpu.mem[base]=2;cpu.mem[base+0x4a]=int(sick!=0)
+                cpu.mem[base+0x4b],cpu.mem[base+0x4c]=level,cap
+                cpu.set_word(base+0x50,max_hp);cpu.set_word(base+0x52,hp)
+                cpu.set_word(base+0x54,max_mp);cpu.set_word(base+0x56,mp)
+            result={'next':pc+2+2*ARG_COUNTS[op],'cap':0}
+            def argument(c):c.set_pair(0,word(rom,bank,pc+2*c.word(0xd8d5)))
+            def jump(c):result['next']=c.pair(0)
+            def number(c):result['cap']=c.reg[7]
+            cpu.stubs.update({0x71ef:argument,0x7212:jump,0x55f5:lambda _:None,
+                              0x0c80:lambda _:None,0x09a4:number})
+            cpu.run(word(rom,4,0x5620+op*2),60000)
+            self.assertEqual(list(map(int,line.split())),[result['next'],cpu.mem[0xd8e1],result['cap']],(hex(op),party))
+
 if __name__=='__main__':
     unittest.main()

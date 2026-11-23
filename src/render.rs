@@ -453,6 +453,35 @@ impl Canvas<'_> {
         self.room_tile_with(screen, origin, index, tile, None);
     }
 
+    /// Event `$62`'s tile `$DA`: every pixel colour 3 of the cell's palette.
+    fn blank_room_tile(
+        &mut self,
+        screen: &RomScreen,
+        origin: (i32, i32),
+        index: usize,
+        attribute: Option<u8>,
+    ) {
+        let (tx, ty) = (index % 32, index / 32);
+        let packed = screen.attrs[ty * 16 + tx / 2];
+        let pal = usize::from(attribute.unwrap_or(if tx % 2 == 0 {
+            packed >> 4
+        } else {
+            packed & 15
+        }));
+        if let Some(rgb) = screen
+            .colors
+            .get(pal * 4 + crate::effects::palette_index(self.3, 3))
+        {
+            self.fill(
+                origin.0 + tx as i32 * 8,
+                origin.1 + ty as i32 * 8,
+                8,
+                8,
+                Color(rgb[0], rgb[1], rgb[2]),
+            );
+        }
+    }
+
     /// `attribute` overrides the screen's packed attribute nibble (event `$61`).
     fn room_tile_with(
         &mut self,
@@ -611,6 +640,12 @@ impl Canvas<'_> {
                         .unwrap_or_else(|| screen.layout.get(index).copied().unwrap_or(0));
                     let attribute = g.story.memory.get(&(0xe200 + index as u16)).copied();
                     self.room_tile_with(screen, (sx - vx, sy - vy), index, tile, attribute);
+                }
+            }
+            if g.story.enabled && g.story.get(crate::story::BG_BLANK) != 0 {
+                for index in (0..16).flat_map(|ty| (0..20).map(move |tx| ty * 32 + tx)) {
+                    let attribute = g.story.memory.get(&(0xe200 + index as u16)).copied();
+                    self.blank_room_tile(screen, (sx - vx, sy - vy), index, attribute);
                 }
             }
             for npc in screen

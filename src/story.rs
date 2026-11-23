@@ -1086,7 +1086,7 @@ impl Game {
                     self.story.pc = a[1];
                 }
             }
-            0x44..=0x46 => {}
+            0x44 | 0x46 => {}
             0x47..=0x4a => {
                 if let Some(n) = self.story.actor_mut(actor) {
                     n.facing = match op {
@@ -1192,7 +1192,41 @@ impl Game {
                     self.bag.push(usize::from(item));
                 }
             }
-            0x50 | 0x5f | 0x60 | 0x62 | 0x63 | 0x64 | 0x65 => {}
+            // $04:$6F9B: if party slot `arg0` is at its level cap, jump.
+            // `C180` names it and `C190` holds the cap either way.
+            0x5f => {
+                let slot = usize::from(a[0]);
+                if let Some(m) = self.party.get(slot) {
+                    let cap = m.max_level.clamp(0, 255) as u8;
+                    let level = m.level.clamp(0, 255) as u8;
+                    self.story.set(0xc190, 0x01);
+                    self.story.set(0xc191, cap);
+                    self.story.set(0xc192, 0);
+                    self.story.set(0xc193, 0);
+                    self.story.set(0xd8e1, slot as u8);
+                    self.story.set(0xc180, 0x02);
+                    self.story.set(0xc181, slot as u8);
+                    if cap.wrapping_sub(1) < level {
+                        self.story.pc = a[1];
+                    }
+                }
+            }
+            // $04:$70D5: jump when every party member is free of ailments
+            // with full HP and MP (an empty party too).
+            0x64 => {
+                if self.party.iter().all(|m| {
+                    m.ailments == Ailments::NONE && m.hp == m.stats.hp && m.mp == m.stats.mp
+                }) {
+                    self.story.pc = a[0];
+                }
+            }
+            // $04:$67B1: bring back the party `$02:$5DC4` set aside.
+            0x45 => self.restore_stashed_party(),
+            // $04:$705B fills BG tile `$DA` with colour 3 and the whole BG
+            // map with it; `$707F` redraws the map from `C300`.
+            0x62 => self.story.set(BG_BLANK, 1),
+            0x63 => self.story.set(BG_BLANK, 0),
+            0x50 | 0x60 | 0x65 => {}
             _ => {
                 return Err(format!(
                     "Untranslated event {:02X}:{address:04X} command {op:02X}",
@@ -1207,6 +1241,30 @@ impl Game {
             _ => (0, 1),
         };
         Ok(())
+    }
+    /// `$02:$5DC4`: before the throne room epilogue the party list is
+    /// copied to `CAB9` (count, then slots) and emptied. The monsters stay
+    /// on the roster, so they wait at the front of the farm here.
+    pub fn stash_party(&mut self) {
+        let count = self.party.len();
+        self.story.set(0xcab9, count as u8);
+        for i in 0..6 {
+            self.story.set(
+                0xcaba + i,
+                if (i as usize) < count { i as u8 } else { 0xff },
+            );
+        }
+        let party = std::mem::take(&mut self.party);
+        self.reserve.splice(0..0, party);
+    }
+    /// `$04:$67B1` (event `$45`): the `CAB9` count becomes the party again.
+    fn restore_stashed_party(&mut self) {
+        let count = usize::from(self.story.get(0xcab9))
+            .min(3)
+            .min(self.reserve.len());
+        if self.party.is_empty() && count > 0 {
+            self.party = self.reserve.drain(..count).collect();
+        }
     }
     /// `$CA94`: species ever owned. `$04:$62AB` and `$696C` count its first
     /// `$F0` bits, which cover every species.
@@ -1272,6 +1330,9 @@ impl Game {
         true
     }
 }
+
+/// Native flag: event `$62` blanked the BG until `$63` redraws it.
+pub const BG_BLANK: u16 = 0xf320;
 
 /// A byte of bank `$04`, which holds the event handlers and their tables.
 fn event_byte(address: u16) -> u8 {

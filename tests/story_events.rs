@@ -107,3 +107,44 @@ fn a_finished_coliseum_run_pays_its_reward_and_draws_three_new_teams() {
         assert!((0x69..0x69 + 0x12).contains(&word(at)), "{at:04X}");
     }
 }
+
+#[test]
+fn the_epilogue_sets_the_party_aside_and_event_45_brings_it_back() {
+    // `$02:$5DC4` copies the party to `CAB9` before the throne room; map 0
+    // script 0 restores it with `$45` (`$0C:$4520`) and then reads the
+    // count (`$4524`).
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(4, 15, 3);
+    g.party = vec![monster(3, &[]), monster(7, &[])];
+    let reserve = g.reserve.len();
+    g.stash_party();
+    assert!(g.party.is_empty());
+    assert_eq!(g.reserve.len(), reserve + 2);
+    assert_eq!(g.story.get(0xcab9), 2);
+    g.save_game();
+    let mut g = resume(&g);
+    g.story.active = true;
+    g.story.bank = 0x0c;
+    g.story.pc = 0x4520;
+    g.run_story_word().unwrap();
+    assert_eq!(
+        g.party.iter().map(|m| m.species).collect::<Vec<_>>(),
+        [3, 7]
+    );
+    assert_eq!(g.reserve.len(), reserve);
+}
+
+#[test]
+fn the_starry_night_narration_blanks_the_field_until_event_63() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.story.active = true;
+    g.story.bank = 0x0c;
+    g.story.pc = 0x4d04;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(dwm_port::story::BG_BLANK), 1);
+    g.story.pc = 0x4d1c;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(dwm_port::story::BG_BLANK), 0);
+}

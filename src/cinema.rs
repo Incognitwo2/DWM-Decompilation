@@ -23,7 +23,8 @@ impl Game {
         self.story.set(0xc88b, 0);
         self.scene = Scene::Farm;
         if mode == 2 {
-            // $02:$5D92: room 4, center ($00F8,$0038).
+            // $02:$5D92: room 4, center ($00F8,$0038), without the party.
+            self.stash_party();
             self.visit_rom_room(4, 15, 3);
         } else if mode == 3 {
             self.visit_rom_room(47, 3, 12);
