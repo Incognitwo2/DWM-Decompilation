@@ -1883,7 +1883,7 @@ impl Game {
             tendencies,
             skills,
             // `$DB76` is still 0 during a surprise opening round.
-            round: u8::from(self.first_round == 2),
+            round: self.battle_round,
             side_flags,
             counts: [self.party.len().min(3) as u8, self.opponent_count() as u8],
             stale: 0,
@@ -2293,6 +2293,10 @@ impl Game {
             || self.scene == Scene::Message && self.return_scene != Scene::Battle
     }
     pub fn resolve_battle_round(&mut self) {
+        // `$DB76`: a surprise opening round is round 0.
+        if self.first_round == 2 {
+            self.battle_round = self.battle_round.saturating_add(1);
+        }
         for i in 0..self.party.len().min(3) {
             if self.planned_actions[i].kind == ActionKind::Tactic {
                 self.planned_actions[i] = if self.party[i].hp > 0 {
@@ -3152,20 +3156,46 @@ impl Game {
                 }
             }
             _ => {
-                // `$29` tries to escape; `$B9` the enemy blocks the way
-                // (`$50:$57F7`); `$F5` a battle that cannot be fled.
-                if self.boss_encounter {
+                // `$50:$571E`: `$F5`, a fight that cannot be fled (`$DB73`
+                // 1: `$51:$43C9`, any scripted fight, `$DA09` != 0).
+                if self.boss_encounter || self.story.get(0xda09) != 0 {
                     self.battle_message = rom_text(0xf5, "", "", "");
                     self.scene = Scene::Message;
                     self.return_scene = Scene::Battle;
                     self.save_game();
                     return;
                 }
-                let chance =
-                    (50 + (self.party[actor].agility() - self.enemy_agility()) / 2).clamp(10, 90);
-                // `$50:$574C` names the hero (`$CD21`) in `$2A`.
+                // `$50:$574C` names the hero (`$CD21`) in `$2A`; `$57AD`
+                // decides, `$B9` (`$57F7`) when the way is blocked.
                 result.push_str(&rom_text(0x2a, &self.hero_text("{HERO}"), "", ""));
-                if self.master_battle_escape() || self.rng.range(1, 100) <= chance {
+                let foes = self.living_opponents();
+                let foes_held = foes
+                    .iter()
+                    .all(|&s| rules::escape_holds(self.rom_state_bytes(Who::Enemy(s))));
+                let best = |levels: Vec<i32>| levels.into_iter().max().unwrap_or(0);
+                let party_level = best(
+                    (0..self.party.len().min(3))
+                        .filter(|&i| self.party[i].hp > 0)
+                        .map(|i| self.party[i].level)
+                        .collect(),
+                );
+                let foe_level = best(
+                    foes.iter()
+                        .map(|&s| ENEMIES[self.opponent(s).id].level)
+                        .collect(),
+                );
+                let byte = if matches!(self.battle_round, 1..=3) {
+                    self.rng.byte()
+                } else {
+                    0
+                };
+                if rules::escape_succeeds(
+                    self.battle_round,
+                    byte,
+                    foes_held,
+                    party_level,
+                    foe_level,
+                ) {
                     self.battle_message = result;
                     self.scene = Scene::Message;
                     self.return_scene = self.gate_field_scene();

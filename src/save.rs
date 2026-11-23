@@ -319,6 +319,11 @@ impl Game {
         if battle && self.first_round != 2 {
             writeln!(s, "OPENING {}", self.first_round).unwrap();
         }
+        // Optional round counter (`$DB76`) for the escape odds; older saves
+        // resume at 0, where fleeing always works.
+        if battle && self.battle_round != 0 {
+            writeln!(s, "ROUND {}", self.battle_round).unwrap();
+        }
         // Optional WLD trailer (roster `+$60`): party, farm, then a pending
         // newcomer. Saves without it load 0 (always obedient).
         let pending = self.pending_join.as_ref().map(|j| j.monster.wild);
@@ -803,6 +808,11 @@ impl Game {
         if r.0.clone().next() == Some("OPENING") {
             r.get::<String>()?;
             self.first_round = r.bounded(0, 1)? as u8;
+        }
+        self.battle_round = 0;
+        if r.0.clone().next() == Some("ROUND") {
+            r.get::<String>()?;
+            self.battle_round = r.bounded(0, 255)? as u8;
         }
         if r.0.clone().next() == Some("WILD") {
             r.get::<String>()?;

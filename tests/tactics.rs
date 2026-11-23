@@ -137,3 +137,67 @@ fn party_ai_picks_an_action_for_an_automatic_monster() {
         );
     }
 }
+
+#[test]
+fn escape_follows_the_rom_round_bars() {
+    use dwm_port::combat_rules::{escape_holds, escape_succeeds};
+    // Round 0 (a surprise opening) and 4+ always get away.
+    assert!(escape_succeeds(0, 0xff, false, 1, 99));
+    assert!(escape_succeeds(4, 0xff, false, 1, 99));
+    for (round, bar) in [(1, 0x40), (2, 0x80), (3, 0xc0)] {
+        assert!(escape_succeeds(round, bar - 1, false, 1, 99));
+        assert!(!escape_succeeds(round, bar, false, 1, 99));
+        // Held opponents or a level lead of more than 4 still let it work.
+        assert!(escape_succeeds(round, 0xff, true, 1, 99));
+        assert!(escape_succeeds(round, 0xff, false, 10, 5));
+        assert!(!escape_succeeds(round, 0xff, false, 9, 5));
+    }
+    assert!(escape_holds([0x10, 0, 0, 0, 0, 0, 0, 0]));
+    assert!(escape_holds([0, 0, 0, 0x01, 0, 0, 0, 0]));
+    assert!(escape_holds([0, 0, 0, 0, 0, 0x40, 0, 0]));
+    assert!(!escape_holds([0x2f, 0xff, 0xff, 0xc0, 0xff, 0x3f, 0, 0]));
+}
+
+#[test]
+fn scripted_fights_cannot_be_fled() {
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    g.start_battle(Some(2), false);
+    g.story.set(0xda09, 1);
+    g.menu_choice = 3;
+    g.choose_battle();
+    g.resolving_round = true;
+    g.menu_choice = 3;
+    g.choose_battle();
+    assert_eq!(g.return_scene, Scene::Battle);
+    assert_eq!(
+        g.battle_message,
+        dwm_port::battle::rom_text(0xf5, "", "", "")
+    );
+}
+
+#[test]
+fn rounds_count_and_survive_saves() {
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    g.start_battle(Some(2), false);
+    assert_eq!(g.battle_round, 0);
+    g.party[0].hp = 999;
+    g.party[0].stats.hp = 999;
+    g.party[0].stats.attack = 1;
+    g.first_round = 2;
+    g.submit_battle_action(PlannedAction {
+        kind: ActionKind::Fight,
+        id: 255,
+        target: 0,
+    });
+    assert_eq!(g.battle_round, 1);
+    assert!(g.in_battle());
+    {
+        let text = g.encode_save();
+        assert!(text.contains("ROUND 1"), "{text}");
+        let mut loaded = Game::default();
+        loaded.decode_save(&text).unwrap();
+        assert_eq!(loaded.battle_round, 1);
+    }
+}

@@ -929,6 +929,31 @@ pub fn experience_share(total: u32, members: u8) -> u32 {
 pub fn farm_experience(total: u32) -> u32 {
     (total & 0xff_ffff) / 16
 }
+/// `$50:$57AD`: whether the party gets away. Round `$DB76` 0 (a surprise
+/// opening) or 4+ always works; rounds 1-3 need `$C899` (`byte`) below `$40`,
+/// `$80` or `$C0`. Failing that it still works when every living opponent is
+/// held (`$58A6`) or the party's best level beats the opponents' best by more
+/// than 4 (`$58D0`); otherwise `$B9`, the way is blocked.
+pub fn escape_succeeds(
+    round: u8,
+    byte: u8,
+    foes_held: bool,
+    party_level: i32,
+    foe_level: i32,
+) -> bool {
+    let bar = match round {
+        1 => 0x40,
+        2 => 0x80,
+        3 => 0xc0,
+        _ => return true,
+    };
+    byte < bar || foes_held || foe_level + 4 < party_level
+}
+/// `$58A6`: an opponent is held while `$DB02 & $D0`, `$DB05 & $3F` or
+/// `$DB07 & $C0` (Ironize) is set.
+pub fn escape_holds(state: [u8; 8]) -> bool {
+    state[0] & 0xd0 != 0 || state[3] & 0x3f != 0 || state[5] & 0xc0 != 0
+}
 /// `$50:$625B`: experience saturates at 9,999,999 (`$98967F`).
 pub const EXPERIENCE_CAP: i64 = 9_999_999;
 /// `$57:$7997`: the obedience bonus, 27 entries per tactic (CHARGE, MIXED,
