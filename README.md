@@ -112,7 +112,7 @@ credits and Watabou epilogue. Staff names, monster portraits and the Starry Nigh
 sky are extracted locally from the ROM. Match opponents, pending commands,
 registration and cinematic progress survive saving/loading.
 
-This remains an incomplete reimplementation. Automatic tactics, battle
+This remains an incomplete reimplementation. Battle
 animations/cues, several optional services and some audio behavior still
 differ. The spirit birth follows the ROM's scene timeline, sparkle sprites and
 hall lighting (`$02:$5FD6`), and the staff roll uses original credits,
@@ -162,8 +162,9 @@ your personal save. The suite does not require a display.
 Battle and field windows use the ROM's rounded frame tiles and 8×8 text font.
 The battle screen shows three party status columns and a two-column command
 grid, with skill/target selection windows and 18-cell paged messages. The native
-SKIL command occupies the original PLAN position while full tactics remain
-unfinished. Field exploration uses the full 128-pixel map with a 16-pixel party
+SKIL command occupies the original fourth command (`$50:$6ED2`). FIGHT opens the
+ROM's tactic windows: a choice between every monster and each one (`$6F1A`,
+native ALL/EACH labels) and the CHARGE/MIXED/CAUTIOUS/COMMAND list (`$6F60`). Field exploration uses the full 128-pixel map with a 16-pixel party
 HUD; INFO, SKIL, ITEM and OPTN open over it. Options provide SAVE, MAP, FARM and
 BACK. Party, bag, storage, field skills and breeding use matching ROM-font
 windows. Pickup and unavailable-action notices appear in message boxes.
@@ -214,6 +215,9 @@ See [Rust migration notes](docs/RUST_MIGRATION.md) for validation and architectu
 - Tab, C, or Escape in the field: open INFO / SKIL / ITEM / OPTN.
 - Battle command grid: Up/Down changes rows; Left/Right changes columns. In team
   battles, choose an enemy after selecting FIGHT or a single-target attack skill.
+- FIGHT: pick ALL or EACH (with two or more monsters still to order), then a
+  tactic. CHARGE, MIXED and CAUTIOUS let the monster act on its own; COMMAND
+  attacks, and SKIL/ITEM give it any other order. Escape/X steps back.
 - Arena: talk across the receptionist’s counter, choose a class, then confirm
   its fee. During matches, confirm FIGHT for an automatic round or select GIVE UP.
 - P: open the party screen; select a monster to make it active in battle.
@@ -340,6 +344,10 @@ port.
 
 Monster tendencies are saved in an optional trailing `TENDENCIES` line, written
 only when a roster monster differs from neutral `$80`. Older saves load as neutral.
+Tactics use an optional `TACTICS` line (tactic and last non-COMMAND tactic per
+roster monster); saves without it predate tactics and load COMMAND. A battle in
+progress also writes an optional `ROUND` line (`$DB76`); older saves resume at
+round 0, where running always works.
 Mid-battle guards and wards (Barrier, MagicWall, TwinHits, Ironize) use a similar
 optional `WARDS` line, five values per opponent and roster monster. Other skill
 states (Dodge, SideStep, reflection, seals, Cover partners, ...) follow on an
@@ -440,6 +448,27 @@ See [docs/ROM_RESEARCH.md](docs/ROM_RESEARCH.md) for source addresses, validatio
 limits, and the current recruitment investigation.
 
 ## Battle rounds and stat effects
+
+**Tactics.** Each monster keeps its tactic (record byte 2 bits 4-7,
+`$51:$44F7`/`$4AC0`); new monsters start on CHARGE (`$14:$401D` clears the
+record). Monsters under CHARGE, MIXED or CAUTIOUS take their action from the
+`$57:$7129` action AI when the round resolves. Disobedience (`$57:$6EDE`,
+`$7A5D`) rolls against each monster's own tactic. A single-ally skill chosen
+this way goes to the ally with the lowest HP share (a native choice).
+
+**Random numbers.** Battles and the field share the cartridge generator
+(`$00:$12D0`, `$C899:$C89A`). Rolls read the refreshed `$C899`, or `$C899` |
+`$C89A` << 8 for 16-bit rolls, as in the ROM. The binary seeds it from the OS
+and steps it once per frame, standing in for the ROM's idle stepping
+(`$00:$02DB`). Rolls with no ROM counterpart (native ranges and shuffles) use
+the same state.
+
+**Running.** Any scripted fight (`$DA09` ≠ 0: bosses, masters and scripted
+battles) cannot be fled (`$51:$43C9`, `$50:$571E`, message `$F5`). Elsewhere
+`$50:$57AD` decides. Round `$DB76` 0 (a surprise opening) or 4+ always gets
+away. Rounds 1-3 need `$C899` below `$40`, `$80` or `$C0`; failing that, the
+party still escapes when every opponent is asleep, stunned or ironized
+(`$58A6`) or its best level is more than 4 above the opponents' (`$58D0`).
 
 Upper/Increase raise DEF rather than ATK; Sap/Defence lower DEF. Speed/SpeedUp
 and Slow/SlowAll modify AGL. These changes use the original base-stat increments,
