@@ -41,6 +41,10 @@ fn registered_class(class: usize) -> (Game, TestDir) {
     g.handle_key(13);
     g.handle_key(13);
     until(&mut g, Scene::Battle);
+    // The match fades in from white (`$51:$4033`) after the wipe.
+    while g.story.get(0xc850) != 0 {
+        g.tick_story();
+    }
     (g, dir)
 }
 #[test]
@@ -747,4 +751,35 @@ fn one_fresh_journey_connects_opening_all_ranks_mandatory_gates_and_the_ending()
     g.save_game();
     let loaded = resume(&g);
     assert!(loaded.story.flag(0xee));
+}
+
+#[test]
+fn arena_matches_open_behind_the_encounter_wipe() {
+    // `$04:$5E5E` (op `$20`) sets `C8EB` bit 6, so the next match starts
+    // behind `$13:$7366`'s wipe and jingle like a field encounter.
+    let (mut g, _dir) = registered_class(0);
+    for i in 0..3 {
+        g.select_opponent(i);
+        g.enemy_hp = 0;
+        let mut result = String::new();
+        g.complete_win(&mut result);
+        g.battle_message = result;
+    }
+    let mut wiped = false;
+    for _ in 0..40000 {
+        if g.encounter_wipe.is_some() {
+            wiped = true;
+            assert!(matches!(g.scene, Scene::Farm | Scene::Dungeon));
+        } else if g.scene == Scene::Battle {
+            break;
+        } else if g.scene == Scene::Message {
+            g.handle_key(13);
+        }
+        if !g.story.pages.is_empty() {
+            g.handle_key(13);
+        }
+        g.tick_story();
+    }
+    assert!(wiped);
+    assert!(g.arena_battle());
 }

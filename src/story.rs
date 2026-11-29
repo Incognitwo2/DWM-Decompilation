@@ -1038,12 +1038,19 @@ impl Game {
             0x1e => self.story.set(0xd8d7, self.story.get(0xd8d7) & !0x20),
             0x1f => self.setup_arena_actors(),
             0x20 => {
+                let field = self.scene;
                 if self.rom_room == Some(93) {
                     self.start_arena_match();
                 } else {
                     self.story.set(GATE_BOSS_FIGHT, 0);
                     self.story.set(0xda09, 1);
                     self.start_scripted_formation();
+                }
+                // `$04:$5E5E` sets `C8EB` bit 6 like op 5: the wipe first.
+                if matches!(field, Scene::Farm | Scene::Dungeon)
+                    && !matches!(self.scene, Scene::Farm | Scene::Dungeon)
+                {
+                    self.begin_encounter_wipe(field);
                 }
             }
             0x21 => self.play_sound(a[0] as u8),
