@@ -39,15 +39,31 @@ def effect_mask(rom, sound_id):
     return mask
 
 
-def effect_lengths(rom, asset, destination):
-    ids = {0x53, 0x55, 0x59, 0x5c, 0x60}
+def script_ids(rom, op):
+    """Sound ids passed to event command `op` in the script banks."""
+    ids = set()
     for bank in range(12, 16):
         data = rom[bank*16384:(bank+1)*16384]
         for at in range(0, 16380, 2):
-            if data[at:at+2] == b'\x21\xff' and data[at+3] == 0 and 0 < data[at+2] < 160:
+            if data[at:at+2] == bytes([op, 0xff]) and data[at+3] == 0 and 0 < data[at+2] < 160:
                 ids.add(data[at+2])
-    key = hashlib.sha256(rom + b'lengths-v1' + bytes(sorted(ids))).hexdigest()
-    cache = destination/'audio-lengths.json'
+    return ids
+
+
+def effect_lengths(rom, asset, destination):
+    ids = {0x53, 0x55, 0x59, 0x5c, 0x60} | script_ids(rom, 0x21)
+    return measured_lengths(rom, asset, ids, destination/'audio-lengths.json', b'lengths-v1')
+
+
+def jingle_lengths(rom, asset, destination):
+    """Music requests of event `$41` that end, for `$46`'s wait."""
+    ids = script_ids(rom, 0x41)
+    return measured_lengths(rom, asset, ids, destination/'jingle-lengths.json', b'jingles-v1')
+
+
+def measured_lengths(rom, asset, ids, cache, version):
+    """Stereo samples at 44.1 kHz until each id falls silent (0 if it loops)."""
+    key = hashlib.sha256(rom + version + bytes(sorted(ids))).hexdigest()
     if cache.exists():
         saved = json.loads(cache.read_text())
         if saved.get('key') == key:
@@ -100,5 +116,9 @@ def emit(rom, destination):
         rows.append(f'pub static ROM_{name.upper()}_GBS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"),"/{name}.gbs"));')
     rows.append(f'pub static ROM_ROOM_MUSIC: [u8;107] = {list(rom[offset(1,0x4373):offset(1,0x4373)+107])};')
     rows.append(f'pub static ROM_EFFECT_LENGTHS: [u32;160] = {lengths};')
+    jingles = jingle_lengths(rom, sound_asset(rom, False), destination)
+    # Frames at the Game Boy's 59.7275 Hz from stereo 44.1 kHz samples.
+    frames = [round(n / 2 / 44100 * 59.7275) for n in jingles]
+    rows.append(f'pub static ROM_JINGLE_FRAMES: [u16;160] = {frames};')
     rows.append(f'pub static ROM_EFFECT_MASKS: [u8;160] = {[effect_mask(rom,i) for i in range(160)]};')
     (destination/'audio.rs').write_text('\n'.join(rows))

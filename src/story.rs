@@ -374,6 +374,10 @@ impl Game {
         self.tick_actor_animations();
         if self.story.enabled {
             self.story.frame = self.story.frame.wrapping_add(1);
+            let left = self.jingle_frames();
+            if left > 0 {
+                self.set_jingle_frames(left - 1);
+            }
         }
         if self.story.enabled && self.tick_rom_fade() {
             return;
@@ -1164,6 +1168,20 @@ impl Game {
             0x41 => {
                 self.story.set(0xc8b6, self.story.get(0xc8b5));
                 self.play_music(a[0] as u8);
+                let frames = ROM_JINGLE_FRAMES
+                    .get(usize::from(a[0] as u8))
+                    .copied()
+                    .unwrap_or(0);
+                self.set_jingle_frames(frames);
+            }
+            // `$04:$67FD` repeats until the four music channels (`DDB4`,
+            // `DDCE`, `DDE8`, `DE02`) have finished `$41`'s jingle.
+            0x46 => {
+                let left = self.jingle_frames();
+                if left > 0 {
+                    self.story.wait = u32::from(left);
+                    self.story.set(0xfff2, 1);
+                }
             }
             0x4e => {
                 let map = self.rom_room.unwrap_or(self.story.map);
@@ -1207,7 +1225,7 @@ impl Game {
                     self.story.pc = a[1];
                 }
             }
-            0x44 | 0x46 => {}
+            0x44 => {}
             0x47..=0x4a => {
                 if let Some(n) = self.story.actor_mut(actor) {
                     n.facing = match op {
@@ -1695,6 +1713,18 @@ impl Game {
             27 | 120 => self.story.set(GATE_LIST_PAGE, 0),
             _ => {}
         }
+    }
+    /// Frames left of the last `$41` jingle (0 when it loops or has ended).
+    pub fn jingle_frames(&self) -> u16 {
+        u16::from_le_bytes([
+            self.story.get(JINGLE_FRAMES),
+            self.story.get(JINGLE_FRAMES + 1),
+        ])
+    }
+    fn set_jingle_frames(&mut self, frames: u16) {
+        let [lo, hi] = frames.to_le_bytes();
+        self.story.set(JINGLE_FRAMES, lo);
+        self.story.set(JINGLE_FRAMES + 1, hi);
     }
     /// Roster indices (party, then farm) of the unhatched eggs (`$0A:$621C`).
     pub fn egg_slots(&self) -> Vec<usize> {
@@ -2365,6 +2395,8 @@ pub const PICKER_DIGIT: u16 = 0xf336;
 pub const LIBRARY_PAGE: u16 = 0xf33c;
 /// Native: the Travelers' Gates list page + 1 (0 closed).
 pub const GATE_LIST_PAGE: u16 = 0xf33d;
+/// Native: frames left of the last `$41` jingle (16-bit), for `$46`.
+pub const JINGLE_FRAMES: u16 = 0xf33e;
 /// The gate names of the `$04` menu 13 list, drawn from tiles `$56:$0F`
 /// onwards (`$09:$5FE4`).
 pub const GATE_LIST_NAMES: [&str; 16] = [

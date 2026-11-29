@@ -553,3 +553,27 @@ fn the_gate_list_shows_open_gates_and_cleared_bosses_over_two_pages() {
     assert_eq!(texts, [0x66, p0, p1, p1, p0, 0x47e], "{texts:X?}");
     assert!(g.gate_list_page().is_none());
 }
+
+#[test]
+fn a_jingle_wait_holds_the_script_until_the_fanfare_ends() {
+    // Bank `$0C` `$4D22`: `$41 $3F` (the fanfare), then `$46` waits for it.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = 0x0c;
+    g.story.pc = 0x4d22;
+    let fanfare = u32::from(dwm_port::data::ROM_JINGLE_FRAMES[0x3f]);
+    assert!(fanfare > 60, "{fanfare}");
+    let mut frames = 0;
+    // `pc` steps past `$46` at once; `$09` at `$4D28` runs after the wait.
+    while g.story.pc <= 0x4d28 {
+        g.tick_story();
+        frames += 1;
+        assert!(frames < 2000, "the wait never ended");
+    }
+    assert!(
+        (fanfare..fanfare + 4).contains(&frames),
+        "{frames} for {fanfare}"
+    );
+}
