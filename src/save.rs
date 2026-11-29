@@ -483,8 +483,8 @@ impl Game {
                 },
                 ..PartyMonster::default()
             };
-            for i in 0..skill_slots {
-                m.learned_skills[i] = r.bounded(0, 255)? as usize;
+            for skill in &mut m.learned_skills[..skill_slots] {
+                *skill = r.bounded(0, 255)? as usize;
             }
             roster.push(m);
         }
@@ -982,9 +982,9 @@ impl Game {
                     y = 5;
                 }
             } else {
-                for yy in 0..self.dungeon_map.len() {
-                    for xx in 0..self.dungeon_map[yy].len() {
-                        if self.dungeon_map[yy][xx] != b'#' {
+                for (yy, row) in self.dungeon_map.iter().enumerate() {
+                    for (xx, &cell) in row.iter().enumerate() {
+                        if cell != b'#' {
                             x = xx as i32;
                             y = yy as i32;
                         }

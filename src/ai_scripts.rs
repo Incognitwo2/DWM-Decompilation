@@ -402,9 +402,9 @@ fn handler(v: &View, s: &mut Script, at: u16) {
             } else {
                 0xffff
             };
-            for c in foe + 1..foe + 3 {
-                if v.alive(c) && input.slots[c].defense < lowest {
-                    lowest = input.slots[c].defense;
+            for (c, slot) in input.slots.iter().enumerate().skip(foe + 1).take(2) {
+                if v.alive(c) && slot.defense < lowest {
+                    lowest = slot.defense;
                 }
             }
             if attack >= lowest {
@@ -618,9 +618,9 @@ fn handler(v: &View, s: &mut Script, at: u16) {
         0x551B if class2(input) && matches!(id, 0x18 | 0x1e | 0x1f | 0x72 | 0x73 | 0x77) => {
             let mut sum = 0u16;
             let mut count = 0;
-            for c in foe..foe + 3 {
+            for (c, slot) in input.slots.iter().enumerate().skip(foe).take(3) {
                 if v.alive(c) && (v.state(c, 1) & 0x02 != 0 || v.state(c, 5) & 0x03 != 0) {
-                    sum = sum.wrapping_add(input.slots[c].attack);
+                    sum = sum.wrapping_add(slot.attack);
                     count += 1;
                 }
             }
@@ -772,11 +772,10 @@ fn handler(v: &View, s: &mut Script, at: u16) {
                 return;
             }
             let mut low = 0;
-            for c in own..own + 3 {
+            for (c, ally) in input.slots.iter().enumerate().skip(own).take(3) {
                 if c == me || !v.alive(c) {
                     continue;
                 }
-                let ally = &input.slots[c];
                 if (ally.max_hp / 10).max(1) >= ally.hp {
                     low += 1;
                 }
@@ -827,12 +826,12 @@ fn handler(v: &View, s: &mut Script, at: u16) {
             if !class2(input) {
                 return;
             }
-            for c in foe..foe + 3 {
+            for (c, slot) in input.slots.iter().enumerate().skip(foe).take(3) {
                 if !v.alive(c) {
                     continue;
                 }
                 let mut full = true;
-                for &k in &input.slots[c].skills {
+                for &k in &slot.skills {
                     if k == 0xff {
                         full = false;
                         break;
@@ -1441,9 +1440,9 @@ fn matched_attack(input: &AiInput, foe: usize, e: usize) -> bool {
     } else {
         0
     };
-    for c in foe + 1..foe + 3 {
-        if input.slots[c].alive && input.slots[c].defense < lowest {
-            lowest = input.slots[c].defense;
+    for slot in &input.slots[foe + 1..foe + 3] {
+        if slot.alive && slot.defense < lowest {
+            lowest = slot.defense;
         }
     }
     let attack = input.slots[e].attack;
