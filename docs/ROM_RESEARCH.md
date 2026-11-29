@@ -1668,6 +1668,20 @@ Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); te
 - `$1BD5(a)`, called by the screen fades (`$16BF`, `$176D`, `$17B9`) with interval `$C850 >> 2` (or `+ 2`), fades the music unless `$C88F` (warp hold) is set, the interval is 0 or above `$7F`, or NR50 is silent. On CGB (`$C81C` = 1) the interval is not halved.
 - `$1C18`, every frame: after `$C895` frames both NR50 nibbles drop by 1 (max 8 steps, `$C896`); at 0 the driver stops (`$3331`, unless `$C86C`). The music then starts at full `$77` again. Native: `audio.rs` keeps the same state in `$C894`–`$C897` and sends `AudioEvent::Volume`, which `platform.rs` applies as (n + 1) / 8 per side.
 
+## Battle transitions (`$13:$7366`, `$50:$6418`)
+
+- A walking encounter (`$16:$6F93`) or script op 5/`$5A` (`$04:$580A`, `$6D56`) sets `C8EB` bit 6, and the field hands over to `$13:$7366` (states in `C905`). State 0 plays jingle `$4B`, or `$4D` when `C969` = 0 (a map, not a maze floor) and map `C968` ≥ `$30`, and picks the wipe `C899 % 3`.
+- The wipes write tile `$E6` through `$777F`/`$7788` into the 32×32 BG map from `C90B`/`C90C`. Stripes (`$7420`) take 20 frames; the spiral (`$7486`) runs two `$B4`-tile halves at six tiles a frame; the rings (`$75D7`) draw nine rings, one every other frame. `$779F` then waits until the music channels `DDB4/DDCE/DDE8/DE02` are all `$FF`.
+- State 2 clears bit 6, calls `$17` entry 10, fades to white with `$1688(4)` and sets `C88A` = 2. Battle mode fades in with `$FC` (`$51:$4033`).
+- Battles end with `$1688(4)` (`$50:$6418`, `$55:$4DAB`) and `C88A` = 1; field mode fades the room in with `$FC` (`$01:$404E`).
+- Native: `wipe.rs` reproduces the jingle, the three patterns and the jingle wait, and the battle's music starts once it ends. The wipe is pure black, and its grid is the screen's (the field camera stops on tile boundaries). The fades run only in story mode, where the port draws `$1688` fades; no input is taken during the wipe or the exit fade. The native flag `$F340` marks a battle screen (1) and its exit fade (2).
+- Event `$46` (`$04:$67FD`) waits on the same channels; the port counts down the jingle's length (`ROM_JINGLE_FRAMES`, measured with libgme at build time) from op `$41`.
+
+## Service menus `$04` (`$09:$4005`, index `C8EF`)
+
+- Menu 8, the Library (`$12:$6061`): a family, then an owned species (`CA94`) of it, then its page (`$12:$63D0`). The page prints the species name (bank `$41` string group 5), the two breeding parents (bank `$4D` group 0, nine tiles each, where `$10`+n is family n's icon) and three lines of description (group 1), then the skills from `DA39`. B on a page returns to the species grid. Native: the page layout.
+- Menu 13, the Travelers' Gates list (`$09:$5F24`, `$604D`): per gate, flag `$609E` lists it, flag `$607E` shows its boss and `$608E` names the species (`$6004`, bank `$41` group 5; otherwise group 2 entry `$6F`, empty). Eight gates a page, with a `$E7` marker when there are more than eight. Native: boss names are cut to seven letters (the ROM's strip holds nine).
+
 ## Menu letter sheets (bank `$2E` LZ streams)
 
 - `$2E:$00` loads at `$8D00` (tiles `$D0`–`$FF`) on every menu screen: Y E S (`$D4`–`$D6`), G L V (`$DD`–`$DF`), blank `$E0`, H M P (`$E1`–`$E3`), `:` `$E4`, `/` `$E5`, cursors `$E8`/`$E9`, separators `$EB`–`$ED`, digits `$F0`–`$F9`, and the window borders `$FA`–`$FF`.
