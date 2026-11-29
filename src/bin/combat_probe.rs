@@ -498,6 +498,19 @@ fn main() {
                     v[3] != 0
                 ))
             ),
+            // Input: guard, cover, iron, states; output the same after one
+            // round's aging (`$50:$6ABC`).
+            "--age-round" => {
+                let mut w = dwm_port::game::Wards {
+                    guard: v[0] as u8,
+                    cover: v[1] as u8,
+                    iron: v[2] as u8,
+                    states: v[3] as u32,
+                    ..Default::default()
+                };
+                w.age_round();
+                println!("{} {} {} {}", w.guard, w.cover, w.iron, w.states)
+            }
             "--iron-round" => {
                 let (left, worn) = r::iron_round(v[0] as u8);
                 println!("{left} {}", u8::from(worn))

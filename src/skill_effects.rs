@@ -29,6 +29,7 @@ pub fn is_special(id: usize) -> bool {
             | 0x3c
             | 0x3e
             | 0x41
+            | 0x42
             | 0x43
             | 0x52
             | 0x53
@@ -476,6 +477,8 @@ impl Game {
             .allies_of(Party(0))
             .into_iter()
             .chain(self.allies_of(Enemy(0)))
+            // `$53:$5192`: an airborne monster cannot take the redirect.
+            .filter(|&w| !self.who_wards(w).airborne())
             .map(global)
             .collect();
         let (byte, rand) = (self.rng.byte(), self.rng.byte());
@@ -754,6 +757,20 @@ impl Game {
                 for w in covered {
                     self.update_wards(w, |x| x.cover = slot);
                 }
+            }
+            // HighJump (`$52:$46CF`). Unless airborne, the actor sets `$DB06`
+            // bits 2-3 and ends its turn (`$548D`, no message beyond `$32`).
+            // Its forced next action (`$57:$75A2`) lands: the bits clear and
+            // the target takes the ordinary strike (`$519A`) times 1.5.
+            0x42 => {
+                if !self.who_wards(actor).airborne() {
+                    self.update_wards(actor, |w| w.states |= ST_AIRBORNE);
+                    return;
+                }
+                self.update_wards(actor, |w| w.states &= !(ST_AIRBORNE | ST_LANDING));
+                let Some(t) = single_foe(self) else { return };
+                let t = self.redirect_strike(actor, t, id, result);
+                self.who_strike(actor, t, id, result);
             }
             0x3c | 0x3e => {
                 let Some(t) = single_foe(self) else { return };

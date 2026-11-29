@@ -277,7 +277,7 @@ gate falls through to ordinary dodge on odd bytes. The complete gate matches
 9,144 original-byte cases with RNG, target eligibility, agility access, and
 presentation helpers stubbed. Native physical attacks use decoded flags7/flags8
 and separate persistent accuracy marks. SideStep and airborne states are tested
-in the pure gate but not yet represented in native battle state. The native
+in the pure gate. SideStep is native, and so are the airborne states (see HighJump). The native
 incapacitation check uses supported ailment IDs; the complete ROM flag model and
 pre-gate DB42 guard state still need translation.
 
@@ -341,8 +341,8 @@ strikes on the party; ordinary opponents never roll the bit.
 
 Still unverified or approximate:
 - The `$DB06/$DB07` state bits are rebuilt from native wards for the action AI
-  (`rom_state_bytes`). HighJump's airborne bits `$DB06 & $0C` and `$DB07` bit 4
-  have no native state.
+  (`rom_state_bytes`), including HighJump's airborne bits `$DB06 & $0C`.
+  `$DB07` bit 4 has no native state.
 - `$53:$5622-$5677` is the generic per-target step, so easy dodge precedes every
   handler. The port gates strikes (Whistle, StepGuard and MapMagic among them)
   and Ramming/Kamikaze (`easily_dodges`, no recoil or self-KO). Ahhh (`$DD`) and
@@ -534,8 +534,8 @@ Not ported:
 - CHARGE/MIXED/CAUTIOUS for the party;
 - `$DB00/$DB01` bit 3 (passed as clear);
 - `$DB6B`'s real contents (passed as 0);
-- the HighJump airborne state (bit 2) and `$DB07` bit 4, which native battles do
-  not set.
+- `$DB07` bit 4, which native battles do not set. HighJump's airborne `$DB06`
+  bits are set (see HighJump).
 
 A skill the native engine cannot run counts as rejected. A class-0 pick it cannot
 run becomes Attack.
@@ -544,11 +544,65 @@ run becomes Attack.
 
 `$52:$4C81` runs Defence `$8D`, StrongD `$8E` and BladeD `$90`. It writes guard type
 `action − $8C` (Defence 1, StrongD 2) or 4 (BladeD) into `$DB09` bits 0–2 and keeps
-the high nibble, which holds the cover partner. The only bulk clear is battle
-setup `$51:$549B`/`$54B4` (zeroing `$DB02–$DB41`), and no other `$DB09` writer
-exists. So a guard lasts the rest of the battle until another guard overwrites it;
-Dodge writes type 0. This conclusion is static and was not confirmed in an
-emulator.
+the high nibble, which holds the cover partner. Battle setup `$51:$549B`/`$54B4`
+zeroes `$DB02–$DB41`, and the round aging below also zeroes every slot's `$DB09`.
+A guard therefore lasts only the round in which it is used. Dodge writes type 0.
+An earlier note said guards lasted the battle; it missed the `[hl+]` walk at
+`$50:$6AE1`.
+
+### Round aging (`$50:$6ABC`)
+
+Battle state 10 (`$50:$6AAC`, entered from `$60CB`) runs substate 0, `$6ABC`, once
+per round after the commands and turn order are fixed and before the first
+action. It clears bits 4 and 6 of `$DB00/$DB01`, then walks the eight 8-byte slot
+blocks at `$DB02`:
+
+- `$DB04` loses bit 7 (the critical flag).
+- `$DB06` becomes `rrca & $55`. Two-bit timers last into the next round: HighJump's
+  `$0C` becomes `$04`, then 0; ChargeUP `$03` becomes `$01`, then 0; SuckAir `$30`
+  becomes `$10`; Focus bit 7 moves to bit 6.
+- `$DB07` is rewritten (`$6B06`) only when bits 4–5 are set: LifeSong's bit 5
+  moves to bit 4 and bit 4 clears. SideStep (bits 2–3) and Ironize (bits 6–7) stay.
+- `$DB08 &= $C0`, which drops SuckAll, Beserker, Imitate, Cover and Dodge.
+- `$DB09` (the guard) becomes 0.
+- The eight `$DB42` round flags clear.
+
+`tests/test_rom_round_aging.py` runs the routine in the SM83 interpreter against
+`Wards::age_round` over 500 slot states. Natively, `age_battle_round` ages every
+party member and opponent. Not ported: the `$DB06` timers of ChargeUP, SuckAir and
+Focus, and LifeSong's `$DB07` step. These have no combat consumer natively, and
+`finish_song` runs LifeSong's second turn.
+
+### HighJump (`$52:$46CF`)
+
+- **Jump turn:** the MP check (`$53:$480E`) and deduction (`$49E8`) run as usual.
+  `$53:$52F8` skips target selection. The handler sets the actor's `$DB06 |= $0C`,
+  queues nothing (`$548D`) and ends the action (`$D9ED = 6`). The only text is the
+  announcement `$32` ("flies high in the sky!").
+- **Command skip:** at the next command phase, `$50:$47C9`/`$488E`/`$4F01` skip an
+  airborne party member's menu. `$57:$75A2` forces `$42` for every AI class.
+- **Landing turn:** `$53:$493D` skips the MP check and `$4B92`/`$4BC3` the
+  deduction. `$58:$57C5` announces `$33` ("dives down with force!"). The target is
+  the planned one (`$DCED`). The handler clears `$DB06 & $0C`, takes the ordinary
+  strike (`$519A` → `$60D7`) and scales it by 1.5 (`$6979`).
+- **Against an airborne target:** `$53:$5427` stops any action with record byte 9
+  bit 5, and `$5747` any byte-7-bit-7 strike, with `$C1` ("But it doesn't reach").
+  Dodge's redirect skips airborne slots (`$5192`). The tendency passes and the
+  bank `$57/$58` AI weights also read the bits.
+
+Natively, HighJump is a special skill. Party and opponent landings follow the
+rules above, and the target's airborne state blocks strikes in `physical_hit`.
+`tests/high_jump.rs` covers both turns, the 1.5× landing and the blocked strikes.
+
+Still unverified or approximate:
+- The command menu still opens for an airborne party member, and its order is
+  replaced by the landing.
+- Non-strike skills with byte 9 bit 5 (dances, licks, status breaths) are not yet
+  stopped by an airborne target.
+- `$52:$7DFC` (an Imitate path that ignores a fresh `$0C` jump) and
+  `$50:$40D3` (a `$DB61` slot pick) are not ported.
+- The landing goes through the native strike, so guards and Beserker apply. The
+  `$519A`/`$54EA` path may skip them.
 
 `$53:$59EC–$5A42` applies the target's guard after battle cry. The test uses skill
 record byte 7 (`$DCFD`, the port's `flags7`):
@@ -803,8 +857,8 @@ Verified against the original bytes (`tests/test_rom_special_skills.py`):
   below `$40` for an enemy target outside link play, or `$AA` otherwise
   (`$DB` wakes, `$DC` comes to its senses). Link play is not modelled.
 - **Durations:**
-  - The round end (`$50:$6ABC`) ages `$DB04`/`$DB06`–`$DB09` but never
-    touches `$DB02`.
+  - The round aging (`$50:$6ABC`, see Guards) ages `$DB04`/`$DB06`–`$DB09` but
+    never touches `$DB02`.
   - So paralysis (bit 6), confusion (bit 4), curse (bit 5) and poison
     (bits 0/1) last until cured: NumbOff (`$45A7`, `& $33`), DeChaos (`$45D8`),
     Antidote (`$458F`), a waking hit (`$5F29`, sleep and confusion only), or

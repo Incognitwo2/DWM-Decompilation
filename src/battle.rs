@@ -523,6 +523,8 @@ struct Guarding {
     easy_dodge: bool,
     /// Target's MagicWall (`$DB05` bit 6).
     magic_wall: bool,
+    /// Target is airborne after HighJump (`$DB06` bit 2).
+    airborne: bool,
     /// A party target's own roster `+$68` ranks (bred monsters inherit them);
     /// `None` uses the species row.
     ranks: Option<[u8; 27]>,
@@ -685,6 +687,15 @@ impl Game {
         guarding: Guarding,
     ) -> PhysicalHit {
         let s = SKILLS[id];
+        // `$53:$5427`: record byte 9 bit 5 cannot reach an airborne target
+        // (`$C1`); `$5747` turns other byte-7-bit-7 strikes away the same way.
+        if guarding.airborne && (s.flags9 & 0x20 != 0 || s.flags7 & 0x80 != 0) {
+            return PhysicalHit {
+                dodged: true,
+                unreached: true,
+                ..PhysicalHit::default()
+            };
+        }
         if rules::iron_blocks(guarding.iron, id, s.flags8, true) {
             return PhysicalHit {
                 iron: true,
@@ -721,6 +732,8 @@ impl Game {
             // Beserker (`$52:$6220`) doubles its own normal damage.
             0x3d => ordinary = (ordinary.clamp(0, 0xffff) * 2) & 0xffff,
             0x57 => ordinary = rules::rain_slash_damage(ordinary, self.sweep_index),
+            // HighJump's landing (`$52:$46EE`) scales its strike by 1.5 (`$6979`).
+            0x42 => ordinary = rules::family_bonus(ordinary),
             _ => {}
         }
         let mut counter = None;
@@ -812,8 +825,7 @@ impl Game {
             damage: rules::guarded_damage(damage, guarding.guard, s.flags7, guarding.fear),
             critical,
             counter,
-            iron: false,
-            dodged: false,
+            ..PhysicalHit::default()
         }
     }
     /// `$58:$5955`: the size class of a target's group for messages (`$DD72`):
@@ -945,6 +957,7 @@ impl Game {
             iron: self.enemy_wards.iron,
             side_step: self.enemy_wards.has(ST_SIDE_STEP),
             magic_wall: self.enemy_wards.magic_wall,
+            airborne: self.enemy_wards.airborne(),
             berserk: self.enemy_wards.has(ST_BESERK),
             ..Guarding::default()
         };
@@ -988,6 +1001,7 @@ impl Game {
             berserk: d.wards.has(ST_BESERK),
             easy_dodge: flags & rules::ROUND_EASY_DODGE != 0,
             magic_wall: d.wards.magic_wall,
+            airborne: d.wards.airborne(),
             ranks: Some(d.resistance_ranks()),
         };
         if id == 0x3d {
@@ -1023,6 +1037,9 @@ impl Game {
     ) -> String {
         if hit.iron {
             return iron_text(defender);
+        }
+        if hit.unreached {
+            return rom_line(0xc1, defender);
         }
         if hit.dodged {
             return rom_line(0x6e, defender);
@@ -1085,8 +1102,11 @@ impl Game {
         }
         let actor = self.active_index;
         let s = SKILLS[id];
+        let landing = !in_field && self.lands_high_jump(Who::Party(actor), id);
         // Farewell and MegaMagic (`mp 999`) spend all remaining MP.
-        let cost = if s.mp_cost >= 999 {
+        let cost = if landing {
+            0
+        } else if s.mp_cost >= 999 {
             self.party[actor].mp.max(1)
         } else {
             s.mp_cost
@@ -1133,14 +1153,18 @@ impl Game {
         } else {
             upper(species(self.enemy().species_id).name)
         };
-        let mut result = announcement(
-            id,
-            &upper(self.party[actor].display_name()),
-            &upper(s.name),
-            &target_name,
-        )
-        .trim_start()
-        .to_string();
+        let mut result = if landing {
+            rom_text(0x33, &upper(self.party[actor].display_name()), "", "")
+        } else {
+            announcement(
+                id,
+                &upper(self.party[actor].display_name()),
+                &upper(s.name),
+                &target_name,
+            )
+            .trim_start()
+            .to_string()
+        };
         if let Some(ward) = ward_skill(id) {
             self.party_cast_ward(ward, target, &mut result);
         } else if !in_field && crate::skill_effects::is_special(id) {
@@ -1382,7 +1406,9 @@ impl Game {
                     if hit.critical {
                         result.push_str(&critical_line());
                     }
-                    result.push_str(&damage_line(&name, hit.damage, false));
+                    if !hit.dodged {
+                        result.push_str(&damage_line(&name, hit.damage, false));
+                    }
                     if self.enemy_hp == 0 {
                         result.push_str(&knockout_line(&name, false));
                     } else if hit.damage > 0 {
@@ -1816,6 +1842,24 @@ impl Game {
             && m.wards.iron == 0
     }
     /// A battler's `$DB02..$DB09` bytes, as far as native state records them.
+    /// HighJump's second half: `$53:$493D` skips the MP check, `$4B92`
+    /// the deduction, and `$58:$57C5` announces `$33` instead.
+    fn lands_high_jump(&self, w: Who, id: usize) -> bool {
+        id == 0x42 && self.who_wards(w).airborne()
+    }
+    /// `$50:$6ABC`: every slot's round-scoped states age before the first
+    /// action of a round.
+    fn age_battle_round(&mut self) {
+        for m in &mut self.party {
+            m.wards.age_round();
+        }
+        let current = self.current_opponent();
+        for slot in 0..self.opponent_count() {
+            self.select_opponent(slot);
+            self.enemy_wards.age_round();
+        }
+        self.select_opponent(current);
+    }
     fn rom_state_bytes(&self, w: Who) -> [u8; 8] {
         let a = self.who_ailments(w);
         let wards = self.who_wards(w);
@@ -1834,7 +1878,11 @@ impl Game {
                 | bit(ST_MAGIC_BACK, 0x20)
                 | bit(ST_TAIL_WIND, 0x40),
             stuns | if wards.magic_wall { 0x40 } else { 0 } | bit(ST_EERIE, 0x80),
-            bit(ST_CHARGE, 0x01) | bit(ST_SUCK_AIR, 0x10) | bit(ST_FOCUS, 0x80),
+            bit(ST_CHARGE, 0x01)
+                | bit(ST_AIRBORNE, 0x0c)
+                | bit(ST_LANDING, 0x04)
+                | bit(ST_SUCK_AIR, 0x10)
+                | bit(ST_FOCUS, 0x80),
             bit(ST_SIDE_STEP, 0x04) | bit(ST_SINGING, 0x20) | (wards.iron.min(3) << 6),
             bit(ST_SUCK_ALL, 0x02)
                 | bit(ST_BESERK, 0x04)
@@ -2402,7 +2450,8 @@ impl Game {
                 ActionKind::Skill => action.id,
                 _ => continue,
             };
-            if self.party[i].hp == 0 {
+            // A `$DB06 & $0C` (airborne) actor skips both passes.
+            if self.party[i].hp == 0 || self.party[i].wards.airborne() {
                 continue;
             }
             let (first, second) = (self.rng.byte(), self.rng.byte());
@@ -2435,7 +2484,9 @@ impl Game {
             if self.party[i].hp == 0 || action.kind == ActionKind::None {
                 continue;
             }
-            let id = if action.kind == ActionKind::Skill {
+            let id = if self.party[i].wards.airborne() {
+                0x42
+            } else if action.kind == ActionKind::Skill {
                 action.id
             } else {
                 0x3a
@@ -2476,6 +2527,7 @@ impl Game {
         let mut summary = String::new();
         let mut ended = false;
         self.battle_anim.clear();
+        self.age_battle_round();
         for (_, actor) in keys {
             if actor < 3 && self.party[actor].hp == 0 {
                 continue;
@@ -2543,7 +2595,18 @@ impl Game {
                     continue;
                 }
                 self.active_index = actor;
-                let action = actions[actor];
+                // `$50:$47C9` skips an airborne member's command; `$57:$75A2`
+                // forces HighJump at the target it was given.
+                let airborne = self.party[actor].wards.airborne();
+                let action = if airborne {
+                    PlannedAction {
+                        kind: ActionKind::Skill,
+                        id: 0x42,
+                        target: actions[actor].target,
+                    }
+                } else {
+                    actions[actor]
+                };
                 let living = self.living_opponents();
                 if !living.is_empty() {
                     let slot = if self.arena_battle() {
@@ -2576,7 +2639,7 @@ impl Game {
                     // takes `$7F5F`'s action: Attack, Defence or Daze.
                     let mut action = action;
                     let mut ignored = String::new();
-                    if matches!(action.kind, ActionKind::Fight | ActionKind::Skill) {
+                    if !airborne && matches!(action.kind, ActionKind::Fight | ActionKind::Skill) {
                         let byte = self.rng.byte();
                         let m = &self.party[actor];
                         if rules::disobeys(m.wild, m.tendencies, usize::from(m.tactic), byte) {
@@ -2824,9 +2887,12 @@ impl Game {
             };
             use crate::skill_effects::Reaction;
             let me = Who::Enemy(self.current_opponent());
-            if let Some(id) = selected
-                .filter(|&id| id < SKILLS.len() && enemy_skill_cost(id, self.enemy_mp).is_some())
-            {
+            let landing = |g: &Self, id: usize| g.lands_high_jump(me, id);
+            if let Some(id) = selected.filter(|&id| {
+                id < SKILLS.len()
+                    && (landing(self, id) || enemy_skill_cost(id, self.enemy_mp).is_some())
+            }) {
+                let landing = landing(self, id);
                 let s = SKILLS[id];
                 let blocked = if spell_blocked(self.enemy_ailments, s) {
                     Some(0x1e)
@@ -2839,10 +2905,18 @@ impl Game {
                         rom_text(message, &name, &upper(s.name), "")
                     ));
                 } else {
-                    let cost = enemy_skill_cost(id, self.enemy_mp).unwrap_or(0);
+                    let cost = if landing {
+                        0
+                    } else {
+                        enemy_skill_cost(id, self.enemy_mp).unwrap_or(0)
+                    };
                     self.spent_mp = cost;
                     self.enemy_mp -= cost;
-                    result.push_str(&announcement(id, &name, &upper(s.name), &target_name));
+                    if landing {
+                        result.push_str(&format!(" {}", rom_text(0x33, &name, "", "")));
+                    } else {
+                        result.push_str(&announcement(id, &name, &upper(s.name), &target_name));
+                    }
                     if let Some(ward) = ward_skill(id) {
                         self.enemy_cast_ward(ward, result);
                     } else if crate::skill_effects::is_special(id) {
@@ -3290,7 +3364,9 @@ impl Game {
                 if hit.critical {
                     result.push_str(&critical_line());
                 }
-                result.push_str(&damage_line(&name, hit.damage, false));
+                if !hit.dodged {
+                    result.push_str(&damage_line(&name, hit.damage, false));
+                }
                 if self.enemy_hp == 0 {
                     result.push_str(&knockout_line(&name, false));
                 }

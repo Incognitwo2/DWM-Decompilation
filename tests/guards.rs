@@ -149,7 +149,7 @@ fn enemy_guards_persist_through_slots_and_saves() {
 }
 
 #[test]
-fn guard_command_resolves_in_a_round_and_lasts_the_battle() {
+fn guard_command_resolves_in_a_round_and_lasts_only_that_round() {
     let (mut g, _dir) = guarded_party_game(0);
     g.party[0].learned_skills[0] = 0x8e;
     g.party[0].mp = 10;
@@ -170,9 +170,7 @@ fn guard_command_resolves_in_a_round_and_lasts_the_battle() {
             id: 255,
             target: 0,
         });
-        assert_eq!(
-            g.party[0].wards.guard, 2,
-            "guards persist until the battle ends"
-        );
+        // `$50:$6ABC` zeroes `$DB09` before the next round's first action.
+        assert_eq!(g.party[0].wards.guard, 0, "guards last one round");
     }
 }

@@ -164,7 +164,8 @@ impl Ailments {
         }
     }
 }
-/// Battle-long protective states held in each slot's `$DB02` block.
+/// Protective and skill states held in each slot's `$DB02` block; some age per
+/// round ([`Wards::age_round`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wards {
     /// `$DB09` bits 0-2: Defence 1, StrongD 2, BladeD 4.
@@ -203,10 +204,37 @@ pub const ST_SINGING: u32 = 1 << 17; // $DB07 bit 5 (LifeSong)
 pub const ST_CALLED: u32 = 1 << 18; // side bit 2: a Call was used
 pub const ST_POWER: u32 = 1 << 19; // $DB03 bit 3 (ALLCHANGE)
 pub const ST_FLED: u32 = 1 << 20; // an opponent that ran away
-pub const ST_ALL: u32 = (1 << 21) - 1;
+/// HighJump (`$52:$46CF`): `$DB06` bits 2-3 in the round of the jump.
+pub const ST_AIRBORNE: u32 = 1 << 21;
+/// `$DB06` bit 2 alone: the next round's aging (`$50:$6ABC`) of [`ST_AIRBORNE`].
+pub const ST_LANDING: u32 = 1 << 22;
+pub const ST_ALL: u32 = (1 << 23) - 1;
 impl Wards {
     pub fn has(self, state: u32) -> bool {
         self.states & state != 0
+    }
+    /// `$DB06 & $0C`: in the air after HighJump, until it lands or the
+    /// second round's aging brings it down.
+    pub fn airborne(self) -> bool {
+        self.has(ST_AIRBORNE | ST_LANDING)
+    }
+    /// `$50:$6ABC`, run once per round before the first action (battle state
+    /// 10, substate 0). Per slot it clears `$DB09` (the guard), keeps only
+    /// `$DB08 & $C0` (dropping SuckAll, Beserker, Imitate, Cover and Dodge,
+    /// bits 1-5; `$DB00/$DB01` lose SuckAll's side bit 6) and shifts `$DB06`
+    /// right under `$55`: a jump's `$0C` becomes `$04` and then 0. `$DB07`
+    /// is rewritten only while LifeSong's bits 4-5 are set, so SideStep and
+    /// Ironize stay. ChargeUP, SuckAir, Focus and LifeSong age as well in the
+    /// ROM; the port still holds them until used.
+    pub fn age_round(&mut self) {
+        self.guard = 0;
+        self.cover = 0;
+        let landing = self.has(ST_AIRBORNE);
+        self.states &=
+            !(ST_BESERK | ST_DODGE | ST_IMITATE | ST_SUCK_ALL | ST_AIRBORNE | ST_LANDING);
+        if landing {
+            self.states |= ST_LANDING;
+        }
     }
     pub fn values(self) -> [u8; 5] {
         [
@@ -238,6 +266,9 @@ pub struct PhysicalHit {
     pub iron: bool,
     /// The target easily dodged it (`$DB42` bit 7, `$53:$5640`, `$6E`).
     pub dodged: bool,
+    /// The target was airborne (`$DB06` bit 2): `$C1` "But it doesn't reach".
+    /// Set together with `dodged`, so no damage line follows.
+    pub unreached: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroundItem {

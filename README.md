@@ -530,8 +530,10 @@ skill-specific sounds are not reproduced yet.
 Physical attacks use each skill's accuracy/evasion flags. Ordinary evasion uses
 current target AGL: 2/256 below 32, 8/256 below 448, and 43/256 above that.
 Surround and SandStorm/Radiant apply distinct attacker miss gates and can coexist.
-Full incapacitation flags, SideStep, airborne states, charged attacks, and exact
-status recovery still need matching. See [research notes](docs/ROM_RESEARCH.md).
+HighJump takes two turns: the jump puts the monster out of reach of strikes, and
+the landing hits for 1.5× ordinary damage. Guards, Dodge, Beserker, Imitate and
+SuckAll last one round, as the ROM's per-round aging (`$50:$6ABC`) has it. Full
+incapacitation flags, charged attacks and exact status recovery still need matching. See [research notes](docs/ROM_RESEARCH.md).
 
 Critical hits replace damage with a defense-bypassing ATK roll; party/enemy
 species tables determine their chance. EvilSlash has its own miss-or-critical
