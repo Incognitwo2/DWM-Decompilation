@@ -1201,8 +1201,10 @@ impl Game {
                 self.set_jingle_frames(frames);
             }
             // `$04:$67FD` repeats until the four music channels (`DDB4`,
-            // `DDCE`, `DDE8`, `DE02`) have finished `$41`'s jingle.
-            0x46 => {
+            // `DDCE`, `DDE8`, `DE02`) have finished `$41`'s jingle. `$71D2`
+            // (`$65`) waits on `DD80`/`DD9A` instead: the two blocks music
+            // `$47` plays in (bank `$1E` sound table), after `$41 $47`.
+            0x46 | 0x65 => {
                 let left = self.jingle_frames();
                 if left > 0 {
                     self.story.wait = u32::from(left);
@@ -1397,7 +1399,7 @@ impl Game {
             // map with it; `$707F` redraws the map from `C300`.
             0x62 => self.story.set(BG_BLANK, 1),
             0x63 => self.story.set(BG_BLANK, 0),
-            0x50 | 0x60 | 0x65 => {}
+            0x50 | 0x60 => {}
             _ => {
                 return Err(format!(
                     "Untranslated event {:02X}:{address:04X} command {op:02X}",

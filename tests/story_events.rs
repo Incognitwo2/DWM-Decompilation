@@ -579,6 +579,32 @@ fn a_jingle_wait_holds_the_script_until_the_fanfare_ends() {
 }
 
 #[test]
+fn the_second_jingle_wait_holds_until_music_47_ends() {
+    // Bank `$0E` `$4DF2`: `$41 $47`, `$09 4`, then `$65` waits on the two
+    // channel blocks `$47` plays in before `$4DFC` sets `C88A`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = 0x0e;
+    g.story.pc = 0x4df2;
+    g.story.set(0xc88a, 0);
+    let jingle = u32::from(dwm_port::data::ROM_JINGLE_FRAMES[0x47]);
+    assert!(jingle > 30, "{jingle}");
+    let mut frames = 0;
+    while g.story.get(0xc88a) != 4 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        g.tick_story();
+        frames += 1;
+        assert!(frames < 2000, "the wait never ended");
+    }
+    assert!(
+        (jingle..jingle + 4).contains(&frames),
+        "{frames} for {jingle}"
+    );
+}
+
+#[test]
 fn npc_breeding_hands_back_to_the_speaker_facing_terry() {
     // Teto (map 6, actor 1): script 11 runs `$42 $134 1` and menu 5 with
     // base `$600`. After the egg, map script 0 sees `D951` = `$F2` and runs
