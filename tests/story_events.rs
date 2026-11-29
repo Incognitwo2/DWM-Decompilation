@@ -607,8 +607,8 @@ fn the_second_jingle_wait_holds_until_music_47_ends() {
 #[test]
 fn npc_breeding_hands_back_to_the_speaker_facing_terry() {
     // Teto (map 6, actor 1): script 11 runs `$42 $134 1` and menu 5 with
-    // base `$600`. After the egg, map script 0 sees `D951` = `$F2` and runs
-    // `$44`: Teto faces Terry and says `$609`.
+    // base `$600`. After the egg scene at map 8, map script 0 sees `D951` =
+    // `$F2` and runs `$44`: Teto faces Terry and says `$609`.
     let (mut g, _dir) = new_game();
     g.story.enabled = true;
     g.visit_rom_room(6, 5, 5);
@@ -641,19 +641,28 @@ fn npc_breeding_hands_back_to_the_speaker_facing_terry() {
         g.breeding_key(true, false, 0);
     }
     assert!(g.reserve.last().is_some_and(|m| m.egg));
+    // The egg scene at map 8 (`D951` 4, then 5), then `$43` back to Teto.
+    let mut rooms = vec![];
     let mut shown = String::new();
-    for _ in 0..2000 {
+    for _ in 0..20000 {
         assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if rooms.last() != Some(&g.rom_room) {
+            rooms.push(g.rom_room);
+        }
         if !g.story.pages.is_empty() {
             shown += &g.story.pages.join(" ");
+            assert_eq!(g.rom_room, Some(6));
             assert_eq!(g.story.actor(1).map(|a| a.facing), Some(3));
             g.handle_key(13);
         }
-        if !g.story.active && g.story.pages.is_empty() {
+        if g.rom_room == Some(6) && rooms.len() > 2 && !g.story.active && g.story.pages.is_empty() {
             break;
         }
         g.tick_story();
     }
+    assert_eq!(rooms, [Some(6), Some(8), Some(6)]);
+    assert_eq!((g.player_x, g.player_y), (5, 5));
+    assert_eq!(g.story.hero.facing, 1);
     assert!(shown.contains("send the\negg to the farm"), "{shown:?}");
     assert!(!shown.contains("Come to me"), "{shown:?}");
     assert_eq!(g.story.get(0xd951), 0);

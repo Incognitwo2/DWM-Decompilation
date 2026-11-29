@@ -318,7 +318,8 @@ fn npc_breeding_lays_an_egg_with_their_monster() {
     read(&mut g);
     g.breeding_key(true, false, 0);
     assert_eq!(g.scene, Scene::Farm);
-    assert_eq!(g.story.get(0xd951), 0xf2);
+    // `$0A:$4AD3`: off to the egg scene at map 8.
+    assert_eq!(g.story.get(0xd951), 4);
     assert_eq!(g.party.len(), 1);
     let egg = g.reserve.last().unwrap();
     assert!(egg.egg);
