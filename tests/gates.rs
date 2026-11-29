@@ -844,3 +844,35 @@ fn map_loads_pick_music_as_01_432d_does() {
     assert_eq!(g.rom_map_music(false, 0x5d), ROM_ROOM_MUSIC[0x5d]);
     assert_eq!(g.rom_map_music(false, 4), ROM_ROOM_MUSIC[4]);
 }
+
+#[test]
+fn a_gate_encounter_leaves_the_camera_on_the_hero_screen() {
+    // The encounter's opening message returns to the battle; tracking the
+    // field there read the town hero at (0, 0) and scrolled the view away.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.rom_room = Some(35);
+    g.enter_gate(0);
+    let dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+    let (mut d, mut frames) = (0, 0);
+    while g.scene == Scene::Dungeon {
+        let before = (g.player_x, g.player_y);
+        for _ in 0..16 {
+            g.tick_walking(Some(dirs[d]));
+            g.tick_story();
+            frames += 1;
+        }
+        if (g.player_x, g.player_y) == before {
+            d = (d + 1) % 4;
+        }
+        assert!(frames < 20_000, "no encounter");
+    }
+    let camera = g.camera_position();
+    for _ in 0..200 {
+        g.tick_story();
+        assert!(!g.camera_scrolling(), "{:?}", g.scene);
+    }
+    assert_eq!(g.camera_position(), camera);
+    let (hx, hy) = (g.player_x * 16, g.player_y * 16);
+    assert!((camera.0..camera.0 + 160).contains(&hx) && (camera.1..camera.1 + 128).contains(&hy));
+}

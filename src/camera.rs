@@ -37,7 +37,12 @@ impl Game {
         if self.rom_room.is_none() || self.story.get(0xc850) != 0 {
             return;
         }
-        if !matches!(self.scene, Scene::Farm | Scene::Dungeon | Scene::Message) {
+        // A battle's messages (`return_scene` Battle) hide the field; tracking
+        // there read the town hero and scrolled the gate view away.
+        let field = matches!(self.scene, Scene::Farm | Scene::Dungeon)
+            || self.scene == Scene::Message
+                && matches!(self.return_scene, Scene::Farm | Scene::Dungeon);
+        if !field {
             return;
         }
         if self.story.get(0xf600) == 0 {
