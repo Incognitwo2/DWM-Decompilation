@@ -38,12 +38,13 @@ fn bedroom_sleep_wake_and_kidnapping_use_scripted_poses_and_positions() {
         assert!(g.story.error.is_none(), "{:?}", g.story.error);
         let hero = &g.story.hero;
         if g.story.bedroom_event_at(0x4520) {
-            assert_eq!(hero.x, 64);
+            // Terry steps left onto the mattress; he never leaves its row.
+            assert_eq!(hero.y, 192);
             assert!(g.scripted_actor_frame(0).is_some());
-            walked_to_bed |= (193..208).contains(&hero.y);
+            walked_to_bed |= (49..64).contains(&hero.x);
         }
-        if !hero.hidden && !g.story.bedroom_event_at(0x4556) {
-            if (0x451a..=0x4556).contains(&g.story.pc) {
+        if !hero.hidden && !g.story.bedroom_event_at(0x4556) && g.story.pc > 0x4520 {
+            if (0x4522..=0x4556).contains(&g.story.pc) {
                 assert!(
                     g.rom_probe_walkable(hero.x + 8, hero.y + 8),
                     "Terry left the bedside floor at ({}, {})",

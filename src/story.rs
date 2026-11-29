@@ -852,11 +852,9 @@ impl Game {
             }
             0x0a | 0x0b | 0x1a | 0x1b => {
                 if let Some(n) = self.story.actor(actor) {
-                    // The bedroom script crosses the mattress at the cartridge's
-                    // spawn point. Bring Terry to the bedside from the aisle.
+                    // The wake-up exit starts from the pillow; bring Terry to
+                    // the bedside from there.
                     let (horizontal, delta) = match (self.story.map, self.story.bank, address) {
-                        (47, 0x0e, 0x4514) => (true, 64 - n.x),
-                        (47, 0x0e, 0x451a) => (false, 208 - n.y),
                         (47, 0x0e, 0x4550) => (true, 64 - n.x),
                         _ => (matches!(op, 0x0a | 0x1a), a[1] as i16 as i32),
                     };
