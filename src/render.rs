@@ -314,6 +314,26 @@ impl Canvas<'_> {
             return;
         }
         if g.story.pages.is_empty()
+            && let Some(page) = g.gate_list_page()
+        {
+            // `$09:$5F24`: eight gates a page, each name followed by its
+            // boss once cleared (the ROM's icon is the boss's name here),
+            // and a `$E7` marker whenever more than eight gates are listed.
+            let gates = g.gate_list();
+            self.window(0, 0, 20, 18);
+            for (row, (name, boss)) in gates.iter().skip(page * 8).take(8).enumerate() {
+                let y = 8 + row as i32 * 16;
+                self.ui_text(8, y, format!("{name}:"));
+                if let Some(id) = *boss {
+                    self.ui_text(96, y, truncate(species(id).name, 7));
+                }
+            }
+            if gates.len() > 8 {
+                self.ui_text(144, 136, ">");
+            }
+            return;
+        }
+        if g.story.pages.is_empty()
             && let Some(prompt) = g.picker_prompt()
         {
             // The service menus' list beside their question.

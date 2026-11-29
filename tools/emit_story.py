@@ -68,6 +68,10 @@ def emit(rom,destination,maps):
     out.append('pub static ROM_STAFF_MONSTERS: [u8;27] = '+str(list(rom[0x5f*16384+0x3f4:0x5f*16384+0x40f]))+';')
     out.append('pub static ROM_ARENA_MASTERS: [u16;30] = '+str([word(rom,4,0x5e22+i*2) for i in range(30)])+';')
     out.append('pub static ROM_ARENA_FEES: [u16;8] = '+str([word(rom,9,0x5d23+i*2) for i in range(8)])+';')
+    # $09:$604D: the Travelers' Gates list (menu 13); per gate, the flag that
+    # lists it ($609E), the flag that shows its boss ($607E) and that boss ($608E).
+    gate_list=[[rom[9*16384+a-16384+i] for a in (0x609e,0x607e,0x608e)] for i in range(16)]
+    out.append('pub static ROM_GATE_LIST: [[u8;3];16] = '+str(gate_list)+';')
     out.append('pub static ROM_SHOP_STOCK: &[&[usize]] = &[')
     for pc in [0x476b,0x4774,0x477d,0x4784,0x478c]:
         stock=[]

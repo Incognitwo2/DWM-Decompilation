@@ -312,6 +312,10 @@ impl Game {
             self.library_page_input(key);
             return true;
         }
+        if self.story.pages.is_empty() && self.gate_list_page().is_some() {
+            self.gate_list_input(key);
+            return true;
+        }
         if self.story.pages.is_empty() && self.story.get(PICKER) != 0 {
             self.picker_input(key);
             return true;
@@ -397,6 +401,7 @@ impl Game {
             || !self.story.pages.is_empty()
             || self.story.get(PICKER) != 0
             || self.story.get(LIBRARY_PAGE) != 0
+            || self.story.get(GATE_LIST_PAGE) != 0
         {
             return;
         }
@@ -775,6 +780,12 @@ impl Game {
                 // `$12:$6061`: the Library (map 18).
                 8 => {
                     if !self.library_step(a[1]) {
+                        self.story.pc = address;
+                    }
+                }
+                // `$09:$5ECA`: the list of Travelers' Gates.
+                13 => {
+                    if !self.gate_list_step() {
                         self.story.pc = address;
                     }
                 }
@@ -1638,6 +1649,53 @@ impl Game {
             _ => {}
         }
     }
+    /// `$09:$604D`: the Travelers' Gates whose list flag is set, in ROM
+    /// order, each with its boss once its own flag is set (`$6004`).
+    pub fn gate_list(&self) -> Vec<(&'static str, Option<usize>)> {
+        ROM_GATE_LIST
+            .iter()
+            .zip(GATE_LIST_NAMES)
+            .filter(|(g, _)| self.story.flag(u16::from(g[0])))
+            .map(|(g, name)| {
+                (
+                    name,
+                    self.story
+                        .flag(u16::from(g[1]))
+                        .then_some(usize::from(g[2])),
+                )
+            })
+            .collect()
+    }
+    /// The open page of the Travelers' Gates list (eight gates each).
+    pub fn gate_list_page(&self) -> Option<usize> {
+        usize::from(self.story.get(GATE_LIST_PAGE)).checked_sub(1)
+    }
+    /// `$09:$5ECA` (`$04` menu 13): show the list, then close it.
+    fn gate_list_step(&mut self) -> bool {
+        if self.story.get(MENU_STATE) == 0 {
+            self.story.set(GATE_LIST_PAGE, 1);
+            self.story.set(MENU_STATE, 1);
+            return false;
+        }
+        self.story.set(MENU_STATE, 0);
+        true
+    }
+    /// `$09:$60AE`: Left/Right turn between the two pages when more than
+    /// eight gates are listed; A (sound `$59`) or B closes the list.
+    fn gate_list_input(&mut self, key: i32) {
+        let pages = self.gate_list().len().div_ceil(8).max(1) as u8;
+        let page = self.story.get(GATE_LIST_PAGE);
+        match key {
+            1073741904 | 97 if page > 1 => self.story.set(GATE_LIST_PAGE, page - 1),
+            1073741903 | 100 if page < pages => self.story.set(GATE_LIST_PAGE, page + 1),
+            13 | 32 | 122 => {
+                self.play_sound(0x59);
+                self.story.set(GATE_LIST_PAGE, 0);
+            }
+            27 | 120 => self.story.set(GATE_LIST_PAGE, 0),
+            _ => {}
+        }
+    }
     /// Roster indices (party, then farm) of the unhatched eggs (`$0A:$621C`).
     pub fn egg_slots(&self) -> Vec<usize> {
         self.party
@@ -2305,6 +2363,28 @@ pub const PICKER_MIN: u16 = 0xf339;
 pub const PICKER_DIGIT: u16 = 0xf336;
 /// Native: the species + 1 whose Library page is shown (0 none).
 pub const LIBRARY_PAGE: u16 = 0xf33c;
+/// Native: the Travelers' Gates list page + 1 (0 closed).
+pub const GATE_LIST_PAGE: u16 = 0xf33d;
+/// The gate names of the `$04` menu 13 list, drawn from tiles `$56:$0F`
+/// onwards (`$09:$5FE4`).
+pub const GATE_LIST_NAMES: [&str; 16] = [
+    "BEGINNING",
+    "VILLAGER",
+    "TALISMAN",
+    "MEMORIES",
+    "BEWILDER",
+    "PEACE",
+    "BRAVERY",
+    "STRENGTH",
+    "ANGER",
+    "JOY",
+    "WISDOM",
+    "HAPPINESS",
+    "TEMPTATION",
+    "LABYRINTH",
+    "JUDGMENT",
+    "REFLECTION",
+];
 /// Native: Vault direction (0 store, 1 take out) and the item picked.
 pub const VAULT_MODE: u16 = 0xf337;
 pub const VAULT_ITEM: u16 = 0xf338;

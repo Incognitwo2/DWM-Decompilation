@@ -356,9 +356,12 @@ fn the_growth_limit_npc_reports_each_party_member() {
 
 /// Marks a Library page (`LIBRARY + species`) among the texts [`drive`] saw.
 const LIBRARY: usize = 0x10000;
+/// Marks a Travelers' Gates list page (`GATE_LIST + page`) the same way.
+const GATE_LIST: usize = 0x20000;
 
 /// Runs a script to its end, answering text with A and the native picker
-/// (and Library pages) with `keys` in order; returns the texts shown.
+/// (and Library and gate list pages) with `keys` in order; returns the
+/// texts shown.
 fn drive(g: &mut Game, bank: usize, pc: u16, keys: &[i32]) -> Vec<usize> {
     g.scene = Scene::Farm;
     g.story.active = true;
@@ -374,9 +377,15 @@ fn drive(g: &mut Game, bank: usize, pc: u16, keys: &[i32]) -> Vec<usize> {
             }
             g.story.set(0xf502, 200);
             g.story_input(13);
-        } else if g.story.get(dwm_port::story::PICKER) != 0 || g.library_page().is_some() {
+        } else if g.story.get(dwm_port::story::PICKER) != 0
+            || g.library_page().is_some()
+            || g.gate_list_page().is_some()
+        {
             if let Some(id) = g.library_page() {
                 texts.push(LIBRARY + id);
+            }
+            if let Some(page) = g.gate_list_page() {
+                texts.push(GATE_LIST + page);
             }
             let key = *keys.next().expect("picker keys run out");
             g.story_input(key);
@@ -517,4 +526,30 @@ fn a_service_question_keeps_its_last_page_beside_the_list() {
         g.picker_prompt().as_deref(),
         Some("family are you\nlooking up?")
     );
+}
+
+#[test]
+fn the_gate_list_shows_open_gates_and_cleared_bosses_over_two_pages() {
+    // Bank `$0C` `$6699`: "list of Travelers' Gates?" (`$066`), `$04 13`, `$47E`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    for flag in [0, 0x30, 0x31, 0x32, 0x33, 0x34] {
+        g.story.set_flag(flag, true);
+    }
+    // Villager's boss is shown once its flag (`$607E` entry 1) is set.
+    g.story.set_flag(0x11, true);
+    let gates = g.gate_list();
+    assert_eq!(gates.len(), 11);
+    assert_eq!(gates[0].0, "BEGINNING");
+    assert_eq!(gates[1], ("VILLAGER", Some(28)));
+    assert_eq!(gates[2], ("TALISMAN", None));
+    assert_eq!(gates[10].0, "WISDOM");
+    const A: i32 = 13;
+    const LEFT: i32 = 97;
+    const RIGHT: i32 = 100;
+    let keys = [RIGHT, RIGHT, LEFT, A];
+    let texts = drive(&mut g, 0x0c, 0x6699, &keys);
+    let (p0, p1) = (GATE_LIST, GATE_LIST + 1);
+    assert_eq!(texts, [0x66, p0, p1, p1, p0, 0x47e], "{texts:X?}");
+    assert!(g.gate_list_page().is_none());
 }
