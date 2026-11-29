@@ -308,6 +308,10 @@ impl Game {
             }
             return true;
         }
+        if self.story.pages.is_empty() && self.library_page().is_some() {
+            self.library_page_input(key);
+            return true;
+        }
         if self.story.pages.is_empty() && self.story.get(PICKER) != 0 {
             self.picker_input(key);
             return true;
@@ -392,6 +396,7 @@ impl Game {
             || self.story.naming
             || !self.story.pages.is_empty()
             || self.story.get(PICKER) != 0
+            || self.story.get(LIBRARY_PAGE) != 0
         {
             return;
         }
@@ -764,6 +769,12 @@ impl Game {
                 // command repeats until the menu closes.
                 10 => {
                     if !self.medal_man_step(a[1]) {
+                        self.story.pc = address;
+                    }
+                }
+                // `$12:$6061`: the Library (map 18).
+                8 => {
+                    if !self.library_step(a[1]) {
                         self.story.pc = address;
                     }
                 }
@@ -1416,6 +1427,12 @@ impl Game {
                     .collect()
             }
             picker::NUMBER => vec![self.picker_number().0.to_string()],
+            picker::FAMILIES => (0..10).map(family_name).map(str::to_string).collect(),
+            picker::FAMILY_SPECIES => self
+                .library_species(self.story.get(PICKER_ARG))
+                .into_iter()
+                .map(|id| species(id).name.to_string())
+                .collect(),
             picker::EGGS => self
                 .egg_slots()
                 .into_iter()
@@ -1517,6 +1534,104 @@ impl Game {
             27 | 120 | 13 | 32 | 122 => {
                 self.story.set(PICKER_RESULT, 0xff);
                 self.story.set(PICKER, 0);
+            }
+            _ => {}
+        }
+    }
+    /// Species of `family` ever owned (`CA94`), in id order.
+    pub fn library_species(&self, family: u8) -> Vec<usize> {
+        (0..ROM_SPECIES_FAMILIES.len())
+            .filter(|&id| ROM_SPECIES_FAMILIES[id] == family && self.caught_species[id])
+            .collect()
+    }
+    /// The species whose Library page is open.
+    pub fn library_page(&self) -> Option<usize> {
+        usize::from(self.story.get(LIBRARY_PAGE)).checked_sub(1)
+    }
+    /// `$12:$6061` (`$04` menu 8, text base `base`): pick a family, then an
+    /// owned species of it (`+4` when there is none), and read its page:
+    /// the portrait (`$17` entries 6/8), name and the species record's three
+    /// skills (`DA39`). The page layout is the port's.
+    fn library_step(&mut self, base: u16) -> bool {
+        const FAMILY: u8 = 1;
+        const FAMILY_PICK: u8 = 2;
+        const SPECIES_PICK: u8 = 3;
+        const PAGE: u8 = 4;
+        const CLOSE: u8 = 5;
+        const EMPTY: u8 = 6;
+        let say = |g: &mut Self, n: u16| g.story_say(usize::from(base + n));
+        let result = self.story.get(PICKER_RESULT);
+        let state = match self.story.get(MENU_STATE) {
+            0 | FAMILY => {
+                self.open_picker(picker::FAMILIES, self.story.last_text as u16);
+                FAMILY_PICK
+            }
+            FAMILY_PICK if result == 0xff => CLOSE,
+            FAMILY_PICK => {
+                if self.library_species(result).is_empty() {
+                    say(self, 4);
+                    EMPTY
+                } else {
+                    say(self, 3);
+                    self.open_picker(picker::FAMILY_SPECIES, base + 3);
+                    self.story.set(PICKER_ARG, result);
+                    SPECIES_PICK
+                }
+            }
+            SPECIES_PICK => {
+                let family = self.story.get(PICKER_ARG);
+                match self.library_species(family).get(usize::from(result)) {
+                    Some(&id) => {
+                        self.story.set(LIBRARY_PAGE, id as u8 + 1);
+                        PAGE
+                    }
+                    None => {
+                        say(self, 1);
+                        FAMILY
+                    }
+                }
+            }
+            // `$6569`: "Anything else to look up?" after the empty family.
+            EMPTY => {
+                say(self, 1);
+                FAMILY
+            }
+            // `$6554`: back on the species grid, at the page last shown.
+            PAGE => {
+                self.open_picker(picker::FAMILY_SPECIES, base + 3);
+                self.story.set(PICKER_CURSOR, result);
+                SPECIES_PICK
+            }
+            _ => {
+                self.story.set(MENU_STATE, 0);
+                return true;
+            }
+        };
+        self.story.set(MENU_STATE, state);
+        false
+    }
+    /// `$12:$64C9`: Left/Right turn to the previous/next owned species of the
+    /// family, wrapping; A or B closes the page (sound `$59`) and leaves its
+    /// position in [`PICKER_RESULT`] for the species picker's cursor.
+    fn library_page_input(&mut self, key: i32) {
+        let owned = self.library_species(self.story.get(PICKER_ARG));
+        let Some(at) = self
+            .library_page()
+            .and_then(|id| owned.iter().position(|&s| s == id))
+        else {
+            self.story.set(LIBRARY_PAGE, 0);
+            return;
+        };
+        let turn = |to: usize| owned[to] as u8 + 1;
+        match key {
+            1073741904 | 97 => self
+                .story
+                .set(LIBRARY_PAGE, turn((at + owned.len() - 1) % owned.len())),
+            1073741903 | 100 => self.story.set(LIBRARY_PAGE, turn((at + 1) % owned.len())),
+            13 | 32 | 122 | 27 | 120 => {
+                self.play_sound(0x59);
+                self.story.set(PICKER_RESULT, at as u8);
+                self.story.set(LIBRARY_PAGE, 0);
             }
             _ => {}
         }
@@ -2174,6 +2289,10 @@ pub mod picker {
     ];
     /// Unhatched eggs among the party and farm (roster `+$63` ≠ 0).
     pub const EGGS: u8 = 6;
+    /// The ten families (species record byte 0).
+    pub const FAMILIES: u8 = 7;
+    /// Owned species (`CA94`) of family [`super::PICKER_ARG`], by id.
+    pub const FAMILY_SPECIES: u8 = 8;
 }
 
 /// Native: the number being entered, its maximum and minimum (24-bit) and
@@ -2182,6 +2301,8 @@ pub const PICKER_VALUE: u16 = 0xf330;
 pub const PICKER_MAX: u16 = 0xf333;
 pub const PICKER_MIN: u16 = 0xf339;
 pub const PICKER_DIGIT: u16 = 0xf336;
+/// Native: the species + 1 whose Library page is shown (0 none).
+pub const LIBRARY_PAGE: u16 = 0xf33c;
 /// Native: Vault direction (0 store, 1 take out) and the item picked.
 pub const VAULT_MODE: u16 = 0xf337;
 pub const VAULT_ITEM: u16 = 0xf338;
@@ -2191,6 +2312,14 @@ pub const VAULT_GOLD: u16 = 0xca4e;
 
 /// Native flag: event `$62` blanked the BG until `$63` redraws it.
 pub const BG_BLANK: u16 = 0xf320;
+
+/// A family's name, from the first species of that family.
+pub fn family_name(family: u8) -> &'static str {
+    ROM_SPECIES_FAMILIES
+        .iter()
+        .position(|&f| f == family)
+        .map_or("?", |id| species(id).family)
+}
 
 /// Distinct item ids in id order with their counts (`$09:$5199`).
 pub fn grouped(items: &[usize]) -> Vec<(usize, usize)> {

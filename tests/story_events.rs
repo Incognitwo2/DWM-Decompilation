@@ -354,8 +354,11 @@ fn the_growth_limit_npc_reports_each_party_member() {
     assert_eq!(texts.last(), Some(&0x8cd));
 }
 
+/// Marks a Library page (`LIBRARY + species`) among the texts [`drive`] saw.
+const LIBRARY: usize = 0x10000;
+
 /// Runs a script to its end, answering text with A and the native picker
-/// with `keys` in order; returns the texts shown.
+/// (and Library pages) with `keys` in order; returns the texts shown.
 fn drive(g: &mut Game, bank: usize, pc: u16, keys: &[i32]) -> Vec<usize> {
     g.scene = Scene::Farm;
     g.story.active = true;
@@ -371,11 +374,14 @@ fn drive(g: &mut Game, bank: usize, pc: u16, keys: &[i32]) -> Vec<usize> {
             }
             g.story.set(0xf502, 200);
             g.story_input(13);
-        } else if g.story.get(dwm_port::story::PICKER) != 0 {
+        } else if g.story.get(dwm_port::story::PICKER) != 0 || g.library_page().is_some() {
+            if let Some(id) = g.library_page() {
+                texts.push(LIBRARY + id);
+            }
             let key = *keys.next().expect("picker keys run out");
             g.story_input(key);
         } else if !g.story.active {
-            assert!(keys.next().is_none(), "unused picker keys");
+            assert!(keys.next().is_none(), "unused picker keys: {texts:X?}");
             return texts;
         } else {
             g.run_story_word().unwrap();
@@ -450,4 +456,41 @@ fn the_egg_service_evaluates_and_blesses_an_egg() {
     assert_eq!(g.gold(), 300 - 20 - 200);
     assert!(g.reserve.last().unwrap().female);
     assert!(g.reserve.last().unwrap().egg);
+}
+
+#[test]
+fn the_library_lists_owned_species_by_family_and_opens_their_pages() {
+    // Map 18 `$0D:$6718`: `$04 8 $740`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    let families = dwm_port::data::ROM_SPECIES_FAMILIES;
+    let owned: Vec<usize> = (0..families.len())
+        .filter(|&id| families[id] == 1)
+        .take(2)
+        .collect();
+    g.caught_species = [false; 221];
+    for &id in &owned {
+        g.caught_species[id] = true;
+    }
+    assert_eq!(g.library_species(1), owned);
+    assert!(g.library_species(0).is_empty());
+    const A: i32 = 13;
+    const B: i32 = 27;
+    const DOWN: i32 = 115;
+    const LEFT: i32 = 97;
+    let keys = [
+        A, // an empty family: +4, "Anything else?", back to the families
+        DOWN, A, DOWN, A, // the second owned species of family 1
+        LEFT, LEFT, B, // turn back past the first, wrapping to the second
+        A, A, // reopen it from the cursor the page left, close
+        B, B, // leave the species, then the families
+    ];
+    let texts = drive(&mut g, 0x0d, 0x6718, &keys);
+    let (p0, p1) = (LIBRARY + owned[0], LIBRARY + owned[1]);
+    assert_eq!(
+        texts,
+        [0x740, 0x744, 0x741, 0x743, p1, p0, p1, p1, 0x741, 0x742],
+        "{texts:X?}"
+    );
+    assert!(g.library_page().is_none());
 }

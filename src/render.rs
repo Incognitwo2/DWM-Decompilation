@@ -297,6 +297,23 @@ impl Canvas<'_> {
             return;
         }
         if g.story.pages.is_empty()
+            && let Some(id) = g.library_page()
+        {
+            // The Library page (`$12:$6419`): portrait, name, family and
+            // the species' three skills.
+            self.window(0, 0, 20, 18);
+            self.monster_portrait(56, 12, id);
+            let s = species(id);
+            self.ui_text(8, 72, s.name);
+            self.ui_text(8, 88, format!("{} family", s.family));
+            for (row, &skill) in s.skills.iter().enumerate() {
+                if let Some(k) = SKILLS.get(skill) {
+                    self.ui_text(16, 104 + row as i32 * 12, truncate(k.name, 12));
+                }
+            }
+            return;
+        }
+        if g.story.pages.is_empty()
             && let Some(prompt) = g.picker_prompt()
         {
             // The service menus' list beside their question.
