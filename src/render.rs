@@ -574,6 +574,54 @@ impl Canvas<'_> {
         }
     }
 
+    /// Colour 3 of the BG palette under screen pixel (`x`, `y`) of the field
+    /// or maze, black where no room screen is drawn.
+    fn field_shade(&self, g: &Game, x: i32, y: i32) -> Color {
+        let (vx, vy) = g.camera_position();
+        let (wx, wy) = ((vx + x).max(0) as usize, (vy + y).max(0) as usize);
+        let (tx, ty) = ((wx % 160) / 8, (wy % 128) / 8);
+        let nibble = |attrs: &[u8]| {
+            let packed = attrs[ty * 16 + tx / 2];
+            usize::from(if tx % 2 == 0 {
+                packed >> 4
+            } else {
+                packed & 15
+            })
+        };
+        let shade = crate::effects::palette_index(self.3, 3);
+        let rgb = if g.scene == Scene::Dungeon {
+            g.rom_maze_cells.and_then(|cells| {
+                let cell = *cells.get((wy / 128) * 4 + wx / 160)? as usize;
+                let screen = if g.rom_maze_pattern {
+                    &ROM_MAZE_B[cell]
+                } else {
+                    &ROM_MAZE_A[cell]
+                };
+                ROM_MAZE_PALETTES[g.floor_terrain()]
+                    .get(nibble(screen.attrs) * 4 + shade)
+                    .copied()
+            })
+        } else {
+            g.rom_location().and_then(|room| {
+                let index = (wy / 128) * 4 + wx / 160;
+                let screen = room.screens.iter().find(|s| {
+                    s.index == index
+                        && g.selected_rom_screen(s.index)
+                            .is_some_and(|active| active.state == s.state)
+                })?;
+                let pal = g
+                    .story
+                    .enabled
+                    .then(|| g.story.memory.get(&(0xe200 + (ty * 32 + tx) as u16)))
+                    .flatten()
+                    .filter(|_| screen.index == g.story.screen)
+                    .map_or_else(|| nibble(screen.attrs), |&a| usize::from(a));
+                screen.colors.get(pal * 4 + shade).copied()
+            })
+        };
+        rgb.map_or(Color(0, 0, 0), |c| Color(c[0], c[1], c[2]))
+    }
+
     /// `attribute` overrides the screen's packed attribute nibble (event `$61`).
     fn room_tile_with(
         &mut self,
@@ -1648,10 +1696,13 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
         Scene::FieldMenu => c.field_menu(g),
         Scene::Farm | Scene::Dungeon => {
             c.map(g);
-            // `$13:$7366`: the battle wipe lays black tile `$E6` over the field.
+            // `$13:$7366`: the battle wipe lays tile `$E6`, which state 0
+            // fills with colour 3 (`$73C6`), over the field, so each tile
+            // takes its cell's darkest palette colour.
             if let Some(w) = &g.encounter_wipe {
                 for (x, y) in w.covered() {
-                    c.fill(x * 8, y * 8, 8, 8, Color(0, 0, 0));
+                    let shade = c.field_shade(g, x * 8, y * 8);
+                    c.fill(x * 8, y * 8, 8, 8, shade);
                 }
             }
         }
