@@ -333,6 +333,8 @@ port.
   and the party may not be emptied. The egg goes to the farm. Hatching it costs
   (plus + 1) × 10 G, at once or later. You then name the newborn (four letters)
   and choose whether it travels with you. The original game has no egg walking.
+  In the story the shrine hands over to the cartridge's altar scenes at map 8
+  between its menus (the parents vanish, the egg hatches), as NPC breeding does.
   `tests/test_rom_breeding.py` checks these rules against the original bytes.
   Trainers who offer their own monster (menu 5) use the same rules; their
   master counts as a foreign ancestor. Gifts get the ROM's fixed nicknames.
