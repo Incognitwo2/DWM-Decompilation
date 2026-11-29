@@ -285,12 +285,24 @@ impl Game {
                     let rename = usize::from(self.story.get(RENAME_SLOT));
                     if rename != 0 {
                         // `$09:$6120` with `C8F2` = the Namer's monster.
-                        if let Some(m) = self.party.get_mut(rename - 1)
-                            && !self.story.name_edit.is_empty()
+                        // The shrine names a farm newborn: slots past the
+                        // party are farm slots.
+                        let name = self.story.name_edit.clone();
+                        if let Some(m) = self.roster_mut(rename - 1)
+                            && !name.is_empty()
                         {
-                            m.nickname = self.story.name_edit.clone();
+                            m.nickname = name;
                         }
                         self.story.set(RENAME_SLOT, 0);
+                        // "Take X with you now?" (`$708`) reads `C180`.
+                        let egg = usize::from(self.story.get(crate::breeding::BREED_EGG_SLOT));
+                        if let Some(name) = egg
+                            .checked_sub(1)
+                            .and_then(|i| self.reserve.get(i))
+                            .map(|m| m.display_name().to_string())
+                        {
+                            self.set_subject_text(0xc180, &name);
+                        }
                     } else if !self.story.name_edit.is_empty() {
                         self.story.name = self.story.name_edit.clone();
                     }
@@ -826,6 +838,7 @@ impl Game {
                     }
                 }
                 6 => self.open_breeding(Scene::Farm),
+                11 => self.open_take_along(),
                 5 => {
                     let eid = usize::from(self.story.get(0xc8f7))
                         | usize::from(self.story.get(0xc8f8)) << 8;
@@ -1177,7 +1190,38 @@ impl Game {
             // (`D8D8` bit 0) or the top (bit 1) whatever Terry's position.
             0x3c => self.story.set(0xd8d8, self.story.get(0xd8d8) | 1),
             0x3d => self.story.set(0xd8d8, self.story.get(0xd8d8) | 2),
-            0x3a => {}
+            // `$04:$64C2`: hatch farm egg `CA40` and warp to the birth scene
+            // at map 8 (`D951` = 2).
+            0x3a => {
+                let egg = usize::from(self.story.get(crate::breeding::BREED_EGG_SLOT));
+                if let Some(egg) = egg.checked_sub(1) {
+                    self.begin_birth(egg);
+                }
+                self.story.set(0xd951, 2);
+                self.queue_rom_warp(8, 0x48 / 16, 0x48 / 16, 0);
+            }
+            // `$04:$6FFB`: pay (plus + 1) × 10 gold for egg `CA40`, or jump.
+            0x60 => {
+                let egg = usize::from(self.story.get(crate::breeding::BREED_EGG_SLOT));
+                let fee = egg
+                    .checked_sub(1)
+                    .and_then(|i| self.reserve.get(i))
+                    .map_or(0, |m| crate::breeding::hatch_fee(m.plus));
+                if self.gold() < fee {
+                    self.story.pc = a[0];
+                } else {
+                    self.set_gold(self.gold() - fee);
+                }
+            }
+            // `$04:$6957`: actor 2, the shrine's breeder, faces Terry's saved
+            // facing `C901` turned round.
+            0x50 => {
+                let facing = usize::from(self.story.get(0xc901).wrapping_add(2) & 3);
+                if let Some(n) = self.story.actor_mut(2) {
+                    n.facing = facing;
+                }
+                self.set_egg_subjects();
+            }
             0x3e => {
                 self.story.set(
                     0xf310,
@@ -1399,7 +1443,6 @@ impl Game {
             // map with it; `$707F` redraws the map from `C300`.
             0x62 => self.story.set(BG_BLANK, 1),
             0x63 => self.story.set(BG_BLANK, 0),
-            0x50 | 0x60 => {}
             _ => {
                 return Err(format!(
                     "Untranslated event {:02X}:{address:04X} command {op:02X}",

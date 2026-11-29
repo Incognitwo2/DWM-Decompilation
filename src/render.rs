@@ -524,8 +524,9 @@ impl Canvas<'_> {
                 }
             }
             // `D7CA` + 2k holds sprite `$F0` + k: the coliseum's teams in room
-            // `$52`. The native arena keeps its monsters at `$F790` instead.
-            0xf1..=0xf3 if g.rom_room == Some(0x52) => {
+            // `$52` and the breeding parents on the altar in room 8. The
+            // native arena keeps its monsters at `$F790` instead.
+            0xf1..=0xf3 if matches!(g.rom_room, Some(0x52 | 8)) => {
                 let at = 0xd7ca + (npc.sprite - 0xf0) as u16 * 2;
                 if g.story.get(at + 1) == 0 {
                     return;

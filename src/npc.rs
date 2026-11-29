@@ -377,6 +377,8 @@ impl Game {
     }
 }
 
+/// Native text-buffer kind: a literal name ([`Game::set_subject_text`]).
+const NAME_TEXT: u8 = 0xf1;
 /// Gate NPC talk scripts: `$06:$6197` sets the script map `D8D3` to `$70`
 /// whenever `C969` marks a maze floor, and the slot's +4 byte picks the script.
 pub const GATE_SCRIPT_MAP: usize = 0x70;
@@ -596,6 +598,19 @@ impl Game {
     /// Names in the `C180`/`C190` buffers that text code `$F9` prints, in order.
     /// The subject buffers `C180`/`C190`/`C1A0`/`C1B0` (text `$F9 n`,
     /// `n` = offset from `C180`), each consumed when read.
+    /// Puts a monster's name in text buffer `at` (`C180`…`C1B0`), as
+    /// `$0C80` copies one for the breeding texts.
+    pub fn set_subject_text(&mut self, at: u16, name: &str) {
+        self.story.set(at, NAME_TEXT);
+        for i in 1..16 {
+            let b = name
+                .as_bytes()
+                .get(usize::from(i) - 1)
+                .copied()
+                .unwrap_or(0);
+            self.story.set(at + i, if i == 15 { 0 } else { b });
+        }
+    }
     pub fn text_subjects(&mut self) -> [Option<String>; 4] {
         let mut names = [None, None, None, None];
         for (slot, at) in [0xc180u16, 0xc190, 0xc1a0, 0xc1b0].into_iter().enumerate() {
@@ -616,6 +631,15 @@ impl Game {
                         m.nickname.clone()
                     }
                 }),
+                // Native: a name copied in by `set_subject_text` (the
+                // cartridge copies the string itself with `$0C80`).
+                NAME_TEXT => {
+                    let bytes: Vec<u8> = (1..16)
+                        .map(|i| value(self, i))
+                        .take_while(|&b| b != 0)
+                        .collect();
+                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                }
                 // `$097A` with `h = 5`: a species name (event `$3F`).
                 0x05 => Some(species(usize::from(value(self, 1))).name.to_string()),
                 0x02 => STAT_NAMES

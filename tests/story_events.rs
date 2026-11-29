@@ -2,7 +2,7 @@
 mod common;
 use common::opening_route::settle;
 use common::*;
-use dwm_port::game::*;
+use dwm_port::{breeding, game::*};
 
 fn monster(species: usize, skills: &[usize]) -> PartyMonster {
     let mut m = PartyMonster::from_enemy(1);
@@ -682,4 +682,201 @@ fn library_pages_carry_the_roms_parents_and_descriptions() {
             .iter()
             .all(|t| t.lines().count() <= 3 && t.lines().all(|l| l.len() <= 18))
     );
+}
+
+fn shrine_pick(g: &mut Game, index: usize) {
+    while g.breed_page + 1 < g.breed_pages.len() {
+        g.breeding_key(true, false, 0);
+    }
+    for _ in 0..64 {
+        if g.breed_cursor == index {
+            return g.breeding_key(true, false, 0);
+        }
+        g.breeding_key(false, false, 1);
+    }
+    panic!(
+        "no choice {index} in phase {}: {:?}",
+        g.breed_phase, g.breed_pages
+    );
+}
+
+/// Runs the field until a menu, the naming or the end of the scripts,
+/// collecting text and the rooms passed through.
+fn shrine_field(g: &mut Game, shown: &mut String, rooms: &mut Vec<Option<usize>>) {
+    shrine_field_answering(g, shown, rooms, false)
+}
+fn shrine_field_answering(
+    g: &mut Game,
+    shown: &mut String,
+    rooms: &mut Vec<Option<usize>>,
+    no: bool,
+) {
+    for _ in 0..50_000 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if rooms.last() != Some(&g.rom_room) {
+            rooms.push(g.rom_room);
+        }
+        if g.scene != Scene::Farm || g.story.naming {
+            return;
+        }
+        if !g.story.pages.is_empty() {
+            let text = g.story.pages.join(" ") + " | ";
+            if !shown.ends_with(&text) {
+                *shown += &text;
+            }
+            if g.story.choice {
+                g.story.answer = usize::from(no);
+            }
+            g.handle_key(13);
+        } else if !g.story.active && g.story.get(0xf310) == 0 && g.story.get(0xc850) == 0 {
+            return;
+        }
+        g.tick_story();
+    }
+    panic!("the field never settled: {shown}");
+}
+
+#[test]
+fn shrine_breeding_plays_the_altar_scenes_between_its_menus() {
+    // Map 9 script 5 (`$0D:$60C6`) opens menu 6. Laying hops to map 8
+    // (`D951` 0, then 1: "X & Y disappeared."), back to map 9 for the fee
+    // (`$F0`: `$50`, `$6FF`, `$60`, `$3A`), to map 8 for the birth (`D951`
+    // 2: "X was born."), and back again (`$F1`: naming, menu 11).
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(9, 15, 2); // below the breeder, actor 2 of screen 1
+    settle(&mut g);
+    let mut father = PartyMonster::from_enemy(2);
+    father.level = 20;
+    father.female = false;
+    let mut mother = PartyMonster::from_enemy(12);
+    mother.level = 15;
+    mother.female = true;
+    let filler = g.party[0].clone();
+    g.party = vec![father.clone(), mother.clone(), filler];
+    g.reserve.clear();
+    g.set_gold(10_000);
+    g.story.hero.facing = 2;
+    g.story.set_flag(0x45, true);
+    g.start_rom_script(5);
+    let (mut shown, mut rooms) = (String::new(), vec![]);
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert_eq!(g.scene, Scene::Breeding);
+    shrine_pick(&mut g, 0); // BREED
+    shrine_pick(&mut g, 0);
+    shrine_pick(&mut g, 0);
+    shrine_pick(&mut g, 0); // record it: yes
+    assert_eq!(g.breed_phase, breeding::phase::LAID);
+    assert!(g.reserve.last().is_some_and(|m| m.egg));
+    g.breeding_key(true, false, 0);
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert!(g.story.naming, "{shown}");
+    let fee = breeding::hatch_fee(g.reserve[0].plus);
+    assert_eq!(g.gold(), 10_000 - fee);
+    assert!(!g.reserve[0].egg);
+    let disappeared = format!(
+        "{} & {}\ndisappeared",
+        father.display_name(),
+        mother.display_name()
+    );
+    assert!(shown.contains(&disappeared), "{shown}");
+    let baby = species(g.reserve[0].species).name;
+    assert!(shown.contains(&format!("baby {baby}!")), "{shown}");
+    assert!(shown.contains(&format!("Costs {fee}G")), "{shown}");
+    assert!(shown.contains(&format!("{baby} was\nborn.")), "{shown}");
+    assert_eq!(rooms, [Some(9), Some(8), Some(9), Some(8), Some(9)]);
+    assert_eq!(g.story.actor(2).map(|a| a.facing), Some(0));
+    for key in *b"moo" {
+        g.handle_key(key.into());
+    }
+    g.handle_key(13);
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert_eq!(g.reserve[0].nickname, "MOO");
+    assert!(shown.contains("Take MOO\nwith you now?"), "{shown}");
+    assert_eq!(g.scene, Scene::Breeding);
+    shrine_pick(&mut g, 0); // yes: the party has room
+    assert_eq!(g.party.last().map(|m| m.nickname.as_str()), Some("MOO"));
+    assert!(g.reserve.is_empty());
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert!(shown.ends_with("Anything else? | "), "{shown}");
+    assert_eq!(g.scene, Scene::Breeding);
+    assert!(g.breed_pages.join(" ").contains("Anything else?"));
+    g.breeding_key(false, true, 0); // QUIT
+    shown.clear();
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert_eq!(shown, "*:Create the\nultimate monsters! | ");
+    assert_eq!(g.story.get(0xd951), 0);
+    assert_eq!((g.player_x, g.player_y), (15, 2));
+}
+
+#[test]
+fn shrine_eggs_can_wait_and_hatch_later_into_a_full_party() {
+    // Declining `$6FF` sends the egg to the farm (`$701`) and reopens menu
+    // 6; HATCH EGG then pays in the menu (`$704`, `$70E` when short) and
+    // hops to the birth scene. A full party asks which one goes (`$709`).
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(9, 15, 2);
+    settle(&mut g);
+    let mut father = PartyMonster::from_enemy(2);
+    father.level = 20;
+    let mut mother = PartyMonster::from_enemy(12);
+    mother.level = 15;
+    mother.female = true;
+    let filler = g.party[0].clone();
+    g.party = vec![father, mother, filler.clone()];
+    g.reserve.clear();
+    g.set_gold(0);
+    g.story.set_flag(0x45, true);
+    g.start_rom_script(5);
+    let (mut shown, mut rooms) = (String::new(), vec![]);
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    for i in [0, 0, 0, 0] {
+        shrine_pick(&mut g, i);
+    }
+    g.breeding_key(true, false, 0);
+    shrine_field_answering(&mut g, &mut shown, &mut rooms, true);
+    assert!(
+        shown.contains("Then I'll send\nthe egg to the farm!"),
+        "{shown}"
+    );
+    assert_eq!(g.scene, Scene::Breeding);
+    assert!(g.reserve[0].egg);
+    // Two travellers again, so the newborn has to swap in.
+    g.party.push(filler.clone());
+    g.party.push(filler);
+    let fee = breeding::hatch_fee(g.reserve[0].plus);
+    shrine_pick(&mut g, 1); // HATCH EGG
+    shrine_pick(&mut g, 0); // the only egg
+    shrine_pick(&mut g, 0);
+    assert!(g.breed_pages.join(" ").contains("enough money"));
+    g.breeding_key(true, false, 0);
+    g.set_gold(fee);
+    shrine_pick(&mut g, 1);
+    shrine_pick(&mut g, 0); // the only egg
+    shrine_pick(&mut g, 0);
+    assert_eq!(g.breed_phase, breeding::phase::BORN);
+    assert_eq!(g.gold(), 0);
+    g.breeding_key(true, false, 0);
+    shown.clear();
+    rooms.clear();
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert!(g.story.naming);
+    assert_eq!(rooms, [Some(9), Some(8), Some(9)]);
+    g.handle_key(13); // keep the species name
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    let newborn = g.reserve[0].clone();
+    assert!(!newborn.egg);
+    shrine_pick(&mut g, 0); // take it along
+    assert_eq!(g.breed_phase, breeding::phase::SEND_WHICH);
+    let leaving = g.party[0].clone();
+    shrine_pick(&mut g, 0);
+    assert_eq!(g.party[0], newborn);
+    assert!(g.reserve.contains(&leaving));
+    g.breeding_key(true, false, 0); // "I sent X to the farm!"
+    shown.clear();
+    shrine_field(&mut g, &mut shown, &mut rooms);
+    assert!(!shown.contains("I'll send"), "{shown}");
+    assert!(shown.contains("Anything else?"), "{shown}");
+    assert_eq!(g.scene, Scene::Breeding);
 }

@@ -34,7 +34,14 @@ pub mod phase {
     pub const NPC_START: usize = 14;
     pub const NPC_RECORD: usize = 15;
     pub const NPC_DONE: usize = 16;
+    /// "OK! Wait overnight." (`$6FC`) before the laying scene at map 8.
+    pub const LAID: usize = 17;
+    /// "OK! Wait overnight." (`$705`) before the birth scene at map 8.
+    pub const BORN: usize = 18;
 }
+/// Native: the farm slot + 1 of the egg the shrine scenes lay or hatch
+/// (the cartridge's `CA40`/`CAC0`).
+pub const BREED_EGG_SLOT: u16 = 0xf341;
 pub const MENU_ITEMS: [&str; 3] = ["BREED", "HATCH EGG", "QUIT"];
 
 /// `$04:$6FFB` (event `$60`): hatching costs (plus + 1) × 10 gold.
@@ -438,7 +445,95 @@ impl Game {
         self.breed_parent_b = None;
         self.breed_result = None;
         self.breed_egg = None;
-        self.breed_say(phase::MENU, 0x6f0, &[]);
+        // The script says `$6F0` or, back from a scene, "Anything else?".
+        let prompt = if self.story.last_text == 0x6f1 {
+            0x6f1
+        } else {
+            0x6f0
+        };
+        self.breed_say(phase::MENU, prompt, &[]);
+    }
+    /// Opened from a story script (menu 6/11), so the cartridge's map 8
+    /// scenes and map 9 scripts run between the menus.
+    fn shrine_scenes(&self) -> bool {
+        self.story.enabled && self.rom_room.is_some()
+    }
+    /// `$0A:$573E`/`$5D19`, `$04:$654B`: to the altar at map 8 (`$48`,
+    /// `$48`); its script 0 picks the scene from `D951`.
+    fn warp_to_altar(&mut self, scene: u8) {
+        self.scene = Scene::Farm;
+        self.breed_phase = phase::MENU;
+        self.story.set(0xd951, scene);
+        self.queue_rom_warp(8, 0x48 / 16, 0x48 / 16, 0);
+    }
+    /// `D7CA` + 2k: the altar's monster sprites, species + `$10`.
+    fn set_altar_monster(&mut self, k: u16, species: usize) {
+        self.story
+            .set(0xd7ca + 2 * k, (species as u8).wrapping_add(0x10));
+        self.story.set(0xd7cb + 2 * k, 1);
+    }
+    /// `$04:$64C2` (event `$3A`) and the HATCH EGG path (`$0A:$5CE0`):
+    /// hatch farm egg `egg` (`$16:$474A`), its species to `C190` for "X was
+    /// born." (`$706`), its sprite to the altar, and the naming that map 9's
+    /// script opens afterwards (menu 15) aimed at it.
+    pub fn begin_birth(&mut self, egg: usize) {
+        let Some(m) = self.reserve.get_mut(egg) else {
+            return;
+        };
+        hatch(m);
+        let kind = m.species;
+        self.story.set(0xc190, 5);
+        self.story.set(0xc191, kind as u8);
+        self.set_altar_monster(0, kind);
+        self.story.set(BREED_EGG_SLOT, egg as u8 + 1);
+        self.story.set(
+            crate::story::RENAME_SLOT,
+            (self.party.len() + egg + 1) as u8,
+        );
+        self.story.name_edit.clear();
+        self.save_game();
+    }
+    /// "Inside it is a baby X! Costs YG" (`$6FF`) reads the egg's species
+    /// from `C1A0` and the fee from `C1B0`. The cartridge keeps them from
+    /// the laying; the port's text buffers are used up by each line, so
+    /// event `$50` puts them back while egg `CA40` is unhatched.
+    pub fn set_egg_subjects(&mut self) {
+        let egg = usize::from(self.story.get(BREED_EGG_SLOT)).wrapping_sub(1);
+        let Some((kind, plus)) = self
+            .reserve
+            .get(egg)
+            .filter(|m| m.egg)
+            .map(|m| (m.species, m.plus))
+        else {
+            return;
+        };
+        self.story.set(0xc1a0, 5);
+        self.story.set(0xc1a1, kind as u8);
+        self.story.set(0xc1b0, 1);
+        for (i, &b) in hatch_fee(plus).to_le_bytes()[..3].iter().enumerate() {
+            self.story.set(0xc1b1 + i as u16, b);
+        }
+    }
+    /// Menu 11 (`$0A` after "Take X with you now?", `$708`): YES adds the
+    /// newborn to the party or asks which member goes to the farm; the
+    /// script reads `C83C` = 1 as "sent to the farm" (`$707`).
+    pub fn open_take_along(&mut self) {
+        let egg = usize::from(self.story.get(BREED_EGG_SLOT)).wrapping_sub(1);
+        let Some(name) = self.reserve.get(egg).map(|m| m.display_name().to_string()) else {
+            self.story.set(0xc83c, 1);
+            return;
+        };
+        self.scene = Scene::Breeding;
+        self.return_scene = Scene::Farm;
+        self.breed_egg = Some(egg);
+        self.breed_say(phase::TAKE_ALONG, 0x708, &[&name]);
+    }
+    fn finish_take_along(&mut self, sent: bool) {
+        self.story.set(0xc83c, u8::from(sent));
+        self.story.set(BREED_EGG_SLOT, 0);
+        self.breed_egg = None;
+        self.breed_phase = phase::MENU;
+        self.scene = Scene::Farm;
     }
     fn breed_say(&mut self, phase: usize, text: usize, subjects: &[&str]) {
         self.breed_phase = phase;
@@ -466,6 +561,13 @@ impl Game {
         self.breed_say(phase, text, &[]);
     }
     fn close_breeding(&mut self) {
+        if self.shrine_scenes() {
+            // Menu 6 returns and the script says "Create the ultimate
+            // monsters!" (`$6F2`) itself.
+            self.scene = Scene::Farm;
+            self.breed_phase = phase::MENU;
+            return;
+        }
         self.battle_message = rom_line(0x6f2, &[]).join(" ");
         self.scene = Scene::Message;
         self.breed_phase = phase::MENU;
@@ -498,6 +600,11 @@ impl Game {
             NOTICE if (confirm || cancel) && self.breed_next == NPC_PICK => {
                 self.npc_say(NPC_PICK, 2)
             }
+            LAID if confirm || cancel => self.warp_to_altar(0),
+            BORN if confirm || cancel => self.warp_to_altar(2),
+            NOTICE if (confirm || cancel) && self.breed_next == TAKE_ALONG => {
+                self.finish_take_along(false)
+            }
             NAME if confirm => {
                 let name = self.newborn_name();
                 // "Take X with you now?"
@@ -525,6 +632,7 @@ impl Game {
                     self.breed_parent_a = None;
                     self.breed_pick(PICK_FIRST);
                 }
+                SEND_WHICH if self.shrine_scenes() => self.finish_take_along(true),
                 SEND_WHICH => self.send_newborn_to_farm(),
                 _ => self.breed_menu_again(),
             },
@@ -546,7 +654,12 @@ impl Game {
                     std::mem::swap(&mut self.party[slot], &mut self.reserve[egg]);
                     let name = self.reserve[egg].display_name().to_string();
                     self.after_party_change();
-                    self.breed_notice(MENU, 0x70b, &[&name]);
+                    let next = if self.shrine_scenes() {
+                        TAKE_ALONG
+                    } else {
+                        MENU
+                    };
+                    self.breed_notice(next, 0x70b, &[&name]);
                 }
             }
             RECORD if yes => self.lay_egg(),
@@ -563,12 +676,16 @@ impl Game {
                     let m = self.reserve.remove(egg);
                     self.party.push(m);
                     self.after_party_change();
+                    if self.shrine_scenes() {
+                        return self.finish_take_along(false);
+                    }
                     self.breed_menu_again();
                 } else {
                     // "Send which one to the farm?"
                     self.breed_say(SEND_WHICH, 0x709, &[]);
                 }
             }
+            TAKE_ALONG if no && self.shrine_scenes() => self.finish_take_along(true),
             TAKE_ALONG if no => self.send_newborn_to_farm(),
             _ => {}
         }
@@ -707,6 +824,17 @@ impl Game {
         self.breed_parent_b = None;
         self.after_party_change();
         let fee = hatch_fee(self.breed_plus).to_string();
+        if self.shrine_scenes() {
+            // `$0A:$565F`: "OK! Wait overnight.", the parents' names to
+            // `C180`/`C190` (`$6FD`) and their sprites to the altar.
+            self.set_subject_text(0xc180, pa.display_name());
+            self.set_subject_text(0xc190, pb.display_name());
+            self.set_altar_monster(0, pa.species);
+            self.set_altar_monster(1, pb.species);
+            let egg = self.reserve.len() - 1;
+            self.story.set(BREED_EGG_SLOT, egg as u8 + 1);
+            return self.breed_say(phase::LAID, 0x6fc, &[]);
+        }
         let mut pages = rom_line(0x6fc, &[]);
         pages.extend(rom_line(0x6fd, &[pa.display_name(), pb.display_name()]));
         pages.extend(rom_line(0x6ff, &[species(result).name, &fee]));
@@ -867,6 +995,9 @@ impl Game {
         let plus = offspring_plus(own.plus, partner.plus, own.level, partner.level);
         let (result, plus) = resolve(own.species, partner.species, plus);
         let egg = self.build_offspring(&own, &partner, result, plus, 1);
+        // `$0A:$4A2F`/`$4A7D`: both parents on the altar.
+        self.set_altar_monster(0, own.species);
+        self.set_altar_monster(1, partner.species);
         if i < self.party.len() {
             self.party.remove(i);
         } else {
@@ -889,6 +1020,11 @@ impl Game {
             return self.breed_notice(phase::MENU, 0x70e, &[]);
         }
         self.set_gold(self.gold() - fee);
+        if self.shrine_scenes() {
+            // `$0A:$5C64`: "OK! Wait overnight." (`$705`), then the birth.
+            self.begin_birth(egg);
+            return self.breed_say(phase::BORN, 0x705, &[]);
+        }
         hatch(&mut self.reserve[egg]);
         let name = species(self.reserve[egg].species).name;
         let mut pages = rom_line(0x705, &[]);
