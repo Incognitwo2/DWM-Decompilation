@@ -192,6 +192,12 @@ impl Game {
         if self.encounter_wipe.is_some() {
             return;
         }
+        // Back in control on the field: no battle screen is left to fade.
+        if matches!(self.scene, Scene::Farm | Scene::Dungeon)
+            && self.story.get(crate::story::BATTLE_SCREEN) == 1
+        {
+            self.story.set(crate::story::BATTLE_SCREEN, 0);
+        }
         // Gate NPC scripts run on the Dungeon scene (see src/npc.rs).
         if self.scene == Scene::Dungeon && self.gate_script_running() {
             self.tick_gate_script();

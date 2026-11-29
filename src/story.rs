@@ -372,6 +372,11 @@ impl Game {
         if self.tick_encounter_wipe() {
             return;
         }
+        if self.story.get(BATTLE_SCREEN) == 2 && self.story.get(0xc850) == 0 {
+            // `$01:$404E`: field mode fades the room in from white.
+            self.close_message();
+            self.start_rom_fade(0xfc);
+        }
         self.tick_battle_animation();
         self.tick_camera();
         self.tick_actor_animations();
@@ -2405,6 +2410,9 @@ pub const LIBRARY_PAGE: u16 = 0xf33c;
 pub const GATE_LIST_PAGE: u16 = 0xf33d;
 /// Native: frames left of the last `$41` jingle (16-bit), for `$46`.
 pub const JINGLE_FRAMES: u16 = 0xf33e;
+/// Native: 1 from a battle's start until its last message closes, 2 while
+/// that close waits for the `$50:$6418` fade to white.
+pub const BATTLE_SCREEN: u16 = 0xf340;
 /// The gate names of the `$04` menu 13 list, drawn from tiles `$56:$0F`
 /// onwards (`$09:$5FE4`).
 pub const GATE_LIST_NAMES: [&str; 16] = [

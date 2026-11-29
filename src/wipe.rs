@@ -1,7 +1,8 @@
 //! The field-to-battle wipe, bank `$13:$7366` (`C8EB` bit 6, states in
 //! `C905`): jingle `$4B` (`$4D` in authored rooms `$30` and up), one of
 //! three tile wipes picked by `C899 % 3`, a wait for the jingle (`$779F`),
-//! then battle mode (`C88A` = 2).
+//! a `$1688` fade to white, then battle mode (`C88A` = 2), which fades in.
+//! The fades only run in story mode, where the port draws them.
 #![forbid(unsafe_code)]
 use crate::{audio::AudioEvent, data::ROM_JINGLE_FRAMES, game::*};
 
@@ -12,6 +13,8 @@ pub struct EncounterWipe {
     pub frame: u32,
     jingle: u32,
     music: u8,
+    /// `$13:$7402` faded to white (story mode, where fades are drawn).
+    faded: bool,
     scene: Scene,
     return_scene: Scene,
 }
@@ -171,6 +174,7 @@ impl Game {
             frame: 0,
             jingle: u32::from(ROM_JINGLE_FRAMES[jingle]),
             music,
+            faded: false,
             scene: self.scene,
             return_scene: self.return_scene,
         });
@@ -191,10 +195,25 @@ impl Game {
         if frame <= done {
             return true;
         }
+        // `$13:$7402`: `$1688` fades the black screen to white, and the
+        // battle (`$51:$4033`) fades in from it.
+        if self.story.enabled {
+            if !w.faded {
+                w.faded = true;
+                self.start_rom_fade(4);
+                return true;
+            }
+            if self.step_rom_fade() {
+                return true;
+            }
+        }
         let w = self.encounter_wipe.take().expect("wipe");
         self.scene = w.scene;
         self.return_scene = w.return_scene;
         self.play_music(w.music);
+        if self.story.enabled {
+            self.start_rom_fade(0xfc);
+        }
         true
     }
 }
@@ -208,6 +227,7 @@ mod tests {
             frame: 0,
             jingle: 0,
             music: 0,
+            faded: false,
             scene: Scene::Battle,
             return_scene: Scene::Battle,
         }

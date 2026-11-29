@@ -55,12 +55,20 @@ pub fn resume(game: &Game) -> Game {
 pub fn skill(name: &str) -> usize {
     SKILLS.iter().position(|s| s.name == name).unwrap()
 }
+/// Confirms messages until one closes, ticking frames like the main loop
+/// so the battle's closing fade (`$50:$6418`) can run.
 pub fn dismiss(g: &mut Game) {
     for _ in 0..200 {
         if g.scene != Scene::Message {
             return;
         }
         g.handle_key(13);
+        for _ in 0..64 {
+            if g.story.get(dwm_port::story::BATTLE_SCREEN) != 2 {
+                break;
+            }
+            g.tick_story();
+        }
     }
     panic!("Message did not finish");
 }

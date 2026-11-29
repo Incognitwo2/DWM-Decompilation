@@ -191,9 +191,11 @@ pub fn through_hale() -> (Game, TestDir) {
         if g.scene == Scene::Battle {
             break;
         }
-        // The encounter line (`$50:$5D29`) opens the battle.
+        // The encounter line (`$50:$5D29`) opens the battle once the
+        // `$51:$4033` fade-in has run.
         if g.scene == Scene::Message && g.return_scene == Scene::Battle {
             g.handle_key(13);
+            g.tick_story();
             continue;
         }
         if !g.story.pages.is_empty() {

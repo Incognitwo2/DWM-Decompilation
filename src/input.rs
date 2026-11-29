@@ -107,9 +107,26 @@ impl Game {
             self.message_page = 0;
         }
     }
+    /// Leaves a message for the scene it returns to.
+    pub fn close_message(&mut self) {
+        self.scene = self.return_scene;
+        if matches!(self.scene, Scene::Farm | Scene::Dungeon) {
+            self.story.set(crate::story::BATTLE_SCREEN, 0);
+        }
+        self.play_music(if self.scene == Scene::Battle {
+            0x27
+        } else {
+            self.field_music()
+        });
+        if self.scene == Scene::Dungeon {
+            self.status = "KEEP MOVING. FIND THE EXIT.".into();
+        }
+        self.save_game();
+    }
     pub fn handle_key(&mut self, key: i32) {
-        // `$13:$7366` takes no input until the battle starts.
-        if self.encounter_wipe.is_some() {
+        // `$13:$7366` takes no input until the battle starts, nor does a
+        // battle fading out to the field.
+        if self.encounter_wipe.is_some() || self.story.get(crate::story::BATTLE_SCREEN) == 2 {
             return;
         }
         if self.scene == Scene::Title {
@@ -284,16 +301,17 @@ impl Game {
                         return;
                     }
                     self.message_page = 0;
-                    self.scene = self.return_scene;
-                    self.play_music(if self.scene == Scene::Battle {
-                        0x27
-                    } else {
-                        self.field_music()
-                    });
-                    if self.scene == Scene::Dungeon {
-                        self.status = "KEEP MOVING. FIND THE EXIT.".into();
+                    // `$50:$6418`/`$55:$4DAB`: the battle fades to white
+                    // before field mode (`C88A` = 1) fades the room in.
+                    if self.story.enabled
+                        && self.story.get(crate::story::BATTLE_SCREEN) == 1
+                        && matches!(self.return_scene, Scene::Farm | Scene::Dungeon)
+                    {
+                        self.story.set(crate::story::BATTLE_SCREEN, 2);
+                        self.start_rom_fade(4);
+                        return;
                     }
-                    self.save_game();
+                    self.close_message();
                 }
                 return;
             }

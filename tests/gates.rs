@@ -909,3 +909,46 @@ fn a_walking_encounter_wipes_the_field_under_the_jingle_before_the_battle() {
             .contains(&dwm_port::audio::AudioEvent::Music(0x27))
     );
 }
+
+#[test]
+fn story_battles_fade_through_white_on_the_way_in_and_out() {
+    let (mut g, _dir) = authored_gate_room(0x57);
+    g.story.enabled = true;
+    let (x, y, dx, dy) = open_step(&g);
+    (g.player_x, g.player_y) = (x, y);
+    g.encounter_counter = 0;
+    g.move_rom_field(dx, dy);
+    // `$13:$7402` fades the wiped screen to white; `$51:$4033` fades the
+    // battle in from it.
+    let mut white = false;
+    while g.encounter_wipe.is_some() {
+        g.tick_story();
+        white |= g.story.get(0xc856) == 31;
+    }
+    assert!(white);
+    assert_ne!(g.scene, Scene::Farm);
+    assert_eq!(g.story.get(0xc850), 0xfc);
+    while g.story.get(0xc850) != 0 {
+        g.tick_story();
+    }
+    // The last battle message: `$50:$6418` fades to white, then field
+    // mode fades the room in (`$01:$404E`).
+    g.battle_message = "THE BATTLE IS OVER.".into();
+    g.message_page = 0;
+    g.scene = Scene::Message;
+    g.return_scene = Scene::Farm;
+    g.handle_key(13);
+    assert_eq!(g.scene, Scene::Message);
+    assert_eq!(g.story.get(0xc850), 4);
+    let mut frames = 0;
+    while g.scene == Scene::Message {
+        g.handle_key(13);
+        g.tick_story();
+        frames += 1;
+        assert!(frames < 100);
+    }
+    assert_eq!(g.scene, Scene::Farm);
+    assert_eq!(g.story.get(0xc850), 0xfc);
+    assert!(g.story.get(0xc856) > 20);
+    assert_eq!(g.story.get(dwm_port::story::BATTLE_SCREEN), 0);
+}

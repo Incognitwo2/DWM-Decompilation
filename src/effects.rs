@@ -149,29 +149,36 @@ impl Game {
         }
         true
     }
+    /// One frame of the `$1688` palette fade; false when none runs.
+    pub(crate) fn step_rom_fade(&mut self) -> bool {
+        let speed = self.story.get(0xc850);
+        if speed == 0 {
+            return false;
+        }
+        let delay = self.story.get(0xc858);
+        if delay != 0 {
+            self.story.set(0xc858, delay - 1);
+            return true;
+        }
+        let entering = speed & 128 != 0;
+        let amount = self.story.get(0xc856);
+        let amount = if entering {
+            amount.saturating_sub(5)
+        } else {
+            amount.saturating_add(5).min(31)
+        };
+        self.story.set(0xc856, amount);
+        self.story.set(0xc858, self.story.get(0xc857));
+        if entering && amount == 0 || !entering && amount == 31 {
+            self.story.set(0xc850, 0);
+        }
+        true
+    }
     pub fn tick_rom_fade(&mut self) -> bool {
         if self.tick_greattree_arrival() {
             return true;
         }
-        let speed = self.story.get(0xc850);
-        if speed != 0 {
-            let delay = self.story.get(0xc858);
-            if delay != 0 {
-                self.story.set(0xc858, delay - 1);
-                return true;
-            }
-            let entering = speed & 128 != 0;
-            let amount = self.story.get(0xc856);
-            let amount = if entering {
-                amount.saturating_sub(5)
-            } else {
-                amount.saturating_add(5).min(31)
-            };
-            self.story.set(0xc856, amount);
-            self.story.set(0xc858, self.story.get(0xc857));
-            if entering && amount == 0 || !entering && amount == 31 {
-                self.story.set(0xc850, 0);
-            }
+        if self.step_rom_fade() {
             return true;
         }
         if self.story.get(0xf310) == 3 {

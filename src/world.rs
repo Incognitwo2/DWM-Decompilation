@@ -199,6 +199,7 @@ impl Game {
         }
         self.play_music(0x27);
         self.scene = Scene::Battle;
+        self.story.set(crate::story::BATTLE_SCREEN, 1);
         self.menu_choice = 0;
         self.status.clear();
     }
