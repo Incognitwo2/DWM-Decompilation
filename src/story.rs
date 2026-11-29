@@ -369,6 +369,9 @@ impl Game {
     }
     pub fn tick_story(&mut self) {
         self.tick_music_fade();
+        if self.tick_encounter_wipe() {
+            return;
+        }
         self.tick_battle_animation();
         self.tick_camera();
         self.tick_actor_animations();
@@ -833,9 +836,14 @@ impl Game {
                 self.story.set(0xda09, if op == 5 { 1 } else { 3 });
                 // Boss rules (no escape, `DB73`) for every `$5A` fight; only
                 // the gate's own boss runs the join (`GATE_BOSS_FIGHT`).
+                let field = self.scene;
                 self.start_battle(Some(a[0] as usize), op == 0x5a || gate_boss);
                 self.open_encounter(false);
                 self.story.services = true;
+                // `$04:$580A` sets `C8EB` bit 6: the battle starts behind the wipe.
+                if matches!(field, Scene::Farm | Scene::Dungeon) {
+                    self.begin_encounter_wipe(field);
+                }
             }
             // $04:$5F36 empties the roster slot of party member `$D8E1`
             // and compacts the party ($01 entries 5 and 3).

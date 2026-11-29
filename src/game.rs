@@ -545,6 +545,8 @@ pub struct Game {
     pub player_facing: (i32, i32),
     pub walk_frame: bool,
     pub walking: Option<crate::walking::Walking>,
+    /// The field-to-battle wipe in progress (`$13:$7366`), never saved.
+    pub encounter_wipe: Option<crate::wipe::EncounterWipe>,
     pub steps_since_fight: i32,
     pub encounter_counter: i32,
     pub menu_choice: usize,
@@ -648,6 +650,7 @@ impl Default for Game {
             player_facing: (0, 1),
             walk_frame: false,
             walking: None,
+            encounter_wipe: None,
             steps_since_fight: 0,
             encounter_counter: 0,
             menu_choice: 0,

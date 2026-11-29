@@ -326,7 +326,12 @@ impl Game {
         if self.encounter_counter < drain {
             self.steps_since_fight = 0;
             self.seed_encounter_counter();
+            let field = self.scene;
             self.start_gate_encounter();
+            // `$16:$6F93` sets `C8EB` bit 6: the battle starts behind the wipe.
+            if matches!(field, Scene::Farm | Scene::Dungeon) {
+                self.begin_encounter_wipe(field);
+            }
             true
         } else {
             self.encounter_counter -= drain;

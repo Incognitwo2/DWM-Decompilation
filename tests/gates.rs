@@ -461,6 +461,12 @@ fn authored_maze_rooms_drain_the_encounter_counter_unless_repelled() {
     assert_eq!(g.encounter_counter, 0);
     g.story.set(0xc93e, 0);
     g.move_rom_field(dx, dy);
+    // `$13:$7366` wipes the room first; the battle follows its jingle.
+    assert!(g.encounter_wipe.is_some());
+    assert_eq!(g.scene, Scene::Farm);
+    while g.encounter_wipe.is_some() {
+        g.tick_story();
+    }
     assert_ne!(g.scene, Scene::Farm);
     assert_eq!(g.gate_field_scene(), Scene::Farm);
     // A battle saved here reloads into the room, not a maze floor.
@@ -875,4 +881,31 @@ fn a_gate_encounter_leaves_the_camera_on_the_hero_screen() {
     assert_eq!(g.camera_position(), camera);
     let (hx, hy) = (g.player_x * 16, g.player_y * 16);
     assert!((camera.0..camera.0 + 160).contains(&hx) && (camera.1..camera.1 + 128).contains(&hy));
+}
+
+#[test]
+fn a_walking_encounter_wipes_the_field_under_the_jingle_before_the_battle() {
+    let (mut g, _dir) = authored_gate_room(0x57);
+    let (x, y, dx, dy) = open_step(&g);
+    (g.player_x, g.player_y) = (x, y);
+    g.encounter_counter = 0;
+    g.audio_events.clear();
+    g.move_rom_field(dx, dy);
+    // `$13:$7370`: jingle `$4D` in authored room `$57`; the battle music
+    // and screen wait.
+    assert_eq!(g.audio_events, [dwm_port::audio::AudioEvent::Music(0x4d)]);
+    let jingle = u32::from(ROM_JINGLE_FRAMES[0x4d]);
+    let mut frames = 0;
+    while g.encounter_wipe.is_some() {
+        assert_eq!(g.scene, Scene::Farm);
+        g.handle_key(13);
+        g.tick_story();
+        frames += 1;
+    }
+    assert_eq!(frames, jingle + 1);
+    assert!(matches!(g.scene, Scene::Message | Scene::Battle));
+    assert!(
+        g.audio_events
+            .contains(&dwm_port::audio::AudioEvent::Music(0x27))
+    );
 }

@@ -1623,7 +1623,15 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
     match g.scene {
         Scene::Title => c.title(g),
         Scene::FieldMenu => c.field_menu(g),
-        Scene::Farm | Scene::Dungeon => c.map(g),
+        Scene::Farm | Scene::Dungeon => {
+            c.map(g);
+            // `$13:$7366`: the battle wipe lays black tile `$E6` over the field.
+            if let Some(w) = &g.encounter_wipe {
+                for (x, y) in w.covered() {
+                    c.fill(x * 8, y * 8, 8, 8, Color(0, 0, 0));
+                }
+            }
+        }
         Scene::Battle => c.battle(g),
         Scene::Party => c.party(g),
         Scene::Storage => c.storage(g),

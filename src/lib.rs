@@ -27,6 +27,8 @@ pub mod effects;
 
 pub mod walking;
 
+pub mod wipe;
+
 pub mod camera;
 
 pub mod gates;

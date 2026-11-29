@@ -108,6 +108,10 @@ impl Game {
         }
     }
     pub fn handle_key(&mut self, key: i32) {
+        // `$13:$7366` takes no input until the battle starts.
+        if self.encounter_wipe.is_some() {
+            return;
+        }
         if self.scene == Scene::Title {
             if confirm(key) {
                 self.start_new_game();

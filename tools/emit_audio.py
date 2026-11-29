@@ -56,8 +56,9 @@ def effect_lengths(rom, asset, destination):
 
 
 def jingle_lengths(rom, asset, destination):
-    """Music requests of event `$41` that end, for `$46`'s wait."""
-    ids = script_ids(rom, 0x41)
+    """Music requests that end: event `$41`'s for `$46`, and the battle wipe's."""
+    # $13:$7366 also waits for its battle jingles $4B/$4D.
+    ids = script_ids(rom, 0x41) | {0x4b, 0x4d}
     return measured_lengths(rom, asset, ids, destination/'jingle-lengths.json', b'jingles-v1')
 
 
