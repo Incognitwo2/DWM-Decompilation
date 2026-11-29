@@ -312,10 +312,13 @@ fn npc_breeding_lays_an_egg_with_their_monster() {
     answer(&mut g, true); // this monster
     answer(&mut g, true); // start the ceremony
     answer(&mut g, false); // the journal answer does not stop it
-    assert!(text(&g).contains("send the egg"));
+    // `$608` here; `$609` waits for event `$44` back on the field.
+    assert!(text(&g).contains("breeding ceremony"));
+    assert!(!text(&g).contains("send the egg"));
     read(&mut g);
     g.breeding_key(true, false, 0);
     assert_eq!(g.scene, Scene::Farm);
+    assert_eq!(g.story.get(0xd951), 0xf2);
     assert_eq!(g.party.len(), 1);
     let egg = g.reserve.last().unwrap();
     assert!(egg.egg);

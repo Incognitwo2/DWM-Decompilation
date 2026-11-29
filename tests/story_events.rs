@@ -579,6 +579,62 @@ fn a_jingle_wait_holds_the_script_until_the_fanfare_ends() {
 }
 
 #[test]
+fn npc_breeding_hands_back_to_the_speaker_facing_terry() {
+    // Teto (map 6, actor 1): script 11 runs `$42 $134 1` and menu 5 with
+    // base `$600`. After the egg, map script 0 sees `D951` = `$F2` and runs
+    // `$44`: Teto faces Terry and says `$609`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(6, 5, 5);
+    settle(&mut g);
+    let mut own = g.party[0].clone();
+    own.level = 20;
+    g.party = vec![own.clone(), own];
+    g.story.hero.facing = 1;
+    g.story.set_flag(0x32, true);
+    g.start_rom_script(11);
+    for _ in 0..2000 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if g.scene == Scene::Breeding {
+            break;
+        }
+        if !g.story.pages.is_empty() {
+            g.handle_key(13);
+        }
+        g.tick_story();
+    }
+    assert_eq!(g.scene, Scene::Breeding);
+    assert_eq!((g.story.get(0xc902), g.story.get(0xc901)), (1, 1));
+    assert_eq!((g.story.get(0xc8f0), g.story.get(0xc8f1)), (0x00, 0x06));
+    // Offer, monster, sure, start, journal: every answer is "yes" on row 0.
+    while g.scene == Scene::Breeding {
+        while g.breed_page + 1 < g.breed_pages.len() {
+            g.breeding_key(true, false, 0);
+        }
+        g.breed_cursor = 0;
+        g.breeding_key(true, false, 0);
+    }
+    assert!(g.reserve.last().is_some_and(|m| m.egg));
+    let mut shown = String::new();
+    for _ in 0..2000 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if !g.story.pages.is_empty() {
+            shown += &g.story.pages.join(" ");
+            assert_eq!(g.story.actor(1).map(|a| a.facing), Some(3));
+            g.handle_key(13);
+        }
+        if !g.story.active && g.story.pages.is_empty() {
+            break;
+        }
+        g.tick_story();
+    }
+    assert!(shown.contains("send the\negg to the farm"), "{shown:?}");
+    assert!(!shown.contains("Come to me"), "{shown:?}");
+    assert_eq!(g.story.get(0xd951), 0);
+    assert!(!g.story.hero.hidden);
+}
+
+#[test]
 fn library_pages_carry_the_roms_parents_and_descriptions() {
     use dwm_port::data::{ROM_LIBRARY_PARENTS, ROM_LIBRARY_TEXT};
     // `$4D` group 0: DrakSlime breeds from a Slime-family and a

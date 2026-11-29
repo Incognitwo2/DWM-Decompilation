@@ -755,6 +755,12 @@ impl Game {
                 &a[..count]
             );
         }
+        if op == 4 {
+            // `$04:$57A1` keeps the menu's text base at `C8F0`; event `$44`
+            // reads it after NPC breeding.
+            self.story.set(0xc8f0, a[1] as u8);
+            self.story.set(0xc8f1, (a[1] >> 8) as u8);
+        }
         match op {
             0 | 1 => {
                 if self.story.flag(a[0]) == (op == 1) {
@@ -1196,20 +1202,7 @@ impl Game {
                     self.story.set(0xfff2, 1);
                 }
             }
-            0x4e => {
-                let map = self.rom_room.unwrap_or(self.story.map);
-                self.story.set(0xc8fb, map as u8);
-                self.story.set(0xc8fc, 0);
-                for (at, value) in [
-                    (0xc8fd, self.story.hero.x + 8),
-                    (0xc8ff, self.story.hero.y + 8),
-                ] {
-                    let bytes = (value as u16).to_le_bytes();
-                    self.story.set(at, bytes[0]);
-                    self.story.set(at + 1, bytes[1]);
-                }
-                self.story.set(0xc901, self.story.hero.facing as u8);
-            }
+            0x4e => self.save_return_point(),
             0x4f | 0x43 => {
                 let x = u16::from_le_bytes([self.story.get(0xc8fd), self.story.get(0xc8fe)]);
                 let y = u16::from_le_bytes([self.story.get(0xc8ff), self.story.get(0xc900)]);
@@ -1222,10 +1215,14 @@ impl Game {
             }
             0x5e => self.story.set(0xd951, 7),
             // `$04:$66BD` keeps the first argument at `$C8F7`: the enemy id
-            // of an NPC's monster offered for breeding (menu 5).
+            // of an NPC's monster offered for breeding (menu 5). Like `$4E`
+            // it saves Terry's map, position and facing for `$43`, and the
+            // second argument, the speaking actor, goes to `C902`.
             0x42 => {
                 self.story.set(0xc8f7, a[0] as u8);
                 self.story.set(0xc8f8, (a[0] >> 8) as u8);
+                self.save_return_point();
+                self.story.set(0xc902, a[1] as u8);
             }
             // $04:$6646: a roster monster (state 2+) of species `arg`.
             0x40 => {
@@ -1238,7 +1235,17 @@ impl Game {
                     self.story.pc = a[1];
                 }
             }
-            0x44 => {}
+            // `$04:$676F`, in the map scripts run when NPC breeding hands
+            // back (`D951` = `$F2`): actor `C902` faces Terry's saved facing
+            // `C901` turned round, and text `C8F0` + 9 follows the script.
+            0x44 => {
+                let facing = usize::from(self.story.get(0xc901).wrapping_add(2) & 3);
+                if let Some(n) = self.story.actor_mut(usize::from(self.story.get(0xc902))) {
+                    n.facing = facing;
+                }
+                let base = u16::from_le_bytes([self.story.get(0xc8f0), self.story.get(0xc8f1)]);
+                self.story_say(usize::from(base) + 9);
+            }
             0x47..=0x4a => {
                 if let Some(n) = self.story.actor_mut(actor) {
                     n.facing = match op {
@@ -1402,6 +1409,22 @@ impl Game {
     /// `$02:$5DC4`: before the throne room epilogue the party list is
     /// copied to `CAB9` (count, then slots) and emptied. The monsters stay
     /// on the roster, so they wait at the front of the farm here.
+    /// `$04:$66D8` (event `$42`) and `$68D7` (`$4E`): the map, Terry's pixel centre and
+    /// facing at `C8FB`–`C901`, where `$43`/`$4F` warp back to.
+    fn save_return_point(&mut self) {
+        let map = self.rom_room.unwrap_or(self.story.map);
+        self.story.set(0xc8fb, map as u8);
+        self.story.set(0xc8fc, 0);
+        for (at, value) in [
+            (0xc8fd, self.story.hero.x + 8),
+            (0xc8ff, self.story.hero.y + 8),
+        ] {
+            let bytes = (value as u16).to_le_bytes();
+            self.story.set(at, bytes[0]);
+            self.story.set(at + 1, bytes[1]);
+        }
+        self.story.set(0xc901, self.story.hero.facing as u8);
+    }
     pub fn stash_party(&mut self) {
         let count = self.party.len();
         self.story.set(0xcab9, count as u8);

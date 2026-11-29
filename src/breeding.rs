@@ -799,6 +799,16 @@ impl Game {
         self.breed_phase = phase::MENU;
         self.scene = Scene::Farm;
     }
+    /// After the egg the cartridge leaves the talk script unfinished
+    /// (`$0A:$4B0E` clears `D8D7`) for the egg scene at map 8 (`D951` = 4),
+    /// whose `$0D:$5916` sets `D951` to `$F2` and warps back (`$43`). Map
+    /// script 0 of maps 6, 30 and 31 then runs event `$44` for the NPC's
+    /// last line. The port skips the egg scene and stays in place.
+    fn npc_bred_close(&mut self) {
+        self.npc_close();
+        self.story.set(0xd951, 0xf2);
+        self.start_rom_script(0);
+    }
     fn npc_breeding_key(
         &mut self,
         confirm: bool,
@@ -833,14 +843,13 @@ impl Game {
             // recorded; the ceremony goes ahead either way.
             NPC_RECORD if yes || no => {
                 self.lay_npc_egg();
-                let mut pages = rom_line(self.breed_base + 8, &[]);
-                pages.extend(rom_line(self.breed_base + 9, &[]));
+                let pages = rom_line(self.breed_base + 8, &[]);
                 self.breed_phase = NPC_DONE;
                 self.breed_cursor = 0;
                 self.breed_page = 0;
                 self.breed_pages = pages;
             }
-            NPC_DONE if confirm || cancel => self.npc_close(),
+            NPC_DONE if confirm || cancel => self.npc_bred_close(),
             _ => {}
         }
     }
