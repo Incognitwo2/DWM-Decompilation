@@ -153,7 +153,8 @@ impl Game {
     /// Hands a battle just set up on `field` to the wipe: the field stays on
     /// screen and the battle's scene and music wait until the wipe ends.
     pub fn begin_encounter_wipe(&mut self, field: Scene) {
-        let jingle = if self.story.get(0xc969) == 0 && self.rom_room.is_some_and(|r| r >= 0x30) {
+        // `$13:$7370`: `C969` = 0 marks a map (not a maze floor), `C968` its id.
+        let jingle = if self.story.get(0xc969) == 0 && self.story.get(0xc968) >= 0x30 {
             0x4d
         } else {
             0x4b
