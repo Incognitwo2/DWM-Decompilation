@@ -577,3 +577,18 @@ fn a_jingle_wait_holds_the_script_until_the_fanfare_ends() {
         "{frames} for {fanfare}"
     );
 }
+
+#[test]
+fn library_pages_carry_the_roms_parents_and_descriptions() {
+    use dwm_port::data::{ROM_LIBRARY_PARENTS, ROM_LIBRARY_TEXT};
+    // `$4D` group 0: DrakSlime breeds from a Slime-family and a
+    // Dragon-family monster (icons `$10`/`$11`); Pizzaro from two species.
+    assert_eq!(ROM_LIBRARY_PARENTS[0], [(1, "family"), (2, "family")]);
+    assert_eq!(ROM_LIBRARY_PARENTS[206], [(0, "Durran"), (0, "Divinegon")]);
+    assert_eq!(ROM_LIBRARY_TEXT[0], "Moves & jumps with\nits tail & wings");
+    assert!(
+        ROM_LIBRARY_TEXT
+            .iter()
+            .all(|t| t.lines().count() <= 3 && t.lines().all(|l| l.len() <= 18))
+    );
+}

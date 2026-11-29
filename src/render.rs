@@ -299,16 +299,37 @@ impl Canvas<'_> {
         if g.story.pages.is_empty()
             && let Some(id) = g.library_page()
         {
-            // The Library page (`$12:$6419`): portrait, name, family and
-            // the species' three skills.
+            // The Library page (`$12:$63D0`): portrait, name, the two
+            // breeding parents (bank `$4D` group 0; a family's icon is font
+            // tile `$10` + family), three lines of description (group 1)
+            // and the species' three skills. The layout is the port's.
             self.window(0, 0, 20, 18);
-            self.monster_portrait(56, 12, id);
+            self.monster_portrait(8, 8, id);
             let s = species(id);
-            self.ui_text(8, 72, s.name);
-            self.ui_text(8, 88, format!("{} family", s.family));
+            self.ui_text(64, 12, s.name);
+            if let Some(parents) = ROM_LIBRARY_PARENTS.get(id) {
+                for (row, &(family, name)) in parents.iter().enumerate() {
+                    let (x, y) = (64, 28 + row as i32 * 12);
+                    if family == 0 {
+                        self.ui_text(x, y, name);
+                    } else {
+                        self.ui_tile(x, y, ROM_TEXT_FONT, 0x10 + usize::from(family - 1));
+                        self.ui_text(x + 8, y, name);
+                    }
+                }
+            }
+            for (row, line) in ROM_LIBRARY_TEXT
+                .get(id)
+                .copied()
+                .unwrap_or("")
+                .lines()
+                .enumerate()
+            {
+                self.ui_text(8, 64 + row as i32 * 10, line);
+            }
             for (row, &skill) in s.skills.iter().enumerate() {
                 if let Some(k) = SKILLS.get(skill) {
-                    self.ui_text(16, 104 + row as i32 * 12, truncate(k.name, 12));
+                    self.ui_text(16, 100 + row as i32 * 11, truncate(k.name, 12));
                 }
             }
             return;

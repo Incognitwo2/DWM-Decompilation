@@ -72,6 +72,21 @@ def emit(rom,destination,maps):
     # lists it ($609E), the flag that shows its boss ($607E) and that boss ($608E).
     gate_list=[[rom[9*16384+a-16384+i] for a in (0x609e,0x607e,0x608e)] for i in range(16)]
     out.append('pub static ROM_GATE_LIST: [[u8;3];16] = '+str(gate_list)+';')
+    # $12:$63D0: a Library page prints bank $4D string group 0 (the two
+    # breeding parents, 9 tiles each; $10+n is family n's icon) and group 1
+    # (three lines of description) for species CAC0.
+    def library_text(table,i):
+        at=0x4d*16384+word(rom,0x4d,table+i*2)-16384;chars=[]
+        while rom[at] not in (0xf0,0xf7):
+            c=rom[at];chars.append('\n' if c in (0xee,0xf1) else chr(c) if 0x10<=c<=0x1a else CHARMAP[c]);at+=1
+        return ''.join(chars)
+    if word(rom,0x4d,0x4007)!=0x400b or word(rom,0x4d,0x4009)!=0x420b:raise ValueError('Unexpected Library text groups')
+    parents=[]
+    for i in range(215):
+        pair=library_text(0x400b,i);halves=[pair[:9].rstrip(),pair[9:].rstrip()]
+        parents.append('['+','.join(f'({ord(h[0])-0x10+1 if h and h[0]<" " else 0},{json.dumps(h[1:] if h and h[0]<" " else h)})' for h in halves)+']')
+    out.append('pub static ROM_LIBRARY_PARENTS: [[(u8,&str);2];215] = ['+','.join(parents)+'];')
+    out.append('pub static ROM_LIBRARY_TEXT: [&str;215] = ['+','.join(json.dumps(library_text(0x420b,i)) for i in range(215))+'];')
     out.append('pub static ROM_SHOP_STOCK: &[&[usize]] = &[')
     for pc in [0x476b,0x4774,0x477d,0x4784,0x478c]:
         stock=[]
