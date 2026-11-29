@@ -1451,10 +1451,12 @@ impl Game {
             self.story.get(PICKER_PROMPT),
             self.story.get(PICKER_PROMPT + 1),
         ]);
+        // The text box keeps the question's last page on screen.
         ROM_TEXTS.iter().find(|t| t.id == usize::from(id)).map(|t| {
-            t.text
+            let page = t.text.rsplit('\u{c}').find(|p| !p.trim().is_empty());
+            page.unwrap_or(t.text)
+                .trim_start_matches('\n')
                 .replace("{hero}", &self.story.name)
-                .replace('\u{c}', " ")
         })
     }
     /// `$43C0`/`$4241`-style list cursor: up/down move, A picks, B cancels.

@@ -494,3 +494,27 @@ fn the_library_lists_owned_species_by_family_and_opens_their_pages() {
     );
     assert!(g.library_page().is_none());
 }
+
+#[test]
+fn a_service_question_keeps_its_last_page_beside_the_list() {
+    // `$740` spans two pages; the box keeps the one that asks.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.scene = Scene::Farm;
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x6718;
+    while g.story.get(dwm_port::story::PICKER) == 0 {
+        assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        if g.story.pages.is_empty() {
+            g.run_story_word().unwrap();
+        } else {
+            g.story.set(0xf502, 200);
+            g.story_input(13);
+        }
+    }
+    assert_eq!(
+        g.picker_prompt().as_deref(),
+        Some("family are you\nlooking up?")
+    );
+}
