@@ -317,8 +317,10 @@ impl Canvas<'_> {
             && let Some(page) = g.gate_list_page()
         {
             // `$09:$5F24`: eight gates a page, each name followed by its
-            // boss once cleared (the ROM's icon is the boss's name here),
-            // and a `$E7` marker whenever more than eight gates are listed.
+            // boss's species name once cleared (`$6004`: bank `$41` string
+            // group 5; group 2 entry `$6F`, an empty string, otherwise), and
+            // a `$E7` marker whenever more than eight gates are listed. The
+            // ROM's 9-tile strip shows up to nine letters; 8-pixel text fits 7.
             let gates = g.gate_list();
             self.window(0, 0, 20, 18);
             for (row, (name, boss)) in gates.iter().skip(page * 8).take(8).enumerate() {
