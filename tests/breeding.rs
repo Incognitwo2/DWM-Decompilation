@@ -381,3 +381,19 @@ fn offspring_tendencies_wrap_like_the_rom_and_survive_hatching_and_saves() {
     let loaded = resume(&g);
     assert_eq!(loaded.reserve.last().unwrap().tendencies, expected);
 }
+
+#[test]
+fn the_newborn_is_named_with_its_plus_and_gender_glyph() {
+    // `$04:$6583`/`$6598`: "+N" only when the plus is not 0, then `$A7`
+    // (male) or `$A8` (female).
+    let mut m = parent(2, false, 1);
+    m.plus = 0;
+    let name = species(m.species).name.as_bytes();
+    assert_eq!(breeding::newborn_label(&m), [name, &[0xa7]].concat());
+    m.plus = 12;
+    m.female = true;
+    assert_eq!(
+        breeding::newborn_label(&m),
+        [name, b"+12", &[0xa8]].concat()
+    );
+}

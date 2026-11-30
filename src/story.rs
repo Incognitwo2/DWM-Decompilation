@@ -1503,9 +1503,11 @@ impl Game {
                 }
             }
             // `$04:$676F`, in the map scripts run when NPC breeding hands
-            // back (`D951` = `$F2`): actor `C902` faces Terry's saved facing
-            // `C901` turned round, and text `C8F0` + 9 follows the script.
+            // back (`D951` = `$F2`): Terry takes back his saved facing
+            // `C901` (`FF8E`), actor `C902` faces him, and text `C8F0` + 9
+            // follows the script.
             0x44 => {
+                self.story.hero.facing = usize::from(self.story.get(0xc901) & 3);
                 let facing = usize::from(self.story.get(0xc901).wrapping_add(2) & 3);
                 if let Some(n) = self.story.actor_mut(usize::from(self.story.get(0xc902))) {
                     n.facing = facing;

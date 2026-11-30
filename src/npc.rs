@@ -627,13 +627,14 @@ impl Game {
     /// Puts a monster's name in text buffer `at` (`C180`…`C1B0`), as
     /// `$0C80` copies one for the breeding texts.
     pub fn set_subject_text(&mut self, at: u16, name: &str) {
+        self.set_subject_bytes(at, name.as_bytes());
+    }
+    /// Like `set_subject_text`, with the cartridge's gender glyphs `$A7`
+    /// (♂) and `$A8` (♀) kept as single bytes.
+    pub fn set_subject_bytes(&mut self, at: u16, name: &[u8]) {
         self.story.set(at, NAME_TEXT);
         for i in 1..16 {
-            let b = name
-                .as_bytes()
-                .get(usize::from(i) - 1)
-                .copied()
-                .unwrap_or(0);
+            let b = name.get(usize::from(i) - 1).copied().unwrap_or(0);
             self.story.set(at + i, if i == 15 { 0 } else { b });
         }
     }
@@ -660,11 +661,16 @@ impl Game {
                 // Native: a name copied in by `set_subject_text` (the
                 // cartridge copies the string itself with `$0C80`).
                 NAME_TEXT => {
-                    let bytes: Vec<u8> = (1..16)
+                    let text = (1..16)
                         .map(|i| value(self, i))
                         .take_while(|&b| b != 0)
+                        .map(|b| match b {
+                            0xa7 => '♂',
+                            0xa8 => '♀',
+                            b => char::from(b),
+                        })
                         .collect();
-                    Some(String::from_utf8_lossy(&bytes).into_owned())
+                    Some(text)
                 }
                 // `$097A` with `h = 5`: a species name (event `$3F`).
                 0x05 => Some(species(usize::from(value(self, 1))).name.to_string()),

@@ -790,7 +790,18 @@ fn shrine_breeding_plays_the_altar_scenes_between_its_menus() {
     let baby = species(g.reserve[0].species).name;
     assert!(shown.contains(&format!("baby {baby}!")), "{shown}");
     assert!(shown.contains(&format!("Costs {fee}G")), "{shown}");
-    assert!(shown.contains(&format!("{baby} was\nborn.")), "{shown}");
+    // `C190` adds the plus and the gender glyph (`$04:$6583`/`$6598`).
+    let newborn = &g.reserve[0];
+    let label = format!(
+        "{baby}{}{}",
+        if newborn.plus == 0 {
+            String::new()
+        } else {
+            format!("+{}", newborn.plus)
+        },
+        if newborn.female { '♀' } else { '♂' }
+    );
+    assert!(shown.contains(&format!("{label} was\nborn.")), "{shown}");
     assert_eq!(rooms, [Some(9), Some(8), Some(9), Some(8), Some(9)]);
     assert_eq!(g.story.actor(2).map(|a| a.facing), Some(0));
     for key in *b"moo" {

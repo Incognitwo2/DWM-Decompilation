@@ -473,7 +473,7 @@ impl Game {
         self.story.set(0xd7cb + 2 * k, 1);
     }
     /// `$04:$64C2` (event `$3A`) and the HATCH EGG path (`$0A:$5CE0`):
-    /// hatch farm egg `egg` (`$16:$474A`), its species to `C190` for "X was
+    /// hatch farm egg `egg` (`$16:$474A`), its name, plus and gender to `C190` for "X was
     /// born." (`$706`), its sprite to the altar, and the naming that map 9's
     /// script opens afterwards (menu 15) aimed at it.
     pub fn begin_birth(&mut self, egg: usize) {
@@ -482,8 +482,8 @@ impl Game {
         };
         hatch(m);
         let kind = m.species;
-        self.story.set(0xc190, 5);
-        self.story.set(0xc191, kind as u8);
+        let label = newborn_label(m);
+        self.set_subject_bytes(0xc190, &label);
         self.set_altar_monster(0, kind);
         self.story.set(BREED_EGG_SLOT, egg as u8 + 1);
         self.story.set(
@@ -1026,10 +1026,17 @@ impl Game {
             return self.breed_say(phase::BORN, 0x705, &[]);
         }
         hatch(&mut self.reserve[egg]);
-        let name = species(self.reserve[egg].species).name;
+        let label: String = newborn_label(&self.reserve[egg])
+            .into_iter()
+            .map(|b| match b {
+                0xa7 => '♂',
+                0xa8 => '♀',
+                b => char::from(b),
+            })
+            .collect();
         let mut pages = rom_line(0x705, &[]);
         // "X was born. Give it a name." then the four-letter entry.
-        pages.extend(rom_line(0x706, &[name]));
+        pages.extend(rom_line(0x706, &[&label]));
         self.save_game();
         self.breed_phase = phase::NAME;
         self.breed_cursor = 0;
@@ -1047,6 +1054,20 @@ impl Game {
         self.breed_menu_again();
         Some(egg)
     }
+}
+
+/// The newborn as "X was born." names it in `C190` (`$04:$64D7`-`$6506`,
+/// `$0A:$5CA2`-`$5CD4`): the species, then `+` and the plus when it is not
+/// 0 (`$6583`, digits from `$09A4` without leading zeros), then the gender
+/// glyph `$A7` + bit 0 of `+$CC` (`$6598`: `$A7` ♂, `$A8` ♀).
+pub fn newborn_label(m: &PartyMonster) -> Vec<u8> {
+    let mut label = species(m.species).name.as_bytes().to_vec();
+    if m.plus != 0 {
+        label.push(b'+');
+        label.extend(m.plus.clamp(0, 255).to_string().bytes());
+    }
+    label.push(0xa7 + u8::from(m.female));
+    label
 }
 
 /// `$16:$474A`: clears the egg flag and WLD; the candidate rebuild there
