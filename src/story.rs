@@ -447,10 +447,7 @@ impl Game {
         self.tick_actor_animations();
         if self.story.enabled {
             self.story.frame = self.story.frame.wrapping_add(1);
-            let left = self.jingle_frames();
-            if left > 0 {
-                self.set_jingle_frames(left - 1);
-            }
+            self.tick_sound_driver();
         }
         if self.story.enabled && self.tick_rom_fade() {
             return;
@@ -772,6 +769,7 @@ impl Game {
             if !self.story.active
                 || self.story.moving
                 || self.story_waiting_for_direction()
+                || self.story.get(MUSIC_WAIT) != 0
                 || self.story.wait > 0
                 || !self.story.pages.is_empty()
                 || self.story.naming
@@ -1358,23 +1356,22 @@ impl Game {
                 self.start_rom_fade(4);
             }
             0x41 => {
+                // `$66B0`: `$1AE1` only requests the music; VBlank starts it.
                 self.story.set(0xc8b6, self.story.get(0xc8b5));
                 self.play_music(a[0] as u8);
-                let frames = ROM_JINGLE_FRAMES
-                    .get(usize::from(a[0] as u8))
-                    .copied()
-                    .unwrap_or(0);
-                self.set_jingle_frames(frames);
             }
-            // `$04:$67FD` repeats until the four music channels (`DDB4`,
-            // `DDCE`, `DDE8`, `DE02`) have finished `$41`'s jingle. `$71D2`
-            // (`$65`) waits on `DD80`/`DD9A` instead: the two blocks music
-            // `$47` plays in (bank `$1E` sound table), after `$41 $47`.
+            // `$04:$67FD` repeats, a word a frame, until the driver's slots
+            // 2-5 (`DDB4`, `DDCE`, `DDE8`, `DE02`) are free; `$71D2` (`$65`)
+            // waits on slots 0-1 (`DD80`/`DD9A`), where music `$3F`, `$47`
+            // and the others `$1AE5` starts through `$33CF` play. A request
+            // made this frame has not started yet, so the first check sees
+            // the music before it.
             0x46 | 0x65 => {
-                let left = self.jingle_frames();
-                if left > 0 {
-                    self.story.wait = u32::from(left);
-                    self.story.set(0xfff2, 1);
+                if self.music_slots_busy(op == 0x65) {
+                    self.story.pc = address;
+                    self.story.set(MUSIC_WAIT, 1);
+                } else {
+                    self.story.set(MUSIC_WAIT, 0);
                 }
             }
             0x4e => self.save_return_point(),
@@ -1933,18 +1930,6 @@ impl Game {
             27 | 120 => self.story.set(GATE_LIST_PAGE, 0),
             _ => {}
         }
-    }
-    /// Frames left of the last `$41` jingle (0 when it loops or has ended).
-    pub fn jingle_frames(&self) -> u16 {
-        u16::from_le_bytes([
-            self.story.get(JINGLE_FRAMES),
-            self.story.get(JINGLE_FRAMES + 1),
-        ])
-    }
-    fn set_jingle_frames(&mut self, frames: u16) {
-        let [lo, hi] = frames.to_le_bytes();
-        self.story.set(JINGLE_FRAMES, lo);
-        self.story.set(JINGLE_FRAMES + 1, hi);
     }
     /// Roster indices (party, then farm) of the unhatched eggs (`$0A:$621C`).
     pub fn egg_slots(&self) -> Vec<usize> {
@@ -2619,7 +2604,8 @@ pub const LIBRARY_PAGE: u16 = 0xf33c;
 /// Native: the Travelers' Gates list page + 1 (0 closed).
 pub const GATE_LIST_PAGE: u16 = 0xf33d;
 /// Native: frames left of the last `$41` jingle (16-bit), for `$46`.
-pub const JINGLE_FRAMES: u16 = 0xf33e;
+/// Set while `$46`/`$65` repeat on a busy driver slot.
+pub const MUSIC_WAIT: u16 = 0xf33e;
 /// Native: 1 from a battle's start until its last message closes, 2 while
 /// that close waits for the `$50:$6418` fade to white.
 pub const BATTLE_SCREEN: u16 = 0xf340;

@@ -1,6 +1,6 @@
 //! Game-facing audio IDs. Only the platform boundary owns decoder/device handles.
 #![forbid(unsafe_code)]
-use crate::game::*;
+use crate::{data::ROM_MUSIC_SLOT_FRAMES, game::*};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AudioEvent {
     Music(u8),
@@ -14,12 +14,60 @@ const FADE_SPEED: u16 = 0xc894;
 const FADE_WAIT: u16 = 0xc895;
 const FADE_STEPS: u16 = 0xc896;
 const FADE_VOLUME: u16 = 0xc897;
+/// The music the driver plays (its slots `$DD80…`), the request `$1AE1`
+/// leaves in `C8B7` for VBlank (stored + 1; 0: none) and the driver steps since the
+/// music started (two bytes).
+const DRIVER_MUSIC: u16 = 0xf342;
+const MUSIC_REQUEST: u16 = 0xf343;
+const DRIVER_STEPS: u16 = 0xf344;
 impl Game {
     pub fn play_music(&mut self, id: u8) {
         if id < 160 && (self.story.get(0xc8b5) != id || self.audio_events.is_empty() && id == 0) {
             self.story.set(0xc8b5, id);
             self.audio_events.push(AudioEvent::Music(id));
+            self.story.set(MUSIC_REQUEST, id + 1);
         }
+    }
+    /// The VBlank's driver work: `$3473` steps the playing music, then
+    /// `$1BB1` starts the frame's request (`$1AE5`, after `$3331` frees every
+    /// slot).
+    pub(crate) fn tick_sound_driver(&mut self) {
+        let steps = u16::from_le_bytes([
+            self.story.get(DRIVER_STEPS),
+            self.story.get(DRIVER_STEPS + 1),
+        ])
+        .saturating_add(1);
+        let request = self.story.get(MUSIC_REQUEST);
+        let (music, steps) = if request != 0 {
+            (request - 1, 0)
+        } else {
+            (self.story.get(DRIVER_MUSIC), steps)
+        };
+        self.story.set(MUSIC_REQUEST, 0);
+        self.story.set(DRIVER_MUSIC, music);
+        let [lo, hi] = steps.to_le_bytes();
+        self.story.set(DRIVER_STEPS, lo);
+        self.story.set(DRIVER_STEPS + 1, hi);
+    }
+    /// Whether the driver still holds slots 2-5 (`$46`, `$04:$67FD`) or,
+    /// with `effects`, slots 0-1 (`$65`, `$71D2`).
+    pub fn music_slots_busy(&self, effects: bool) -> bool {
+        let (music, effect) = ROM_MUSIC_SLOT_FRAMES[usize::from(self.story.get(DRIVER_MUSIC))];
+        let free = if effects { effect } else { music };
+        let steps = u16::from_le_bytes([
+            self.story.get(DRIVER_STEPS),
+            self.story.get(DRIVER_STEPS + 1),
+        ]);
+        free == u16::MAX || steps < free
+    }
+    /// `$3331` reinitialises the driver with every slot free; `music` then
+    /// counts as just started.
+    pub(crate) fn restart_sound_driver(&mut self, music: u8) {
+        self.story.set(MUSIC_REQUEST, 0);
+        self.story
+            .set(DRIVER_MUSIC, if music < 160 { music } else { 0 });
+        self.story.set(DRIVER_STEPS, 0);
+        self.story.set(DRIVER_STEPS + 1, 0);
     }
     /// ROM0 `$1B2C` keeps one request (`$C8B8`) that `$1BC4` starts once
     /// per frame, so a later request in the same frame replaces an earlier
@@ -83,6 +131,8 @@ impl Game {
             self.story.set(FADE_STEPS, 0);
             self.story.set(0xc8b5, 0);
             self.audio_events.push(AudioEvent::Music(0));
+            // `$3331` stops the driver: every slot is free.
+            self.restart_sound_driver(0);
             return;
         }
         let steps = self.story.get(FADE_STEPS).saturating_sub(1);

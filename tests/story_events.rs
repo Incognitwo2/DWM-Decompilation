@@ -558,33 +558,39 @@ fn the_gate_list_shows_open_gates_and_cleared_bosses_over_two_pages() {
 }
 
 #[test]
-fn a_jingle_wait_holds_the_script_until_the_fanfare_ends() {
-    // Bank `$0C` `$4D22`: `$41 $3F` (the fanfare), then `$46` waits for it.
+fn a_music_slot_wait_passes_once_the_fanfare_frees_the_music_channels() {
+    use dwm_port::data::ROM_MUSIC_SLOT_FRAMES;
+    // Bank `$0C` `$4D22`: `$41 $3F` (the healing fanfare), then `$46`. The
+    // fanfare plays on driver slots 0-1 only (`$1AE5` -> `$33CF`), so the
+    // music slots 2-5 that `$46` (`$04:$67FD`) checks are free once it has
+    // started; `$09 $18` at `$4D28` covers the fanfare itself.
+    assert_eq!(ROM_MUSIC_SLOT_FRAMES[0x3f].0, 0);
+    assert!(ROM_MUSIC_SLOT_FRAMES[0x3f].1 > 60);
     let (mut g, _dir) = new_game();
     g.story.enabled = true;
     g.scene = Scene::Farm;
+    // The castle's looping music holds slots 2-5.
+    g.play_music(9);
+    g.tick_story();
+    assert_eq!(ROM_MUSIC_SLOT_FRAMES[9].0, u16::MAX);
+    assert!(g.music_slots_busy(false));
     g.story.active = true;
     g.story.bank = 0x0c;
     g.story.pc = 0x4d22;
-    let fanfare = u32::from(dwm_port::data::ROM_JINGLE_FRAMES[0x3f]);
-    assert!(fanfare > 60, "{fanfare}");
-    let mut frames = 0;
-    // `pc` steps past `$46` at once; `$09` at `$4D28` runs after the wait.
-    while g.story.pc <= 0x4d28 {
-        g.tick_story();
-        frames += 1;
-        assert!(frames < 2000, "the wait never ended");
-    }
-    assert!(
-        (fanfare..fanfare + 4).contains(&frames),
-        "{frames} for {fanfare}"
-    );
+    // `$41` only requests `$3F`; `$46` first sees music 9 and repeats.
+    g.tick_story();
+    assert_eq!(g.story.pc, 0x4d26);
+    // VBlank starts the fanfare; the next check passes and `$09` begins.
+    g.tick_story();
+    assert_eq!(g.story.pc, 0x4d2c);
 }
 
 #[test]
 fn the_second_jingle_wait_holds_until_music_47_ends() {
     // Bank `$0E` `$4DF2`: `$41 $47`, `$09 4`, then `$65` waits on the two
-    // channel blocks `$47` plays in before `$4DFC` sets `C88A`.
+    // driver slots 0-1 `$47` plays in before `$4DFC` sets `C88A`. The
+    // request starts in the second frame's VBlank and frees them after
+    // `ROM_MUSIC_SLOT_FRAMES` driver steps.
     let (mut g, _dir) = new_game();
     g.story.enabled = true;
     g.scene = Scene::Farm;
@@ -592,7 +598,7 @@ fn the_second_jingle_wait_holds_until_music_47_ends() {
     g.story.bank = 0x0e;
     g.story.pc = 0x4df2;
     g.story.set(0xc88a, 0);
-    let jingle = u32::from(dwm_port::data::ROM_JINGLE_FRAMES[0x47]);
+    let jingle = u32::from(dwm_port::data::ROM_MUSIC_SLOT_FRAMES[0x47].1);
     assert!(jingle > 30, "{jingle}");
     let mut frames = 0;
     while g.story.get(0xc88a) != 4 {
@@ -601,10 +607,7 @@ fn the_second_jingle_wait_holds_until_music_47_ends() {
         frames += 1;
         assert!(frames < 2000, "the wait never ended");
     }
-    assert!(
-        (jingle..jingle + 4).contains(&frames),
-        "{frames} for {jingle}"
-    );
+    assert_eq!(frames, jingle + 2);
 }
 
 #[test]

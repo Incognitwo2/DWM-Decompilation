@@ -9,6 +9,7 @@ import ctypes.util
 import hashlib
 import json
 from extract_graphics import offset
+from sound_driver import LOOPS, slot_frames
 
 
 def sound_asset(rom, effects=False):
@@ -123,5 +124,13 @@ def emit(rom, destination):
     # Frames at the Game Boy's 59.7275 Hz from stereo 44.1 kHz samples.
     frames = [round(n / 2 / 44100 * 59.7275) for n in jingles]
     rows.append(f'pub static ROM_JINGLE_FRAMES: [u16;160] = {frames};')
+    # `$46`/`$65` wait on the driver's slots: the steps after a `$41` id
+    # starts until slots 2-5 and 0-1 are free ($FFFF: it loops). Other ids
+    # are taken to loop on slots 2-5 and leave 0-1 free.
+    slots = [(LOOPS, 0)] * 160
+    slots[0] = (0, 0)
+    for music, free in slot_frames(rom, script_ids(rom, 0x41), destination/'slot-frames.json').items():
+        slots[music] = free
+    rows.append(f'pub static ROM_MUSIC_SLOT_FRAMES: [(u16, u16); 160] = {slots};'.replace("'", ''))
     rows.append(f'pub static ROM_EFFECT_MASKS: [u8;160] = {[effect_mask(rom,i) for i in range(160)]};')
     (destination/'audio.rs').write_text('\n'.join(rows))

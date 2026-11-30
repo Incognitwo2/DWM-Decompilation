@@ -165,6 +165,12 @@ class LeafCpu:
                 self.zero,self.carry=False,bool(value&128)
             elif op == 0x2F:
                 self.reg[7] ^= 255
+            elif op in (0x00, 0xF3, 0xFB):
+                pass  # nop, di, ei: no interrupts run in the oracle
+            elif op in (0xE2, 0xF2):
+                address = 0xFF00 + self.reg[1]
+                if op == 0xF2: self.reg[7] = self.mem[address]
+                else: self.mem[address] = self.reg[7]
             elif op in (0x02, 0x12):
                 self.mem[self.pair(0 if op == 0x02 else 1)] = self.reg[7]
             elif op in (0x0A, 0x1A):
