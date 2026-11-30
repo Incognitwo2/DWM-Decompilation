@@ -72,7 +72,7 @@ all jump targets (including those of the branch ops listed here).
 | `$40` | `$6646` | jump if a roster monster is species `arg0` | **verified** (oracle) |
 | `$41`/`$4B` | `$669D`/`$6898` | play music (saving the old one) / restore | verified |
 | `$42` | `$66BD` | NPC breeding partner | verified |
-| `$43`/`$4E`/`$4F` | `$6723`/`$68D7`/`$690B` | save / return to position | approximated |
+| `$43`/`$4E`/`$4F` | `$6723`/`$68D7`/`$690B` | save / return to position | **verified** (translation; `tests/story_events.rs`): `$4E` (like `$42`) keeps `C968`/`C969` (map, or gate terrain and 1), Terry's pixel centre and facing at `C8FB`–`C901`. `$43` and `$4F` are the same code, a `$0F` warp to that point (fade 3, the script ends, the window is dropped). Only `$44`/`$50` read the facing back |
 | `$44` | `$676F` | after an NPC's breeding: the NPC (`C902`, from `$42`) faces Terry and says text base (`C8F0`) + 9 | approximated: the native NPC breeding in `breeding.rs` ends with that line in place; the ROM returns from the shrine first |
 | `$45` | `$67B1` | restore the party from `CAB9` | **verified** (translation): `$02:$5DC4`'s stash before the throne room epilogue is ported too (`Game::stash_party`; the monsters wait at the front of the farm), so map 0's `CAB9 = 1` branch (`$0C:$4524`) now works |
 | `$46`/`$65` | `$67FD`/`$71D2` | wait for effect objects `DDB4…`/`DD80…` | approximated (no wait; the effects are not drawn) |

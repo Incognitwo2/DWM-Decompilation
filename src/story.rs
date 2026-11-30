@@ -781,6 +781,21 @@ impl Game {
             self.story.set(slot, self.story.get(slot) & !0x40 | 1);
         }
     }
+    /// `$5A5D`/`$660A`/`$675D`: a warp ends the script (`D8D7` = 0, so
+    /// queued and waited moves stop) and drops the text window at once
+    /// (`C8EB` bit 0) rather than closing it over frames.
+    fn end_script_for_warp(&mut self) {
+        use crate::text_window::{WINDOW_FLAGS, WINDOW_STATE};
+        self.story.set(0xd8d7, 0);
+        self.story.moves.clear();
+        self.story.moving = false;
+        self.story.set(0xf500, 0);
+        if self.text_window_open() {
+            self.story
+                .set(WINDOW_FLAGS, self.story.get(WINDOW_FLAGS) & !1);
+            self.story.set(WINDOW_STATE, 0);
+        }
+    }
     fn script_write(&mut self, actor: usize, field: u16, value: u16) {
         if actor == 0 {
             self.story.set(field, value as u8);
@@ -1047,20 +1062,7 @@ impl Game {
                 let map = (a[0] & 255) as usize;
                 let gate = a[0] >> 8;
                 let (x, y) = (i32::from(a[1] / 16), i32::from(a[2] / 16));
-                // `$5A5D`/`$660A`: the script ends (`D8D7` = 0, so queued
-                // and waited moves stop) and the text window is dropped at
-                // once (`C8EB` bit 0) rather than closed over frames.
-                self.story.set(0xd8d7, 0);
-                self.story.moves.clear();
-                self.story.moving = false;
-                self.story.set(0xf500, 0);
-                if self.text_window_open() {
-                    self.story.set(
-                        crate::text_window::WINDOW_FLAGS,
-                        self.story.get(crate::text_window::WINDOW_FLAGS) & !1,
-                    );
-                    self.story.set(crate::text_window::WINDOW_STATE, 0);
-                }
+                self.end_script_for_warp();
                 if op == 0x3b {
                     // `$65AB` sets `C8EB` bit 5: every `$3B` takes the
                     // wave transition (`$06:$6BDC`), not a fade.
@@ -1366,7 +1368,10 @@ impl Game {
                 }
             }
             0x4e => self.save_return_point(),
+            // `$6723`/`$690B` are one routine: `$0F` to the point `$4E`/`$42`
+            // saved.
             0x4f | 0x43 => {
+                self.end_script_for_warp();
                 let x = u16::from_le_bytes([self.story.get(0xc8fd), self.story.get(0xc8fe)]);
                 let y = u16::from_le_bytes([self.story.get(0xc8ff), self.story.get(0xc900)]);
                 self.queue_rom_warp(
@@ -1574,9 +1579,15 @@ impl Game {
     /// `$04:$66D8` (event `$42`) and `$68D7` (`$4E`): the map, Terry's pixel centre and
     /// facing at `C8FB`–`C901`, where `$43`/`$4F` warp back to.
     fn save_return_point(&mut self) {
-        let map = self.rom_room.unwrap_or(self.story.map);
-        self.story.set(0xc8fb, map as u8);
-        self.story.set(0xc8fc, 0);
+        // `C968`/`C969`: the map, or in a gate its terrain and 1.
+        if self.story.get(0xc969) != 0 {
+            self.story.set(0xc8fb, self.story.get(0xc968));
+            self.story.set(0xc8fc, self.story.get(0xc969));
+        } else {
+            let map = self.rom_room.unwrap_or(self.story.map);
+            self.story.set(0xc8fb, map as u8);
+            self.story.set(0xc8fc, 0);
+        }
         for (at, value) in [
             (0xc8fd, self.story.hero.x + 8),
             (0xc8ff, self.story.hero.y + 8),

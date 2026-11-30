@@ -1106,3 +1106,40 @@ fn terry_and_npc_queue_codes_follow_their_rom_handlers() {
     assert_eq!(g.story.actors[2].x, x - 2 * hop.len() as i32);
     assert_eq!(g.story.actors[2].y, y - dy);
 }
+
+#[test]
+fn a_saved_return_point_warps_back_and_ends_the_script() {
+    use dwm_port::text_window::WINDOW_FLAGS;
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    // Map 9 `$0D:$5D78`: `$4E` (`$04:$68D7`) keeps `C968`, Terry's pixel
+    // centre and facing at `C8FB`-`C901`.
+    g.visit_rom_room(9, 6, 4);
+    g.story.hero.facing = 1;
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x5d78;
+    g.run_story_word().unwrap();
+    let saved: Vec<u8> = (0xc8fb..=0xc901).map(|a| g.story.get(a)).collect();
+    assert_eq!(saved, [9, 0, 6 * 16 + 8, 0, 4 * 16 + 8, 0, 1]);
+    // Map 8 `$0D:$591C`: `$43` (`$6723`) is `$0F` to that point.
+    g.visit_rom_room(8, 5, 5);
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x591c;
+    g.story.set(WINDOW_FLAGS, 1);
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(WINDOW_FLAGS) & 1, 0);
+    assert_eq!(g.story.get(0xd8d7), 0);
+    assert_eq!(g.story.get(0xc850), 3);
+    for _ in 0..300 {
+        g.tick_story();
+        if g.rom_room == Some(9) {
+            break;
+        }
+    }
+    assert_eq!(g.rom_room, Some(9));
+    assert_eq!((g.player_x, g.player_y), (6, 4));
+}
