@@ -400,8 +400,16 @@ impl Game {
             }
             return true;
         }
-        if self.story_waiting_for_direction() && crate::input::movement_direction(key).is_some() {
-            self.story.set(0xf501, 2);
+        // ROM0 `$1383`: `C846` holds this frame's new presses; bits 4-7 are
+        // right, left, up and down.
+        if let Some(direction) = crate::input::movement_direction(key) {
+            let bit = match direction {
+                (1, _) => 0x10,
+                (-1, _) => 0x20,
+                (_, -1) => 0x40,
+                _ => 0x80,
+            };
+            self.story.set(0xc846, self.story.get(0xc846) | bit);
         }
         self.story.active && self.scene == Scene::Farm
     }
@@ -410,6 +418,8 @@ impl Game {
     pub fn tick_story(&mut self) {
         self.tick_story_frame();
         self.tick_text_window();
+        // The presses belong to this frame only.
+        self.story.set(0xc846, 0);
     }
     fn tick_story_frame(&mut self) {
         self.tick_music_fade();
@@ -1426,8 +1436,9 @@ impl Game {
             }
             0x4b => self.play_music(self.story.get(0xc8b6)),
             0x4c => {
-                // $04:$68A1 keeps the script on this word until a direction is pressed.
-                if self.story.get(0xf501) == 2 {
+                // $04:$68A1 keeps the script on this word (and yields) until
+                // a frame with a new direction press (`C846 & $F0`).
+                if self.story.get(0xc846) & 0xf0 != 0 {
                     self.story.set(0xf501, 0);
                 } else {
                     self.story.set(0xf501, 1);

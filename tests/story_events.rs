@@ -1143,3 +1143,39 @@ fn a_saved_return_point_warps_back_and_ends_the_script() {
     assert_eq!(g.rom_room, Some(9));
     assert_eq!((g.player_x, g.player_y), (6, 4));
 }
+
+#[test]
+fn a_direction_wait_takes_a_press_from_its_own_frame_only() {
+    use dwm_port::input::DOWN;
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(47, 5, 12);
+    let start = |g: &mut Game| {
+        g.story.set(0xc850, 0);
+        g.story.active = true;
+        g.story.bank = 0x0e;
+        g.story.pc = 0x453e;
+    };
+    // `$04:$68A1` reads `C846`, this frame's new presses (ROM0 `$1383`): a
+    // press read before the runner reaches `$4C` lets it through at once.
+    start(&mut g);
+    g.story_input(DOWN);
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.pc, 0x4540);
+    assert!(!g.story_waiting_for_direction());
+    // A press from an earlier frame does not; the word repeats each frame.
+    start(&mut g);
+    g.story_input(DOWN);
+    g.tick_story();
+    start(&mut g);
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.pc, 0x453e);
+    assert!(g.story_waiting_for_direction());
+    // The confirm button is not a direction.
+    g.story_input(13);
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.pc, 0x453e);
+    g.story_input(DOWN);
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.pc, 0x4540);
+}

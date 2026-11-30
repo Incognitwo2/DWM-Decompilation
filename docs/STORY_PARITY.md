@@ -76,7 +76,7 @@ all jump targets (including those of the branch ops listed here).
 | `$44` | `$676F` | after an NPC's breeding: the NPC (`C902`, from `$42`) faces Terry and says text base (`C8F0`) + 9 | approximated: the native NPC breeding in `breeding.rs` ends with that line in place; the ROM returns from the shrine first |
 | `$45` | `$67B1` | restore the party from `CAB9` | **verified** (translation): `$02:$5DC4`'s stash before the throne room epilogue is ported too (`Game::stash_party`; the monsters wait at the front of the farm), so map 0's `CAB9 = 1` branch (`$0C:$4524`) now works |
 | `$46`/`$65` | `$67FD`/`$71D2` | wait for effect objects `DDB4…`/`DD80…` | approximated (no wait; the effects are not drawn) |
-| `$4C` | `$68A1` | wait for a direction key | approximated |
+| `$4C` | `$68A1` | wait for a direction key | **verified** (translation; `tests/story_events.rs`): the word repeats, yielding each frame, until `C846 & $F0` (the frame's new direction presses, ROM0 `$1383`) is set, then chains on. The port keeps `C846` for one frame, so a press read in the frame `$4C` is reached counts and an earlier one does not |
 | `$50` | `$6957` | follower 0 faces away from Terry | approximated: only on map 9's native breeding paths; follower facing is not modelled |
 | `$51` | `$696C` | `C180` = species owned, `D8E1` = bracket (`$699D`) | **verified** (oracle) |
 | `$52`–`$59` | `$69A9`–`$6BDF` | gate NPC events (`npc.rs`, owned by the gate work) | see gate checklist |
