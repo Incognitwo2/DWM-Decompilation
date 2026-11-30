@@ -374,12 +374,17 @@ port.
   The play clock is `$CAB5`–`$CAB8` (frames, seconds, minutes, hours, held at
   99:59:59), advanced only by field mode 1 (`$01:$4E26` → `$67F8`, not during
   a warp or the `$C8AA` pause) and battle mode 2 (`$50:$5E46` → `$6D78`, not
-  while `$C850` fades or in a link battle). The other `$C88A` modes (cinemas
-  and the bank `$18`/`$55`/`$56`/`$59` screens) never touch it. Still native:
-  the port advances it on every story frame outside its cinemas and battle
-  fades, including scenes such as game over that may belong to those other
-  modes, and the link options answer at once rather than after the ROM's
-  serial attempt. Party slot tiles `$DA`–`$DC` are blank in the loaded sheet.
+  while `$C850` fades or in a link battle). The other `$C88A` modes never
+  touch it: 3-5 are cinemas, and 6-12 (banks `$18`/`$55`/`$56`/`$59`) belong
+  to link play as far as traced. The battle end enters mode 6 only when
+  `$C86E` is set (`$50:$65E6`), which is cleared with the link flag `$C86C`.
+  Mode 11 is entered from the serial interrupt (`$55:$4B64`), and modes 7/12
+  from VBlank requests behind `$C842` bit 3 (`$0412`/`$0440`). Gates, menus,
+  shops and the shrine all run inside field mode 1 (no other mode switches
+  there). The port has no warp hold, pause or link play, so it advances the
+  clock on every story frame outside cinemas and battle fades. Still native:
+  the link options answer at once rather than after the ROM's serial
+  attempt. Party slot tiles `$DA`–`$DC` are blank in the loaded sheet.
 - Gate generation is also table-driven in bank `$16`. The new extractor decodes
   all 32 gate configurations, floor-type probability rows, maze piece/order and
   pattern data, screen lookup tables, encounter-rate modifiers, and boss EIDs.
