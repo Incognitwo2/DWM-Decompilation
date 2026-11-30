@@ -1022,7 +1022,15 @@ impl Game {
                     }
                 }
             }
-            0x17 => self.story.set(0xfff0, self.story.get(0xfff0) ^ 1),
+            // `$04:$5BDB`: only in Terry's house (map `$2F`) on screen
+            // (`C925`) 4 or 5 does it swap the wardrobe's tiles `$36/$37`
+            // with `$38/$39` and `$60/$61` with `$62/$63`; elsewhere it does
+            // nothing. `FFF0` selects the swapped room pictures.
+            0x17 => {
+                if self.rom_room == Some(47) && matches!(self.story.screen, 4 | 5) {
+                    self.story.set(0xfff0, self.story.get(0xfff0) ^ 1);
+                }
+            }
             9 => {
                 self.story.wait = u32::from(a[0] & 255);
                 self.story.set(0xfff2, 0);

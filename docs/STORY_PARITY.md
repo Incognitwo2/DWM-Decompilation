@@ -40,7 +40,7 @@ all jump targets (including those of the branch ops listed here).
 | `$12`/`$13`/`$2F` | `$5B1B`/`$5B49`/`$623A` | store byte / word, increment byte | verified (translation) |
 | `$14`/`$15` | `$5B79`/`$5B8F` | jump / jump if byte equals | verified (translation): `$15` reads live game state through `Game::event_ram` for the party count `CA8D` and Terry's pixel position `FF92`/`FF95` |
 | `$16` | `$5BD4` | refresh party sprites and BG (`$2518`, `$25F1`) | approximated (no-op; the port redraws every frame) |
-| `$17` | `$5BDB` | bedroom: swap two VRAM tile rows | approximated (`FFF0` toggle) |
+| `$17` | `$5BDB` | bedroom: swap two VRAM tile rows | **verified** (translation): only in map `$2F` on screen (`C925`) 4 or 5, it swaps tiles `$36/$37`↔`$38/$39` and `$60/$61`↔`$62/$63` (the wardrobe door); the port shows the pre-swapped pictures while `FFF0` is set. Each GreatLog use opens and closes the wardrobe within one cutscene |
 | `$18` | `$5C14` | join enemy `arg` to the roster/party | unused by any script |
 | `$19` | `$5C6D` | wait for queued moves | verified |
 | `$1C` | `$5D1A` | actor animation code | **verified** (translation; `tests/story_events.rs`): the code becomes the queue slot's mode. Terry runs 1, 3, 4, 6, 7 and `$1A` (`$4453`); NPCs run 1, 2, 4, 5 and 8–`$19` (`$45C3`). Any other code is an empty move that ends at once and clears the NPC's record +5 bits 0/6. Every code GreatLog uses has its handler: Terry's 7 (`$4931`, Y table plus 2 px left each update) and `$1A` (`$55A9`, turns with its counter), and NPC `$17` (`$50C6`, the `$18` hop going left) |

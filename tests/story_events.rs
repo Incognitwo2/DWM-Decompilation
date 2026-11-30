@@ -1256,3 +1256,28 @@ fn event_50_restores_terrys_saved_facing_and_turns_the_breeder() {
     assert_eq!(g.story.hero.facing, 1);
     assert_eq!(g.story.actors[1].facing, 3);
 }
+
+#[test]
+fn the_wardrobe_swap_only_acts_on_the_bedroom_screens() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    let run = |g: &mut Game| {
+        g.story.set(0xc850, 0);
+        g.story.active = true;
+        g.story.bank = 0x0e;
+        // Map 47 `$0E:$4B52`: `$17` (`$04:$5BDB`).
+        g.story.pc = 0x4b52;
+        g.run_story_word().unwrap();
+    };
+    g.visit_rom_room(47, 3, 12);
+    assert!(matches!(g.story.screen, 4 | 5));
+    run(&mut g);
+    assert_eq!(g.story.get(0xfff0), 1);
+    run(&mut g);
+    assert_eq!(g.story.get(0xfff0), 0);
+    // Another screen of the house: no swap.
+    g.visit_rom_room(47, 3, 4);
+    assert!(!matches!(g.story.screen, 4 | 5));
+    run(&mut g);
+    assert_eq!(g.story.get(0xfff0), 0);
+}
