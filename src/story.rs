@@ -475,14 +475,14 @@ impl Game {
         if !self.story.enabled
             || !matches!(self.scene, Scene::Farm)
             || self.story.naming
-            || !self.story.pages.is_empty()
-            || self.story.get(PICKER) != 0
             || self.story.get(LIBRARY_PAGE) != 0
             || self.story.get(GATE_LIST_PAGE) != 0
         {
             return;
         }
-        self.story.set(0xfff1, 0);
+        // $01:$4DFC: the field loop calls the per-map palette routine ($60E7)
+        // and the frame counter ($4EAA) every frame, also while a script's
+        // message or choice window is open, so map 8 keeps lighting up.
         // $01:$4EAA: 16-bit field frame counter.
         let counter = u16::from_le_bytes([self.story.get(0xc8a6), self.story.get(0xc8a7)])
             .wrapping_add(1)
@@ -490,6 +490,10 @@ impl Game {
         self.story.set(0xc8a6, counter[0]);
         self.story.set(0xc8a7, counter[1]);
         self.tick_field_palette();
+        if !self.story.pages.is_empty() || self.story.get(PICKER) != 0 {
+            return;
+        }
+        self.story.set(0xfff1, 0);
         let mut animating = false;
         for id in 0..=self.story.actors.len() {
             let code = self.story.get(0xf000 + id as u16);
