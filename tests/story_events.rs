@@ -946,3 +946,57 @@ fn script_texts_share_one_window_that_opens_and_closes_over_frames() {
     assert_eq!(&closing[..2], [WindowRows::Inner; 2]);
     assert_eq!(&closing[2..6], [WindowRows::Middle; 4]);
 }
+
+#[test]
+fn record_flags_pick_walking_and_frozen_npc_animations() {
+    use dwm_port::story::ACTOR_FLAGS;
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    // Map 7 `$0D:$4F52`: `$0D 1 5 1` sets Goopi walking for the game.
+    g.visit_rom_room(7, 5, 5);
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x4f52;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(ACTOR_FLAGS + 1), 1);
+    let goopi = g.story.actors[0].clone();
+    let (_, mode) = g.actor_animation(1, &goopi);
+    assert!((3..6).contains(&mode), "walking set, got {mode}");
+    // Map 2 `$0C:$5FF9` (script 7): `$0D 2 5 $80` freezes actor 2
+    // (`$06:$4AAB`). Stand on the screen whose NPC runs script 7.
+    let room = dwm_port::data::ROM_ROOMS
+        .iter()
+        .find(|r| r.id == 2)
+        .unwrap();
+    let screen = room
+        .screens
+        .iter()
+        .find(|s| s.state == 0 && s.npcs.iter().any(|n| n.script == 7))
+        .unwrap();
+    let (x, y) = (
+        (screen.index % 4 * 10) as i32 + 1,
+        (screen.index / 4 * 8) as i32 + 1,
+    );
+    g.visit_rom_room(2, x, y);
+    assert!(g.story.actors.len() >= 2);
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0c;
+    g.story.pc = 0x5ff9;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(ACTOR_FLAGS + 2), 0x80);
+    // A walking actor steps through frames; bit 7 holds the current one.
+    let slot = 0xf520 + 2 * 8;
+    let frames = |g: &mut Game, flags: u8| {
+        g.story.set(ACTOR_FLAGS + 2, flags);
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..120 {
+            g.tick_actor_animations();
+            seen.insert(g.story.get(slot + 4));
+        }
+        seen.len()
+    };
+    assert!(frames(&mut g, 1) > 1);
+    assert_eq!(frames(&mut g, 0x81), 1);
+}

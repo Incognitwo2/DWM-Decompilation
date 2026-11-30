@@ -2,7 +2,8 @@
 #![forbid(unsafe_code)]
 use crate::{data::*, game::*};
 impl Game {
-    fn actor_animation(&self, id: usize, actor: &crate::story::Actor) -> (usize, usize) {
+    /// The sprite and animation program (`$06:$4AA1`) an actor shows.
+    pub fn actor_animation(&self, id: usize, actor: &crate::story::Actor) -> (usize, usize) {
         let sid = if id == 0 || actor.sprite == 0xe0 {
             0x5e
         } else {
@@ -17,8 +18,18 @@ impl Game {
         // and when FF90.7 holds Terry in place.
         let fixed = self.story.get(0xf000 + id as u16) != 0
             || id == 0 && (!moving || self.story.get(0xff90) & 0x80 != 0);
+        // `$06:$4AA1`: record +5 bit 6 picks the special set, bit 0 walking.
+        let flags = if id > 0 {
+            self.story.get(crate::story::ACTOR_FLAGS + id as u16)
+        } else {
+            0
+        };
         let mode = [0, 1, 2, 1][actor.facing.min(3)]
-            + if fixed {
+            + if flags & 0x40 != 0 {
+                6
+            } else if flags & 1 != 0 {
+                3
+            } else if fixed {
                 6
             } else if moving {
                 3
@@ -129,6 +140,10 @@ impl Game {
             let Some(programs) = ROM_NPC_ANIMATIONS.get(sid) else {
                 continue;
             };
+            // `$06:$4AAB`: record +5 bit 7 freezes the animation.
+            if id > 0 && self.story.get(crate::story::ACTOR_FLAGS + id as u16) & 0x80 != 0 {
+                continue;
+            }
             let slot = 0xf520 + id as u16 * 8;
             let restart = self.story.get(slot) != mode as u8 + 1
                 || self.story.get(slot + 1) != sid as u8

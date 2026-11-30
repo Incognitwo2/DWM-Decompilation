@@ -20,6 +20,7 @@ fn bedroom_sleep_wake_and_kidnapping_use_scripted_poses_and_positions() {
     let mut repositioned = false;
     let mut carried_sideways = false;
     let mut reached_wardrobe = false;
+    let mut bedside = None;
     for _ in 0..10_000 {
         if !g.story.pages.is_empty() {
             g.handle_key(13);
@@ -37,6 +38,11 @@ fn bedroom_sleep_wake_and_kidnapping_use_scripted_poses_and_positions() {
         }
         assert!(g.story.error.is_none(), "{:?}", g.story.error);
         let hero = &g.story.hero;
+        // `$0E:$4514` steps Terry down 16 and left 16 into bed; `$4550`
+        // takes him right 16 out of it, the ROM's own deltas.
+        if g.story.bedroom_event_at(0x4514) && bedside.is_none() {
+            bedside = Some((hero.x, hero.y));
+        }
         if g.story.bedroom_event_at(0x4520) {
             // Terry steps left onto the mattress; he never leaves its row.
             assert_eq!(hero.y, 192);
@@ -83,10 +89,11 @@ fn bedroom_sleep_wake_and_kidnapping_use_scripted_poses_and_positions() {
                 assert!(g.story_waiting_for_direction());
                 HeldMovement::default().key_down(&mut g, DOWN);
             }
-            (4, 0x4556) => {
+            (4, 0x4556) if !g.story.moving => {
                 assert!(!g.story.hero.hidden);
                 assert!(g.story.actors[2].hidden);
-                assert!((48..=64).contains(&g.story.hero.x));
+                let (x, y) = bedside.expect("Terry walked to the bed");
+                assert_eq!((g.story.hero.x, g.story.hero.y), (x, y + 16));
                 assert_eq!(g.story.hero.y, 192);
                 waking = true;
             }

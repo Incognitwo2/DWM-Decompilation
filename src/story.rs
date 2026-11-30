@@ -196,6 +196,9 @@ impl Game {
             .retain(|&a, _| !(0xe000..0xe400).contains(&a) && !(0xf000..0xf080).contains(&a));
         self.story
             .memory
+            .retain(|&a, _| !(ACTOR_FLAGS..ACTOR_FLAGS + 0x20).contains(&a));
+        self.story
+            .memory
             .retain(|&a, _| !(0xf520..0xf568).contains(&a));
         self.story.set(0xfff0, 0);
         self.story
@@ -673,15 +676,18 @@ impl Game {
                         }
                     }
                 }
-                self.story.moves = self
-                    .story
-                    .moves
-                    .iter()
-                    .copied()
-                    .filter(|&(id, x, y)| {
+                let (moving, done): (Vec<_>, Vec<_>) =
+                    self.story.moves.iter().copied().partition(|&(id, x, y)| {
                         self.story.actor(id).is_some_and(|a| a.x != x || a.y != y)
-                    })
-                    .collect();
+                    });
+                self.story.moves = moving;
+                // `$04:$43C9`: an arrived actor stops walking.
+                for (id, _, _) in done {
+                    if id > 0 {
+                        let slot = ACTOR_FLAGS + id as u16;
+                        self.story.set(slot, self.story.get(slot) & !1);
+                    }
+                }
                 if self.story.moves.is_empty() {
                     self.story.set(0xd8d7, flags & !0x40);
                 }
@@ -759,11 +765,30 @@ impl Game {
             }
         }
     }
+    /// `$04:$42E8`: a scripted move sets the actor's walking bit and drops
+    /// its special pose.
+    fn set_actor_walking(&mut self, actor: usize) {
+        if actor > 0 {
+            let slot = ACTOR_FLAGS + actor as u16;
+            self.story.set(slot, self.story.get(slot) & !0x40 | 1);
+        }
+    }
     fn script_write(&mut self, actor: usize, field: u16, value: u16) {
         if actor == 0 {
             self.story.set(field, value as u8);
             if field == 0xff90 {
                 self.story.hero.hidden = value & 0x40 != 0;
+            }
+        } else if field == 5 {
+            if self.story.actor(actor).is_some() {
+                self.story.set(ACTOR_FLAGS + actor as u16, value as u8);
+            }
+        } else if matches!(field, 8 | 9) {
+            // Patrol leg (+8) and turn pause (+9) of types 2-5 and 8-10
+            // (`$06:$40EC`), kept in the patrol slots `F100`.
+            if self.story.actor(actor).is_some() {
+                let slot = 0xf100 + (actor as u16 - 1) * 4 + (field - 8);
+                self.story.set(slot, value as u8);
             }
         } else if let Some(a) = self.story.actor_mut(actor) {
             match field {
@@ -969,12 +994,7 @@ impl Game {
             }
             0x0a | 0x0b | 0x1a | 0x1b => {
                 if let Some(n) = self.story.actor(actor) {
-                    // The wake-up exit starts from the pillow; bring Terry to
-                    // the bedside from there.
-                    let (horizontal, delta) = match (self.story.map, self.story.bank, address) {
-                        (47, 0x0e, 0x4550) => (true, 64 - n.x),
-                        _ => (matches!(op, 0x0a | 0x1a), a[1] as i16 as i32),
-                    };
+                    let (horizontal, delta) = (matches!(op, 0x0a | 0x1a), a[1] as i16 as i32);
                     let (mut x, mut y) = (n.x, n.y);
                     if horizontal {
                         x += delta;
@@ -996,6 +1016,7 @@ impl Game {
                         self.story.moving = true;
                         self.story.set(0xf500, actor as u8 + 1);
                     }
+                    self.set_actor_walking(actor);
                 }
                 self.player_x = self.story.hero.x.div_euclid(16);
                 self.player_y = self.story.hero.y.div_euclid(16);
@@ -1006,15 +1027,6 @@ impl Game {
                 }
             }
             0x0d => {
-                if (self.story.map, self.story.bank, address) == (47, 0x0e, 0x4540) {
-                    // Start the exit at the pillow, including after loading
-                    // a save from the older bedroom choreography.
-                    self.story.hero.x = 48;
-                    self.story.hero.y = 192;
-                    self.story.hero.facing = 1;
-                    self.player_x = 3;
-                    self.player_y = 12;
-                }
                 self.script_write(actor, a[1], a[2]);
             }
             0x0e => {
@@ -1050,6 +1062,7 @@ impl Game {
                     }
                     self.story.moving = true;
                     self.story.set(0xf500, actor as u8 + 1);
+                    self.set_actor_walking(actor);
                 }
             }
             0x12 => {
@@ -2489,6 +2502,9 @@ pub const GATE_BOSS_FIGHT: u16 = 0xf321;
 /// Native: the open text window's placement, latched from `D8D8`
 /// (0 automatic, 1 bottom, 2 top).
 pub const WINDOW_PLACEMENT: u16 = 0xf322;
+/// Port slots for each actor's record byte +5 (`$D7D2 + 32n + 5`): bit 0
+/// walking, bit 6 the special pose, bit 7 a frozen animation (`$06:$4AA1`).
+pub const ACTOR_FLAGS: u16 = 0xf0c0;
 
 /// Native: a service menu's state (`C905` in the ROM, which the port's
 /// screen effects use) and the Medal Man's medals this visit (`C907`).

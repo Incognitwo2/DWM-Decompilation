@@ -31,9 +31,9 @@ all jump targets (including those of the branch ops listed here).
 | `$05`/`$5A` | `$57EB`/`$6D56` | fight enemy `arg` (`DA02` = 0, `DA03`; `DA09` 1 / 3) | verified (translation): `DA09` is written and `Game::scripted_boss_fight()` reads it; `$5A`/`$5B` fights use the boss rules (no escape, `DB73`), and only the gate's own boss (`GATE_BOSS_FIGHT`) runs the boss join (9868caa). Music `C8ED = $0E` (`$50:$654D`) is battle-side |
 | `$06`/`$07`/`$08` | `$5819`/`$5824`/`$5842` | close/open the text window (`C8EB` bit 0, `C915` state) / no-op | **verified** (translation of `$06:$67B5`; `tests/story_events.rs`): a field script's text opens the five-row window over states 0-10 (middle row at 2, rows 1-3 at 6, borders at 9; top or bottom chosen once at state 0) and prints at state 11. Further texts print into the open window; a frame whose words yield without a text starts the close (`$69D0` → `$6AB9`), as does `$06`, and states 12-20 remove the borders, rows 1/3 and row 2. The script waits while the window opens or closes (`$04:$4170`). `$07` opens an empty window. Native: the service screens (pickers, naming, Library, gate list) drop the window at once instead of freezing it behind their menus, and gate NPC scripts keep the old instant window |
 | `$09`/`$4D` | `$5843`/`$68BA` | wait `arg` ticks (every 8th frame / every frame) | verified |
-| `$0A`/`$0B`/`$1A`/`$1B` | `$5860`… | move actor by delta (waiting / queued) | approximated: bedroom route deltas are replaced at three addresses |
+| `$0A`/`$0B`/`$1A`/`$1B` | `$5860`… | move actor by delta (waiting / queued) | **verified** (translation of `$04:$41E0`/`$42CD`): 1 px a step, skipping phase 1 of every four frames, X before Y; facing follows unless `$1D`. A moved NPC gets record +5 bit 0 and loses bit 6 (`$42E8`) and drops bit 0 on arrival (`$43C9`). The bedroom route now runs on the ROM's own deltas (`tests/opening.rs` checks Terry wakes 16 px below his bedside spot) |
 | `$0C`/`$47`–`$4A` | `$58D0`, `$6822`… | face actor | verified (translation) |
-| `$0D` | `$5968` | write actor field | approximated: only type, sprite, cell X/Y, facing and pixel X/Y fields |
+| `$0D` | `$5968` | write actor field | approximated: type, sprite, cell X/Y, flags (+5: bit 0 walking, bit 6 special pose, bit 7 frozen animation, `$06:$4AA1`), patrol leg/pause (+8/+9), facing and pixel X/Y. GreatLog also writes +$10 (map 4 `$0C:$70E3`) and +$14 (`$0C:$6BF3`), which no bank `$06` NPC routine reads by that offset; the port ignores them |
 | `$0E` | `$59D2` | jump if on screen `arg0` | verified (translation) |
 | `$0F`/`$3B` | `$5A02`/`$65AB` | warp (fade / GreatTree arrival) | approximated |
 | `$10`/`$11` | `$5A6F`/`$5AC5` | walk actor to X / Y | approximated |
@@ -136,7 +136,7 @@ random battles suppressed, and battles are won by setting enemy HP to 0
 
 | Chapter | Flags set | Owned after | Status |
 |---------|-----------|-------------|--------|
-| Opening: bedroom, Warubou, Watabou, GreatTree, Slib, chests, first gate, Hale | `$00 $01 $02 $05 $07 $08 $09 $10 $3A $3B $3D` | Slib, Hale | approximated (bedroom route deltas replaced at `$0E:$4514/$451A/$4550`; `tests/opening.rs`) |
+| Opening: bedroom, Warubou, Watabou, GreatTree, Slib, chests, first gate, Hale | `$00 $01 $02 $05 $07 $08 $09 $10 $3A $3B $3D` | Slib, Hale | approximated (`tests/opening.rs`; the bedroom route uses the ROM's deltas) |
 | Arena G–D | `$30`–`$33`, `$3E $59 $121`, `$44 $5A`, `$48`, `$68 $69` | | approximated (`tests/arena.rs` per rank) |
 | Anger (gate 10: egg guardian, Rex) | `$1D $6F $70 $77 $78` | + BattleRex | approximated |
 | Arena C–S | `$34 $7D $89`, `$35 $122`, `$36 $94`, `$37 $99 $9A` | | approximated |
