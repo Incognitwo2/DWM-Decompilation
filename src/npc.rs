@@ -469,8 +469,17 @@ impl Game {
         if !self.gate_script_running() || self.scene != Scene::Dungeon {
             return;
         }
+        // `$04:$4170`: the window must be open (or closed) to take a word.
+        if !self.text_window_idle() {
+            return;
+        }
         for _ in 0..128 {
-            if !self.story.pages.is_empty() || self.story.naming || self.story.moving {
+            if !self.story.pages.is_empty()
+                || self.story.naming
+                || self.story.moving
+                || self.story_waiting_for_direction()
+                || self.story.get(crate::story::MUSIC_WAIT) != 0
+            {
                 return;
             }
             if self.story.wait > 0 {
@@ -479,6 +488,8 @@ impl Game {
                 }
                 return;
             }
+            // `$04:$41C4`: one word a frame unless its handler chains.
+            let yields = self.story.next_word_yields();
             if let Err(error) = self.run_story_word() {
                 self.story.error = Some(error);
                 self.story.active = false;
@@ -489,7 +500,7 @@ impl Game {
                 }
                 return;
             }
-            if self.scene != Scene::Dungeon {
+            if self.scene != Scene::Dungeon || yields {
                 return;
             }
         }

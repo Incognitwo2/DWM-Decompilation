@@ -121,7 +121,7 @@ impl Story {
     }
     /// Whether the word at `pc` ends the frame in the ROM: a text (`$56EC`)
     /// or an event whose handler returns (`ROM_SCRIPT_YIELDS`).
-    fn next_word_yields(&self) -> bool {
+    pub(crate) fn next_word_yields(&self) -> bool {
         let mut probe = Story {
             bank: self.bank,
             pc: self.pc,

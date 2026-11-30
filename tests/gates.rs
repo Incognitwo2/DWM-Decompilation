@@ -952,3 +952,35 @@ fn story_battles_fade_through_white_on_the_way_in_and_out() {
     assert!(g.story.get(0xc856) > 20);
     assert_eq!(g.story.get(dwm_port::story::BATTLE_SCREEN), 0);
 }
+
+#[test]
+fn a_gate_npc_talks_through_the_field_window() {
+    use dwm_port::text_window::WindowRows;
+    let (mut g, _dir) = gate_npc_floor();
+    let npc = g.gate_npc().unwrap();
+    let (x, y) = (npc.x >> 4, npc.y >> 4);
+    let (dx, dy) = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+        .into_iter()
+        .find(|&(dx, dy)| g.walkable(x + dx, y + dy))
+        .unwrap();
+    (g.player_x, g.player_y, g.player_facing) = (x + dx, y + dy, (-dx, -dy));
+    g.interact();
+    assert!(g.gate_script_running());
+    // A maze floor is field mode too: the first text opens the five-row
+    // window over states 0-10 (`$06:$67B5`) before it prints.
+    let mut rows = vec![];
+    for _ in 0..40 {
+        g.tick_walking(None);
+        g.tick_story();
+        assert_eq!(g.scene, Scene::Dungeon);
+        rows.push(g.text_window_rows());
+        if g.text_window_ready() && !g.story.pages.is_empty() {
+            break;
+        }
+    }
+    assert!(g.text_window_open());
+    assert!(rows.contains(&WindowRows::Middle));
+    assert!(rows.contains(&WindowRows::Inner));
+    assert_eq!(rows.last(), Some(&WindowRows::Full));
+    assert!(rows.len() >= 10, "{rows:?}");
+}

@@ -41,9 +41,14 @@ impl Game {
     pub fn text_window_idle(&self) -> bool {
         self.text_window_ready()
     }
+    /// Field mode (`C88A` = 1): a room, or a maze floor while a gate NPC's
+    /// script runs (`$06:$6197`, script map `$70`).
+    fn field_window_scene(&self) -> bool {
+        self.scene == Scene::Farm || self.scene == Scene::Dungeon && self.gate_script_running()
+    }
     /// A field script's text opens the window if it is closed.
     pub(crate) fn open_text_window(&mut self) {
-        if self.scene != Scene::Farm || self.text_window_open() {
+        if !self.field_window_scene() || self.text_window_open() {
             return;
         }
         self.story
@@ -99,7 +104,7 @@ impl Game {
                     return;
                 }
                 // A native service screen took over: drop the window.
-                if self.scene != Scene::Farm
+                if !self.field_window_scene()
                     || self.story.naming
                     || self.story.get(crate::story::PICKER) != 0
                     || self.library_page().is_some()
