@@ -1034,3 +1034,75 @@ fn every_wave_warp_takes_the_wave_transition_and_ends_the_script() {
     assert_eq!(g.rom_room, Some(0));
     assert_eq!((g.player_x, g.player_y), (0xe8 / 16, 0x58 / 16));
 }
+
+/// Runs a `$1C` word and the `$19` after it, then ticks until the queue
+/// drains; returns the frames taken.
+fn run_queued_code(g: &mut Game, bank: u8, pc: u16) -> usize {
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = bank.into();
+    g.story.pc = pc;
+    g.run_story_word().unwrap();
+    g.run_story_word().unwrap();
+    for frame in 0..600 {
+        if !g.story.moving {
+            return frame;
+        }
+        let at = g.story.pc;
+        g.tick_story();
+        assert_eq!(g.story.pc, at, "the script waited on the queue");
+    }
+    panic!("the queued code never ended");
+}
+
+#[test]
+fn terry_and_npc_queue_codes_follow_their_rom_handlers() {
+    use dwm_port::data::{ROM_STORY_ANIMATIONS, ROM_STORY_HOPS};
+    let table = |code: u8| {
+        ROM_STORY_ANIMATIONS
+            .iter()
+            .find(|(c, _)| *c == code)
+            .unwrap()
+            .1
+    };
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    // Map 4 `$0C:$69DB`: Terry's code 7 (`$04:$4931`) adds the `$494C`
+    // table to Y and steps 2 px left on every update, the last included.
+    g.visit_rom_room(4, 5, 5);
+    let (x, y) = (g.story.hero.x, g.story.hero.y);
+    run_queued_code(&mut g, 0x0c, 0x69db);
+    let steps = table(7);
+    let dy: i32 = steps.iter().map(|&d| i32::from(d)).sum();
+    assert_eq!(g.story.hero.x, x - 2 * (steps.len() as i32 + 1));
+    assert_eq!(g.story.hero.y, y + dy);
+    // Map 47 `$0E:$46E6`: Terry's `$1A` (`$55A9`) turns with its counter.
+    g.visit_rom_room(47, 5, 12);
+    g.story.hero.facing = 2;
+    run_queued_code(&mut g, 0x0e, 0x46e6);
+    assert_eq!(g.story.hero.facing, ((table(0x1a).len() + 1) >> 2) & 3);
+    // Map 2 `$0C:$606B`: NPC 3's `$17` (`$50C6`) is the `$18` hop mirrored,
+    // 2 px left per step, at the height `$13` stored in `D8E3`.
+    let room = dwm_port::data::ROM_ROOMS
+        .iter()
+        .find(|r| r.id == 2)
+        .unwrap();
+    let screen = room
+        .screens
+        .iter()
+        .find(|s| s.state == 0 && s.npcs.iter().any(|n| n.script == 7))
+        .unwrap();
+    let (sx, sy) = (
+        (screen.index % 4 * 10) as i32 + 1,
+        (screen.index / 4 * 8) as i32 + 1,
+    );
+    g.visit_rom_room(2, sx, sy);
+    assert!(g.story.actors.len() >= 3);
+    g.story.set(0xd8e3, 4);
+    let (x, y) = (g.story.actors[2].x, g.story.actors[2].y);
+    run_queued_code(&mut g, 0x0c, 0x606b);
+    let hop = ROM_STORY_HOPS[3];
+    let dy: i32 = hop.iter().map(|&d| i32::from(d)).sum();
+    assert_eq!(g.story.actors[2].x, x - 2 * hop.len() as i32);
+    assert_eq!(g.story.actors[2].y, y - dy);
+}

@@ -113,7 +113,9 @@ def emit(rom,destination,maps):
     for code,pc in [(1,0x4770),(2,0x4790),(3,0x47d9),(4,0x485d),(5,0x4892),
                     (9,0x4a0a),(10,0x4a32),(11,0x4a58),(12,0x4ab5),
                     (14,0x4b79),(15,0x4ba1),(16,0x4bed),(17,0x4c39),
-                    (18,0x4c6b),(19,0x4ca5),(0x19,0x5559)]:
+                    (18,0x4c6b),(19,0x4ca5),(0x19,0x5559),
+                    # Terry only: $4931 and $55A9 walk these with $4745.
+                    (7,0x494c),(0x1a,0x55ca)]:
         values=[]
         for i in range(256):
             v=word(rom,4,pc+i*2)

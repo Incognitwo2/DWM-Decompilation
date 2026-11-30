@@ -511,11 +511,16 @@ impl Game {
                     actor.x = (center & !255) | i32::from(low);
                     actor.x -= 8;
                 }
-                if code == 9
-                    && id != 0
+                // `$55AF`: Terry's `$1A` turns with its counter, as an NPC's 9
+                // does, while no palette fade runs.
+                if (code == 9 && id != 0 || code == 0x1a && self.story.get(0xc850) == 0)
                     && let Some(actor) = self.story.actor_mut(id)
                 {
                     actor.facing = ((tick + 1) >> 2) & 3;
+                }
+                // `$4937`: Terry's 7 also steps 2 pixels left on every update.
+                if code == 7 && id == 0 {
+                    self.story.hero.x -= 2;
                 }
                 // $04:$5546: code $19 also moves the NPC 2 pixels left on
                 // every update, the terminating one included.
@@ -560,9 +565,9 @@ impl Game {
                     }
                     animating = true;
                 }
-            } else if code == 0x18 && id != 0 {
-                // $04:$54C8: a hop from the $D8E3 height table, 2 pixels right
-                // per step.
+            } else if matches!(code, 0x17 | 0x18) && id != 0 {
+                // $04:$54C8 ($18) and $50C6 ($17): a hop from the $D8E3
+                // height table, 2 pixels right ($18) or left ($17) per step.
                 let height = usize::from(self.story.get(0xd8e3));
                 let table = ROM_STORY_HOPS[if (1..=9).contains(&height) {
                     height - 1
@@ -572,7 +577,7 @@ impl Game {
                 if let Some(&dy) = table.get(tick) {
                     if let Some(a) = self.story.actor_mut(id) {
                         a.y -= i32::from(dy);
-                        a.x += 2;
+                        a.x += if code == 0x18 { 2 } else { -2 };
                     }
                     self.story.set(0xf020 + id as u16, (tick + 1) as u8);
                     animating = true;
@@ -1108,13 +1113,26 @@ impl Game {
             0x1c => {
                 let id = usize::from(a[0] & 255);
                 let code = (a[0] >> 8) as u8;
-                if ROM_STORY_ANIMATIONS.iter().any(|(c, _)| *c == code)
-                    || code == 6 && id == 0
-                    || matches!(code, 8 | 0x0d | 0x18) && id != 0
-                {
+                // `$5D1A` queues the code as the slot's mode. Terry's queue
+                // (`$4453`) runs 1, 3, 4, 6, 7 and `$1A`; an NPC's
+                // (`$45C3`) runs 1, 2, 4, 5 and 8-`$19`. Any other code is a
+                // move with nothing left to walk, which ends at once.
+                let known = if id == 0 {
+                    matches!(code, 1 | 3 | 4 | 6 | 7 | 0x1a)
+                } else {
+                    matches!(code, 1 | 2 | 4 | 5 | 8..=0x19)
+                };
+                if !known {
+                    // `$4631`/`$472D`: the NPC's move sets and clears the
+                    // walking bit and drops the special pose.
+                    if id != 0 && self.story.actor(id).is_some() {
+                        let slot = ACTOR_FLAGS + id as u16;
+                        self.story.set(slot, self.story.get(slot) & !0x41);
+                    }
+                } else if !matches!(code, 0x14..=0x16) {
                     self.story.set(0xf000 + id as u16, code);
                     self.story.set(0xf020 + id as u16, 0);
-                } else if matches!(code, 0x14..=0x16) {
+                } else {
                     self.story.set(0xf000 + id as u16, code);
                     let tick = if code != 0x14 {
                         10u8.wrapping_sub(self.story.get(0xd8e3))
@@ -1133,9 +1151,6 @@ impl Game {
                             3
                         },
                     );
-                } else {
-                    self.story.wait = 32;
-                    self.story.set(0xfff2, 1);
                 }
             }
             // $04:$5D4B/$5D53 toggle automatic facing during script moves.

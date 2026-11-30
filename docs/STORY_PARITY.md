@@ -43,7 +43,7 @@ all jump targets (including those of the branch ops listed here).
 | `$17` | `$5BDB` | bedroom: swap two VRAM tile rows | approximated (`FFF0` toggle) |
 | `$18` | `$5C14` | join enemy `arg` to the roster/party | unused by any script |
 | `$19` | `$5C6D` | wait for queued moves | verified |
-| `$1C` | `$5D1A` | actor animation code | approximated: unknown codes wait 32 ticks |
+| `$1C` | `$5D1A` | actor animation code | **verified** (translation; `tests/story_events.rs`): the code becomes the queue slot's mode. Terry runs 1, 3, 4, 6, 7 and `$1A` (`$4453`); NPCs run 1, 2, 4, 5 and 8–`$19` (`$45C3`). Any other code is an empty move that ends at once and clears the NPC's record +5 bits 0/6. Every code GreatLog uses has its handler: Terry's 7 (`$4931`, Y table plus 2 px left each update) and `$1A` (`$55A9`, turns with its counter), and NPC `$17` (`$50C6`, the `$18` hop going left) |
 | `$1D`/`$1E`/`$22` | `$5D4B`/`$5D53`/`$5E87` | keep facing / double-speed moves | verified |
 | `$1F`/`$20` | `$5D5B`/`$5E5E` | arena setup / formation fight | verified (`test_rom_arena.py`) |
 | `$21` | `$5E6D` | play sound | verified |
