@@ -518,6 +518,18 @@ fn main() {
                 "{}",
                 r::turn_order_key(v[0] as u16, v[1] as usize, v[2] as u16)
             ),
+            // Input: tail, then (key, actor) pairs; output the acting order.
+            "--round-order" => {
+                let keys: Vec<(u16, u8)> = v[1..]
+                    .chunks(2)
+                    .map(|p| (p[0] as u16, p[1] as u8))
+                    .collect();
+                let order: Vec<String> = r::round_order(&keys, v[0] as u16)
+                    .iter()
+                    .map(u8::to_string)
+                    .collect();
+                println!("{}", order.join(" "))
+            }
             "--tendency" => println!(
                 "{}",
                 r::round_tendency_flags(

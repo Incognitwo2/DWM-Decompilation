@@ -253,13 +253,48 @@ span. `$5537–$5564` adds action priorities and floors ordinary keys at two.
 SquallHit receives two `$200` additions; PsycheUp ends at one. The translated
 key matches 2,819 original-byte cases, including low-stat priority boundaries.
 
-The native engine collects commands for all living party members, chooses the
-enemy command, then sorts keys descending. Equal keys retain slot order.
-Conditions and resources are rechecked on execution; victory, escape, or defeat
-cancels the remaining actions. Status timers tick once at round end. Item plans
-store item IDs so prior consumption cannot invalidate bag indices. This is still
-a native scheduler: exact RNG
-sequencing, and the original sorter's unusual extra-pair behavior are not ported.
+**Command phase.** `$58:$53CF` is a state machine on `$D9ED`. State 0
+(`$53DF`) finds the next slot (`$DB88` 0-7) with `$DD13` = 1, state 1
+(`$541E`) runs the bank `$57` action AI, and state 2 (`$5427`) fixes the
+target and rolls the tendency passes before it sets `$DD13` = 2. So the draws
+come slot by slot, in this order:
+- the obedience byte (`$57:$7A16`, one `$7F2C` call). Every monster that
+  `$2F76` passes and that is not confused draws it, and that includes
+  opponents, whose WLD keeps them obedient.
+- the action AI (`$7129`), also for incapacitated actors.
+- the target (`$5498`). An incapacitated actor (`$543D`) takes Attack at
+  itself and draws nothing.
+- for party slots that `$2F76` passes, the two tendency bytes (`$5C3E`). Each
+  pass draws before it tests `$DB06 & $0C`, so an airborne actor spends both.
+
+`$50:$68FC` sets the surprised side's `$DD13` to 0 or 3, so that side draws
+nothing in the opening round. The key builder `$54D1` then draws one word per
+slot with `$DD13` = 2, in slot order, and appends `$0200`/actor `$10` while
+`$DB77` ≠ `$FF` outside link play (not ported).
+
+**Sorter** (`$55C2`-`$565B`). Keys sit at `$DB61` and actors at `$DB4C`. It is
+a bubble sort: pass `d` = 8 down to 1 compares the pairs `(e, e+1)` for
+`e` < `d` with `$2F45`, and swaps unless the later key is lower, so equal
+keys trade places on every comparison. The first pass's last pair reads past
+the 16-byte table into `$DB71` (no other code addresses it) with actor
+`$DB54` = `$FF`. A key that loses to it pushes `$FF` into the order, and the
+copy to `$DB79` stops at the first `$FF`. While `$DB71` is 0 nothing changes,
+because real keys are at least 1. `rules::round_order` matches 2,700
+original-byte tables with 0-8 entries, forced ties and nonzero tails
+(`tests/test_rom_order.py`).
+
+The port follows this order: per slot, the obedience byte, the tactic or
+opponent AI, the target and the tendency bytes, then the keys and the ROM
+sorter with `$DB71` = 0. The obedience result is still applied at the
+monster's turn. Conditions and resources are rechecked on execution, and
+victory, escape or defeat cancels the remaining actions. Status timers tick
+once at round end. Item plans store item IDs, so prior consumption cannot
+invalidate bag indices. Still native:
+- the hero's item slot (3) draws only its key. Whether `$6E0E` draws an
+  obedience byte for it is untraced.
+- the draws inside each executed turn.
+- how a monster under CHARGE/MIXED/CAUTIOUS that disobeys continues
+  (`$6F11` sets `$DD03` bit 6, then `$7129`).
 
 DEF movers `$52:$5DFC/$5E3E` and AGL movers `$5EB4/$5F08` operate on current
 values using half the base stat, not percentage stages. DEF can reach zero; AGL
@@ -351,7 +386,7 @@ Still unverified or approximate:
 - Bred offspring and older saves use neutral tendencies; the ROM's breeding
   inheritance for these bytes has not been traced.
 - Story gifts, including the starter, now take the creation roll (see Joined-monster creation).
-- Native RNG order differs from the ROM.
+- Round-start RNG order follows the ROM (see the turn order notes). The draws inside executed turns are still native.
 
 ## Wildness and disobedience
 
@@ -380,9 +415,9 @@ The status screen shows it (`$07:$458C`) and battle setup copies it to `$DC23`
   you!") for a monster that can act.
 
 The roll and the own-action pick match 7,608 + 432 original-byte cases
-(`tests/test_rom_obedience.py`). The port rolls at the monster's turn for its
-own orders (Fight and skills, not the hero's items or Run) under the COMMAND
-tactic, the one its per-monster orders correspond to. Saves keep WLD in an
+(`tests/test_rom_obedience.py`). The port draws the byte in the command phase,
+as the ROM does, and applies it at the monster's turn to its own orders (Fight
+and skills, not the hero's items or Run). The roll uses the monster's tactic. Saves keep WLD in an
 optional `WILD` trailer; older saves load 0.
 
 Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, BadMeat's roster

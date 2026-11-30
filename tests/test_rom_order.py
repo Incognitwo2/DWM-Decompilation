@@ -41,3 +41,48 @@ class RomOrderChecks(unittest.TestCase):
         self.assertEqual(len(actual), len(cases))
         for case, want, got in zip(cases, expected, actual):
             self.assertEqual(got, want, f'agility/action/random={case}')
+
+    def test_round_order_matches_original_sorter(self):
+        probe = Path(os.environ.get('DWM_COMBAT_PROBE', ROOT / 'target' / 'debug' / 'combat-probe'))
+        if not probe.exists():
+            self.skipTest('Run make check to build the native arithmetic probe')
+        rom = (ROOT / 'Dragon_Warrior_Monsters.gbc').read_bytes()
+        rng = random.Random(0x55C2)
+        cases = []
+        for n in range(9):
+            for _ in range(300):
+                # Small key ranges force ties; the tail is usually the cleared 0.
+                top = rng.choice((3, 8, 0x700))
+                keys = [(rng.randrange(top), actor) for actor in rng.sample(range(8), n)]
+                tail = rng.choice((0, 0, 0, rng.randrange(0x700)))
+                cases.append((tail, keys))
+        expected = [original_order(rom, tail, keys) for tail, keys in cases]
+        lines = ''.join(' '.join(map(str, [tail] + [x for pair in keys for x in pair])) + '\n'
+                        for tail, keys in cases)
+        run = subprocess.run([str(probe), '--round-order'], input=lines,
+                             capture_output=True, text=True, check=True)
+        actual = [[int(x) for x in line.split()] for line in run.stdout.splitlines()]
+        self.assertEqual(len(actual), len(cases))
+        for case, want, got in zip(cases, expected, actual):
+            self.assertEqual(got, want, f'tail/keys={case}')
+
+
+def original_order(rom, tail, keys):
+    """Run `$58:$55C2`-`$565B` on a table built as `$54D1`-`$5586` leaves it."""
+    cpu = LeafCpu(rom, 0x58)
+    for k in range(9):
+        cpu.mem[0xDB4C + k] = 0xFF
+        cpu.mem[0xDB79 + k] = 0xFF
+    for k, (key, actor) in enumerate(keys):
+        cpu.set_word(0xDB61 + 2 * k, key)
+        cpu.mem[0xDB4C + k] = actor
+    cpu.set_word(0xDB71, tail)
+    cpu.mem[0xDB82] = 0
+    cpu.stubs[0x5707] = lambda _: None
+    cpu.run(0x55C2, budget=40000)
+    order = []
+    for k in range(8):
+        if cpu.mem[0xDB79 + k] == 0xFF:
+            break
+        order.append(cpu.mem[0xDB79 + k])
+    return order

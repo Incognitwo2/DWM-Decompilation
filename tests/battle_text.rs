@@ -472,6 +472,9 @@ fn feeding_a_gang_uses_the_gang_lines() {
     g.start_formation(&[2, 2]);
     // A weak monster cannot knock the opponents out before they eat.
     g.party[0].stats.attack = 0;
+    // Nor can the opponents wipe the party out before the third treat.
+    g.party[0].hp = 999;
+    g.party[0].stats.hp = 999;
     g.scene = Scene::Battle;
     g.bag = vec![19, 22];
     g.return_scene = Scene::Battle;

@@ -526,7 +526,10 @@ this way goes to the ally with the lowest HP share (a native choice).
 `$C89A` << 8 for 16-bit rolls, as in the ROM. The binary seeds it from the OS
 and steps it once per frame, standing in for the ROM's idle stepping
 (`$00:$02DB`). Rolls with no ROM counterpart (native ranges and shuffles) use
-the same state.
+the same state. At the start of a round, draws come slot by slot as in
+`$58:$53CF`: the obedience byte, the action AI, the target and the tendency
+bytes. The turn keys follow, and the order comes from the ROM's bubble sort
+(`$58:$55C2`), which swaps equal keys on every comparison.
 
 **Running.** Any scripted fight (`$DA09` ≠ 0: bosses, masters and scripted
 battles) cannot be fled (`$51:$43C9`, `$50:$571E`, message `$F5`). Elsewhere

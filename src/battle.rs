@@ -1860,6 +1860,12 @@ impl Game {
         }
         self.select_opponent(current);
     }
+    /// `$00:$2F76`: alive and free of `$DB02 & $D0`, `$DB05 & $3F` and
+    /// `$DB07 & $C0` (sleep, paralysis, stuns, iron and the like).
+    fn rom_free(&self, w: Who) -> bool {
+        let s = self.rom_state_bytes(w);
+        self.who_hp(w) > 0 && s[0] & 0xd0 == 0 && s[3] & 0x3f == 0 && s[5] & 0xc0 == 0
+    }
     fn rom_state_bytes(&self, w: Who) -> [u8; 8] {
         let a = self.who_ailments(w);
         let wards = self.who_wards(w);
@@ -2033,8 +2039,10 @@ impl Game {
         let rng = &mut self.rng;
         let action = rules::ai_action(&input, &usable, &mut || rng.word());
         let living = self.living_opponents();
-        let foe = if living.is_empty() {
-            0
+        // `$58:$543D`: an incapacitated actor (`$2F76`) attacks without a
+        // target roll.
+        let foe = if living.is_empty() || !self.rom_free(Who::Party(i)) {
+            living.first().copied().unwrap_or(0)
         } else {
             living[usize::from(self.rng.byte()) % living.len()]
         };
@@ -2431,30 +2439,55 @@ impl Game {
         if self.first_round == 2 {
             self.battle_round = self.battle_round.saturating_add(1);
         }
-        for i in 0..self.party.len().min(3) {
-            if self.planned_actions[i].kind == ActionKind::Tactic {
-                self.planned_actions[i] = if self.party[i].hp > 0 {
-                    self.choose_party_tactic_action(i)
-                } else {
-                    PlannedAction::default()
-                };
-            }
-        }
-        let actions = self.planned_actions;
-        // `$58:$5478`: once each party command is fixed, `$5A40` and `$5BA1`
-        // roll its tendency flags. Enemy slots return early outside link play.
+        // `$50:$68FC`: a surprised side gets no command (`$DD13` ≠ 1) and no
+        // turn key, so it draws nothing this round.
+        let (party_acts, enemies_act) = match self.first_round {
+            0 => (true, false),
+            1 => (false, true),
+            _ => (true, true),
+        };
+        // `$58:$53DF`-`$5495` fixes the commands slot by slot (`$DB88` 0-7).
+        // Each slot draws in turn: the obedience byte (`$57:$7A16`, every
+        // monster that `$2F76` passes and is not confused), the action AI
+        // (`$7129`), the target (`$5498`, skipped for an incapacitated
+        // actor, which attacks) and, for party slots, the two tendency
+        // passes (`$5A40`/`$5BA1`).
+        let mut obey_bytes = [None; 3];
         let mut round_flags = [0u8; 3];
-        for (i, action) in actions.iter().enumerate().take(self.party.len()) {
-            let id = match action.kind {
-                ActionKind::Fight => 0x3a,
-                ActionKind::Skill => action.id,
-                _ => continue,
-            };
-            // A `$DB06 & $0C` (airborne) actor skips both passes.
-            if self.party[i].hp == 0 || self.party[i].wards.airborne() {
+        for i in 0..self.party.len().min(3) {
+            if !party_acts || self.party[i].hp == 0 {
+                if self.planned_actions[i].kind == ActionKind::Tactic {
+                    self.planned_actions[i] = PlannedAction::default();
+                }
                 continue;
             }
+            let free = self.rom_free(Who::Party(i));
+            if free && !self.party[i].ailments.has(Ailments::CONFUSED) {
+                obey_bytes[i] = Some(self.rng.byte());
+            }
+            if self.planned_actions[i].kind == ActionKind::Tactic {
+                self.planned_actions[i] = self.choose_party_tactic_action(i);
+            }
+            let action = self.planned_actions[i];
+            if !free
+                || matches!(
+                    action.kind,
+                    ActionKind::None | ActionKind::Run | ActionKind::Item
+                )
+            {
+                continue;
+            }
+            // Each pass draws (`$5C3E`) before it tests `$DB06 & $0C`, so an
+            // airborne actor spends both bytes and keeps no flags.
             let (first, second) = (self.rng.byte(), self.rng.byte());
+            if self.party[i].wards.airborne() {
+                continue;
+            }
+            let id = if action.kind == ActionKind::Skill {
+                action.id
+            } else {
+                0x3a
+            };
             round_flags[i] = rules::round_tendency_flags(
                 id,
                 self.party[i].tendencies,
@@ -2464,6 +2497,7 @@ impl Game {
                 second,
             );
         }
+        let actions = self.planned_actions;
         self.party_round_flags = round_flags;
         // `$DCED`: each opponent fixes its target with its action
         // (`$58:$441B`), before anyone acts.
@@ -2472,16 +2506,29 @@ impl Game {
         let living_party: Vec<usize> = (0..self.party.len())
             .filter(|&i| self.party[i].hp > 0)
             .collect();
-        for slot in self.living_opponents() {
+        let acting_opponents = if enemies_act {
+            self.living_opponents()
+        } else {
+            vec![]
+        };
+        for &slot in &acting_opponents {
             self.select_opponent(slot);
+            let free = self.rom_free(Who::Enemy(slot));
+            if free && !self.enemy_ailments.has(Ailments::CONFUSED) {
+                // Opponents' WLD (`$DC23`) stays below `$15`: they always obey.
+                self.rng.byte();
+            }
             enemy_skills[slot] = self.choose_enemy_skill();
-            if !living_party.is_empty() {
+            if free && !living_party.is_empty() {
                 enemy_targets[slot] = self.choose_enemy_target(&living_party);
+            } else if let Some(&first) = living_party.first() {
+                enemy_targets[slot] = first;
             }
         }
+        // `$58:$5504` draws a key for each slot with a command, in slot order.
         let mut keys = vec![];
         for (i, action) in actions.iter().enumerate().take(self.party.len()) {
-            if self.party[i].hp == 0 || action.kind == ActionKind::None {
+            if !party_acts || self.party[i].hp == 0 || action.kind == ActionKind::None {
                 continue;
             }
             let id = if self.party[i].wards.airborne() {
@@ -2494,41 +2541,37 @@ impl Game {
             let word = self.rng.word();
             keys.push((
                 rules::turn_order_key(self.party[i].agility() as u16, id, word),
-                i,
+                i as u8,
             ));
         }
-        // `$58:$5504` walks slots 0-7: the hero (slot 3) has no AGL
-        // (`$DC09` stays 0, clamped to 1 by `$5662`), so its item keys at 2.
-        if self.hero_action.kind == ActionKind::Item {
+        // The hero (slot 3) has no AGL (`$DC09` stays 0, clamped to 1 by
+        // `$5662`), so its item keys at 2.
+        if party_acts && self.hero_action.kind == ActionKind::Item {
             let word = self.rng.word();
             keys.push((
                 rules::turn_order_key(0, 0xaf + self.hero_action.id, word),
                 3,
             ));
         }
-        for slot in self.living_opponents() {
+        for &slot in &acting_opponents {
             self.select_opponent(slot);
             let skill = enemy_skills[slot];
             let word = self.rng.word();
             keys.push((
                 rules::turn_order_key(self.enemy_agility() as u16, skill.unwrap_or(0x3a), word),
-                4 + slot,
+                4 + slot as u8,
             ));
         }
-        // `$50:$68FC`: a surprised side sits out the opening round.
-        match std::mem::replace(&mut self.first_round, 2) {
-            0 => keys.retain(|&(_, actor)| actor < 4),
-            1 => keys.retain(|&(_, actor)| actor >= 4),
-            _ => {}
-        }
-        keys.sort_by_key(|a| std::cmp::Reverse(a.0));
+        self.first_round = 2;
+        // `$DB71` past the key table is never written while it holds 0.
+        let order = rules::round_order(&keys, 0);
         self.last_round_order.clear();
         self.resolving_round = true;
         let mut summary = String::new();
         let mut ended = false;
         self.battle_anim.clear();
         self.age_battle_round();
-        for (_, actor) in keys {
+        for actor in order.into_iter().map(usize::from) {
             if actor < 3 && self.party[actor].hp == 0 {
                 continue;
             }
@@ -2639,8 +2682,9 @@ impl Game {
                     // takes `$7F5F`'s action: Attack, Defence or Daze.
                     let mut action = action;
                     let mut ignored = String::new();
-                    if !airborne && matches!(action.kind, ActionKind::Fight | ActionKind::Skill) {
-                        let byte = self.rng.byte();
+                    if let Some(byte) = obey_bytes[actor].filter(|_| {
+                        !airborne && matches!(action.kind, ActionKind::Fight | ActionKind::Skill)
+                    }) {
                         let m = &self.party[actor];
                         if rules::disobeys(m.wild, m.tendencies, usize::from(m.tactic), byte) {
                             let name = upper(m.display_name());

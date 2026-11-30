@@ -260,6 +260,38 @@ pub fn turn_order_key(agility: u16, action: usize, word: u16) -> u16 {
     }
     key as u16
 }
+/// `$58:$55C2`-`$565B`: the round's acting order from `(key, actor)` pairs in
+/// slot order (at most eight). A bubble sort: pass `d` = 8 down to 1 visits
+/// the pairs `(e, e+1)` for `e` below `d`, swapping both the keys (`$DB61`) and
+/// the actors (`$DB4C`) unless the later key is lower, so equal keys trade
+/// places on every comparison. The first pass's last pair reads one entry
+/// past the cleared table: key `tail` at `$DB71` (no other code uses it) with
+/// actor `$DB54` = `$FF`.
+/// The order is copied to `$DB79` up to the first `$FF`.
+pub fn round_order(keys: &[(u16, u8)], tail: u16) -> Vec<u8> {
+    assert!(keys.len() <= 8);
+    let mut key = [0u16; 9];
+    let mut actor = [0xffu8; 9];
+    for (k, &(value, who)) in keys.iter().enumerate() {
+        key[k] = value;
+        actor[k] = who;
+    }
+    key[8] = tail;
+    for d in (1..=8).rev() {
+        for e in 0..d {
+            // `$2F45`: carry (no swap) when the later key is lower.
+            if key[e + 1] >= key[e] {
+                key.swap(e, e + 1);
+                actor.swap(e, e + 1);
+            }
+        }
+    }
+    actor[..8]
+        .iter()
+        .take_while(|&&a| a != 0xff)
+        .copied()
+        .collect()
+}
 /// Tendency group order used by the per-slot battle arrays: physical
 /// (`$DC44`), status (`$DC4C`), support (`$DC54`) and dodge/cry (`$DC5C`).
 pub const TENDENCY_PHYSICAL: usize = 0;
