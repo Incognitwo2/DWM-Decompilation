@@ -932,6 +932,53 @@ impl Canvas<'_> {
             }
         }
     }
+    /// `$01:$5FA0`: each `D793` record not yet taken, and a taken chest while
+    /// its countdown is odd, as a 16×16 object (`$04:$402C`: tiles +0..3
+    /// top-left, top-right, bottom-left, bottom-right).
+    fn floor_objects(&mut self, g: &Game, vx: i32, vy: i32) {
+        let mut records = g.floor_objects();
+        if records.is_empty() {
+            // Saves from before the port kept `D793`.
+            records = g
+                .floor_items
+                .iter()
+                .map(|i| [0, i.item as u8, i.x as u8, i.y as u8])
+                .collect();
+        }
+        for [kind, sub_kind, x, y] in records {
+            let taken = kind & 0x80 != 0;
+            if taken && (kind & 0x78 == 0 || sub_kind & 1 == 0) {
+                continue;
+            }
+            // Without the story, gold is not placed (see `build_dungeon_floor`).
+            if !taken && sub_kind == 0 && kind & 0x7f < 8 && !g.story.enabled {
+                continue;
+            }
+            let mut icon = usize::from(kind & 0x7f);
+            if icon < 8 {
+                icon = usize::from(ROM_FLOOR_OBJECT_ICON[usize::from(sub_kind)]) & 0x7f;
+            }
+            let tile = usize::from(ROM_FLOOR_OBJECT_TILE[icon]);
+            let palette = ROM_FLOOR_OBJECT_PALETTE[icon] & 7;
+            let (px, py) = (i32::from(x) * 16 - vx, i32::from(y) * 16 - vy);
+            for (k, (dx, dy)) in [(0, 0), (8, 0), (0, 8), (8, 8)].into_iter().enumerate() {
+                let Some(pattern) =
+                    ROM_FLOOR_OBJECT_TILES.get((tile + k) * 16..(tile + k + 1) * 16)
+                else {
+                    continue;
+                };
+                let indices: Vec<u8> = (0..64)
+                    .map(|p| {
+                        let (row, bit) = (p / 8 * 2, 7 - p % 8);
+                        let c = (pattern[row] >> bit) & 1 | ((pattern[row + 1] >> bit) & 1) << 1;
+                        if c == 0 { 255 } else { palette * 4 + c }
+                    })
+                    .collect();
+                let colors = &ROM_OBJECT_COLORS;
+                self.indexed_bitmap((px + dx, py + dy), (8, 8), &indices, colors, self.4, false);
+            }
+        }
+    }
     fn rom_dungeon(&mut self, g: &Game) {
         let cells = g.rom_maze_cells.unwrap();
         let tiles = ROM_MAZE_TILESETS[g.floor_terrain()];
@@ -963,10 +1010,7 @@ impl Canvas<'_> {
                 self.fill(x as i32, y as i32, 1, 1, Color(c[0], c[1], c[2]));
             }
         }
-        for item in &g.floor_items {
-            // ROM prop sheet, plain item bag; pickup behavior remains native.
-            self.rom_sprite(item.x * 16 - vx, item.y * 16 - vy, 0x3a, 0, false, false);
-        }
+        self.floor_objects(g, vx, vy);
         if let Some(npc) = g.gate_npc() {
             // $06:$4AA1 poses: down 0, sideways 2 (left mirrored), up 4.
             let walk = npc.walking && g.story.get(0xc8a6) & 8 != 0;

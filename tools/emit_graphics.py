@@ -118,6 +118,17 @@ def emit(rom, destination):
     for name,address,count in [('ROM_OBJECT_COLORS',0x5615,32),('ROM_UI_COLORS',0x5655,4)]:
         colors=palette(rom,address,count)
         out.append(f'pub static {name}: [[u8;3];{count}] = ['+','.join('['+','.join(map(str,c))+']' for c in colors)+'];')
+    # Maze floor objects ($01:$5FC1): $16:$6002 loads $2E:$15-$1C at OBJ
+    # tiles $50-$6F and $01:$4429 loads $2E:$1D (chests) at $18-$1F. A kind
+    # below 8 picks its icon by sub-kind ($60B7, a 16-bit offset); the icon
+    # selects the tile ($6037) and CGB OBJ palette ($6077).
+    tiles=bytearray(0x70*16)
+    tiles[0x180:0x200]=decode_stream(rom,0x2e,0x1d)
+    for i in range(8):
+        tiles[0x500+0x40*i:0x540+0x40*i]=decode_stream(rom,0x2e,0x15+i)
+    out.append('pub static ROM_FLOOR_OBJECT_TILES: &[u8] = '+asset('floor-object-tiles.2bpp',bytes(tiles))+';')
+    for name,address,count in [('ROM_FLOOR_OBJECT_TILE',0x6037,128),('ROM_FLOOR_OBJECT_PALETTE',0x6077,128),('ROM_FLOOR_OBJECT_ICON',0x60b7,256)]:
+        out.append(f'pub static {name}: [u8;{count}] = {list(rom[address:address+count])};')
     out.append('pub static ROM_STARRY_SKY: &[u8] = '+asset('starry-sky.rgb',starry_sky(rom))+';')
     # Map $70 holds the gate NPC talk scripts ($06:$6197 sets D8D3=$70 in mazes).
     emit_story(rom,destination,MAPS+[(0x70,"TRAVELERS' GATE")])

@@ -208,6 +208,7 @@ impl Game {
         }
         if self.scene == Scene::Dungeon {
             self.tick_gate_npc();
+            self.tick_floor_objects();
         }
         if self
             .walking

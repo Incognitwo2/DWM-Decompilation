@@ -86,6 +86,19 @@ impl Game {
         }
         empty
     }
+    /// `$01:$5FC5`–`$5FDC`: a taken chest (bit 7 with kind bits `$78`) counts
+    /// its sub-kind down from `$20` each frame, unless `C8EB` bit 0 or 6
+    /// pauses it; the renderer shows it while the count is odd.
+    pub fn tick_floor_objects(&mut self) {
+        if self.story.get(0xc969) == 0 || self.story.get(0xc8eb) & 0x41 != 0 {
+            return;
+        }
+        for (i, [kind, sub_kind, ..]) in self.floor_objects().into_iter().enumerate() {
+            if kind & 0x80 != 0 && kind & 0x78 != 0 && sub_kind != 0 {
+                self.story.set(0xd794 + i as u16 * 4, sub_kind - 1);
+            }
+        }
+    }
     /// Records a maze floor in the ROM's WRAM layout.
     pub fn store_maze_floor(&mut self, floor: &MazeFloor) {
         self.story.set(0xc93f, floor.shape);
