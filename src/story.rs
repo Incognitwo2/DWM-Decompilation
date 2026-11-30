@@ -432,6 +432,10 @@ impl Game {
     /// One VBlank: the game's frame, then the field text window (`$06:$6034`
     /// runs after the script runner in the field loop, `$01:$4E0B`).
     pub fn tick_story(&mut self) {
+        // Any way out of a battle leaves the called monster behind.
+        if self.called_guest && !self.in_battle() {
+            self.dismiss_guest();
+        }
         // ROM0 `$045C`: the previous frame's handler still runs (a fade step,
         // a staff roll page), so this VBlank only steps the music (`$3473`).
         // Nothing reads the joypad (`$12EE`), so a press waits for the next

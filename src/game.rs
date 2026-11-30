@@ -210,7 +210,9 @@ pub const ST_AIRBORNE: u32 = 1 << 21;
 pub const ST_LANDING: u32 = 1 << 22;
 /// `$DB07` bit 4: LifeSong's second turn, aged from [`ST_SINGING`].
 pub const ST_SONG_TURN: u32 = 1 << 23;
-pub const ST_ALL: u32 = (1 << 24) - 1;
+/// An opponent another opponent's Call brought in (the ROM's slot 7).
+pub const ST_SUMMONED: u32 = 1 << 24;
+pub const ST_ALL: u32 = (1 << 25) - 1;
 impl Wards {
     pub fn has(self, state: u32) -> bool {
         self.states & state != 0
@@ -627,6 +629,10 @@ pub struct Game {
     /// `$DB76`: rounds begun this battle; a surprise opening round is 0.
     pub battle_round: u8,
     pub planned_actions: [PlannedAction; 3],
+    /// A party Call's monster (`$52:$6648`, battle slot 3) rides as the last
+    /// `party` entry until the battle ends or a dispel sends it away. It takes
+    /// no orders, gains nothing and is never saved.
+    pub called_guest: bool,
     /// The hero's item (`$50:$4FBB`, battle slot 3), taken in its own turn.
     pub hero_action: PlannedAction,
     /// The party target an opponent fixed with its action (`$DCED`), taken
@@ -735,6 +741,7 @@ impl Default for Game {
             round_acted: 0,
             battle_round: 0,
             planned_actions: [PlannedAction::default(); 3],
+            called_guest: false,
             hero_action: PlannedAction::default(),
             planned_enemy_target: None,
             acting_flags: 0,
@@ -1138,6 +1145,9 @@ impl Game {
             self.return_scene = Scene::Battle;
             return;
         }
+        // The called monster leaves with the battle: no experience, no
+        // tendency write-back.
+        self.dismiss_guest();
         // `$51:$4B18–$4B2E`: the battle write-back raises each surviving
         // member's evasion tendency by one, saturating at `$FF`, when
         // `$DB55` holds the victory outcome 0 (`$50:$6CBE`); an escape leaves

@@ -2609,7 +2609,7 @@ impl Game {
     /// The target byte a party command leaves in `$DCED`: an ally for the
     /// ally-side skills, otherwise the selected opponent.
     fn party_planned_target(&self, i: usize) -> Who {
-        let action = self.planned_actions[i];
+        let action = self.planned_actions.get(i).copied().unwrap_or_default();
         if action.kind == ActionKind::Skill
             && action.id < SKILLS.len()
             && matches!(SKILLS[action.id].target_mode, 0x21 | 0x22 | 0x41)
@@ -2666,10 +2666,14 @@ impl Game {
         // takes `$7F5F`'s own action there under any tactic (`$6F1F` →
         // `$6F64`), so that action rolls the tendencies and keys the turn.
         // Only the ordered group's tendency differs by tactic (`$78D4`).
-        let mut own_actions: [Option<usize>; 3] = [None; 3];
-        let mut tactic_driven = [false; 3];
-        let mut round_flags = [0u8; 3];
+        let mut own_actions: [Option<usize>; 4] = [None; 4];
+        let mut tactic_driven = [false; 4];
+        let mut round_flags = [0u8; 4];
+        let guest = self.guest_index();
         for i in 0..self.party.len().min(3) {
+            if Some(i) == guest {
+                continue;
+            }
             if !party_acts || self.party[i].hp == 0 {
                 if self.planned_actions[i].kind == ActionKind::Tactic {
                     self.planned_actions[i] = PlannedAction::default();
@@ -2737,14 +2741,33 @@ impl Game {
                 second,
             );
         }
-        let actions = self.planned_actions;
-        self.party_round_flags = round_flags;
+        let mut actions = [PlannedAction::default(); 4];
+        actions[..3].copy_from_slice(&self.planned_actions);
+        // The called monster (slot 3, `$DD03` = `$FF`) draws no obedience
+        // byte and no tendency passes: the action AI picks its command.
+        // Native: the party target AI (`$58:$41E9`) and the AI's `$57:$7A95`
+        // draws are not ported, as for tactic-driven members.
+        if let Some(g) = guest {
+            actions[g] = if party_acts && self.party[g].hp > 0 && self.rom_free(Who::Party(g)) {
+                self.party_tactic_action(g, false)
+            } else if party_acts && self.party[g].hp > 0 {
+                PlannedAction {
+                    kind: ActionKind::Fight,
+                    id: 255,
+                    target: g,
+                }
+            } else {
+                PlannedAction::default()
+            };
+        }
+        self.party_round_flags = round_flags[..3].try_into().unwrap();
         // `$DCED`: each opponent fixes its target with its action
         // (`$58:$5498`), before anyone acts.
         let mut enemy_skills = [None; 3];
         let mut enemy_targets = [0; 3];
+        // Opponents never pick the called monster as a single target.
         let living_party: Vec<usize> = (0..self.party.len())
-            .filter(|&i| self.party[i].hp > 0)
+            .filter(|&i| self.party[i].hp > 0 && Some(i) != guest)
             .collect();
         let acting_opponents = if enemies_act {
             self.living_opponents()
@@ -2765,8 +2788,14 @@ impl Game {
             }
         }
         // `$58:$5504` draws a key for each slot with a command, in slot order.
+        // Slot 3, the called monster, keys after the party slots.
         let mut keys = vec![];
-        for (i, action) in actions.iter().enumerate().take(self.party.len()) {
+        let slots: Vec<usize> = (0..self.party.len())
+            .filter(|&i| Some(i) != guest)
+            .chain(guest)
+            .collect();
+        for i in slots {
+            let action = actions[i];
             if !party_acts || self.party[i].hp == 0 || action.kind == ActionKind::None {
                 continue;
             }
@@ -2811,25 +2840,18 @@ impl Game {
         let mut summary = String::new();
         let mut ended = false;
         self.battle_anim.clear();
-        for (turn, actor) in order
-            .into_iter()
-            .map(|a| {
-                if a == rules::HERO_ACTOR {
-                    3
-                } else {
-                    usize::from(a)
-                }
-            })
-            .enumerate()
-        {
+        for (turn, actor) in order.into_iter().map(usize::from).enumerate() {
             self.round_turn = turn;
-            if actor < 3 && self.party[actor].hp == 0 {
+            let hero = actor == usize::from(rules::HERO_ACTOR);
+            // A dispel may have sent the called monster away mid-round.
+            if actor < 4 && self.party.get(actor).is_none_or(|m| m.hp == 0) {
                 continue;
             }
-            self.last_round_order.push(actor);
+            // The hero's item turn is recorded as battle slot 3.
+            self.last_round_order.push(if hero { 3 } else { actor });
             self.scene = Scene::Battle;
             self.return_scene = Scene::Battle;
-            if actor == 3 {
+            if hero {
                 let action = std::mem::take(&mut self.hero_action);
                 let (party_hp, foe_hp) = self.battle_hp_snapshot();
                 self.battle_message.clear();
@@ -3061,12 +3083,13 @@ impl Game {
         self.planned_actions = [PlannedAction::default(); 3];
         self.hero_action = PlannedAction::default();
         self.party_round_flags = [0; 3];
-        self.round_acted = 0;
+        // The called monster takes no orders: the menus pass it by.
+        self.round_acted = self.guest_index().map_or(0, |g| 1 << g);
         self.in_skill_menu = false;
         self.in_target_menu = false;
         if !ended {
             self.return_scene = Scene::Battle;
-            if let Some(i) = self.party.iter().position(|m| m.hp > 0) {
+            if let Some(i) = (0..self.members()).find(|&i| self.party[i].hp > 0) {
                 self.active_index = i;
             }
         } else if self.scene == Scene::Farm {
@@ -3186,11 +3209,9 @@ impl Game {
         finish_round: bool,
         planned: Option<Option<usize>>,
     ) {
-        let living: Vec<_> = self
-            .party
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| (m.hp > 0).then_some(i))
+        // The called monster is never an opponent's single target.
+        let living: Vec<_> = (0..self.members())
+            .filter(|&i| self.party[i].hp > 0)
             .collect();
         if living.is_empty() {
             self.retreat(result);
@@ -3550,11 +3571,12 @@ impl Game {
             self.finish_battle_round(result);
         } else if self.enemy_hp == 0 {
             self.complete_win(result);
-        } else if !self.party.iter().any(|m| m.hp > 0) {
+        } else if !self.party[..self.members()].iter().any(|m| m.hp > 0) {
             self.retreat(result);
         }
     }
     fn retreat(&mut self, result: &mut String) {
+        self.dismiss_guest();
         if self.finish_master_battle_loss(result) {
             return;
         }
@@ -3600,9 +3622,10 @@ impl Game {
     /// round end: a party whose members are all fainted or paralyzed loses
     /// (`$BA`). Enemy paralysis only counts in link play.
     pub fn paralysis_defeat(&mut self, result: &mut String) -> bool {
-        if self.party.iter().any(|m| m.hp > 0)
-            && self
-                .party
+        // Native: the called monster does not hold the line alone.
+        let members = &self.party[..self.members()];
+        if members.iter().any(|m| m.hp > 0)
+            && members
                 .iter()
                 .all(|m| m.hp == 0 || m.ailments.has(Ailments::PARALYZED))
         {
@@ -3668,7 +3691,7 @@ impl Game {
         if self.paralysis_defeat(result) {
             return;
         }
-        if let Some(i) = self.party.iter().position(|m| m.hp > 0) {
+        if let Some(i) = (0..self.members()).find(|&i| self.party[i].hp > 0) {
             self.active_index = i;
         } else {
             self.retreat(result);
@@ -3789,7 +3812,7 @@ impl Game {
                     .all(|&s| rules::escape_holds(self.rom_state_bytes(Who::Enemy(s))));
                 let best = |levels: Vec<i32>| levels.into_iter().max().unwrap_or(0);
                 let party_level = best(
-                    (0..self.party.len().min(3))
+                    (0..self.members().min(3))
                         .filter(|&i| self.party[i].hp > 0)
                         .map(|i| self.party[i].level)
                         .collect(),
@@ -3811,6 +3834,7 @@ impl Game {
                     party_level,
                     foe_level,
                 ) {
+                    self.dismiss_guest();
                     self.battle_message = result;
                     self.scene = Scene::Message;
                     self.return_scene = self.gate_field_scene();

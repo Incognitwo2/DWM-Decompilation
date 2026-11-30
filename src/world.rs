@@ -140,6 +140,7 @@ impl Game {
         self.open_encounter(true);
     }
     pub fn start_battle(&mut self, forced: Option<usize>, boss: bool) {
+        self.dismiss_guest();
         self.story.set(0xf7f0, 0);
         self.story.set(0xf7f1, 0);
         self.story.set(0xf7f2, 0);

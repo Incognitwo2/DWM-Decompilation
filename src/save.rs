@@ -57,6 +57,13 @@ impl Game {
             || self.scene == Scene::Message && self.return_scene == Scene::Dungeon
     }
     pub fn encode_save(&self) -> String {
+        // The called monster is never saved: a resumed battle goes on without it.
+        if self.called_guest {
+            let mut copy = self.clone();
+            copy.dismiss_guest();
+            copy.round_acted &= (1 << copy.party.len()) - 1;
+            return copy.encode_save();
+        }
         let battle = self.in_battle();
         let roster: Vec<_> = self.party.iter().chain(&self.reserve).collect();
         let extended_legacy =

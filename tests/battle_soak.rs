@@ -13,8 +13,14 @@ fn specials() -> Vec<usize> {
 
 fn check_bounds(g: &Game, context: &str) {
     for (i, m) in g.party.iter().enumerate() {
+        // BazooCall's monster starts at 700 HP of 444 (`$51:$512D`).
+        let max = if g.guest_index() == Some(i) {
+            m.hp.max(m.stats.hp)
+        } else {
+            m.stats.hp
+        };
         assert!(
-            (0..=m.stats.hp).contains(&m.hp),
+            (0..=max).contains(&m.hp),
             "{context}: party {i} hp {}",
             m.hp
         );

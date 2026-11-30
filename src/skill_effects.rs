@@ -257,6 +257,46 @@ impl Game {
             self.who_db05(w),
         )
     }
+    /// The party Call's monster ([`Game::called_guest`]): the last entry.
+    pub fn guest_index(&self) -> Option<usize> {
+        (self.called_guest && !self.party.is_empty()).then(|| self.party.len() - 1)
+    }
+    /// The party without the called monster.
+    pub fn members(&self) -> usize {
+        self.party.len() - usize::from(self.guest_index().is_some())
+    }
+    /// `$52:$6648` → `$51` entries 5-8 build the called monster in the
+    /// caller's slot 3 from fixed values: enemy rows 344-347's stats and
+    /// skills, every tendency `$FA` (`$DC44`) and `$DD03` = `$FF`, so it
+    /// takes no orders. BazooCall writes 700 HP but 444 max HP (`$51:$512D`).
+    fn call_guest(&mut self, row: usize) {
+        self.dismiss_guest();
+        let mut guest = PartyMonster::from_enemy(row);
+        guest.tendencies = [0xfa; 4];
+        guest.wild = 0;
+        if species(guest.species).name == "Bazoo" {
+            guest.stats.hp = 444;
+        }
+        guest.reset_battle();
+        guest.battle_defense = -1;
+        guest.battle_agility = -1;
+        self.party.push(guest);
+        self.called_guest = true;
+        // It joins after the round's orders and keys (`$DD13` stays 0), so
+        // it first acts in the next round.
+        self.round_acted |= 1 << (self.party.len() - 1);
+    }
+    /// Sends the called monster away: a dispel (`$53:$650C`) or the end of
+    /// the battle.
+    pub fn dismiss_guest(&mut self) {
+        if self.guest_index().is_some() {
+            self.party.pop();
+        }
+        self.called_guest = false;
+        let last = self.party.len().saturating_sub(1);
+        self.active_index = self.active_index.min(last);
+        self.party_choice = self.party_choice.min(last);
+    }
     /// Living battlers on `w`'s side, including `w`.
     pub fn allies_of(&self, w: Who) -> Vec<Who> {
         match w {
@@ -443,11 +483,10 @@ impl Game {
                 Enemy(_) => Enemy(usize::from(cover - 1)),
             };
             if coverer != target && self.allies_of(target).contains(&coverer) {
-                result.push_str(&format!(
-                    " {} PROTECTS {}!",
-                    self.who_name(coverer),
-                    self.who_name(target)
-                ));
+                // `$53:$5531`: `$80` with the coverer in `C180`, the target in `C190`.
+                let (coverer_name, target_name) = (self.who_name(coverer), self.who_name(target));
+                result.push(' ');
+                result.push_str(&rom_text(0x80, &coverer_name, &target_name, ""));
                 target = coverer;
             }
         }
@@ -610,24 +649,74 @@ impl Game {
         self.set_who_ailments(w, Ailments::NONE);
         result.push_str(&rom_line(0x9e, &self.who_name(w)));
     }
-    /// DeMagic (`$53:$60B3`): clear the masked state bits of one battler.
-    fn dispel(&mut self, w: Who, result: &mut String, quiet: bool) {
-        let wards = self.who_wards(w);
-        if wards.has(ST_TRANSFORMED) {
-            let base = self.who_base(w);
-            self.set_who_defense_agility(w, base.defense, base.agility);
-            if !quiet {
-                result.push_str(&rom_line(0xad, &self.who_name(w)));
+    /// `$53:$60B3` (DeMagic, ThickFog, FILTHZONE): from `first` to slot 2 of
+    /// its side, then that side's slot 3. ThickFog and FILTHZONE go on with
+    /// the caster's side from slot 0 (`$620B`), its own called monster
+    /// included. Slots before `first` keep their states.
+    fn dispel_sweep(&mut self, actor: Who, first: Who, both_sides: bool, result: &mut String) {
+        let mut sides = vec![first];
+        if both_sides && Self::opposed(actor, first) {
+            sides.push(match actor {
+                Party(_) => Party(0),
+                Enemy(_) => Enemy(0),
+            });
+        }
+        for (pass, side) in sides.into_iter().enumerate() {
+            let from = if pass == 0 {
+                match side {
+                    Party(i) | Enemy(i) => i,
+                }
+            } else {
+                0
+            };
+            let slots: Vec<Who> = match side {
+                Party(_) => (from..self.members().min(3)).map(Party).collect(),
+                Enemy(_) => (from..self.opponent_count().min(3))
+                    .filter(|&k| !self.opponent(k).wards.has(ST_SUMMONED))
+                    .map(Enemy)
+                    .collect(),
+            };
+            // `$60C9`: an empty or fainted slot (`$2FA5`) is passed over.
+            for w in slots {
+                if self.who_hp(w) > 0 {
+                    self.dispel(w, result);
+                }
+            }
+            // `$61E3`: the side's called monster leaves (`$650C`, `$D8`).
+            let called = match side {
+                Party(_) => self.guest_index().map(Party),
+                Enemy(_) => (0..self.opponent_count())
+                    .find(|&k| {
+                        let o = self.opponent(k);
+                        o.hp > 0 && o.wards.has(ST_SUMMONED)
+                    })
+                    .map(Enemy),
+            };
+            if let Some(w) = called {
+                result.push_str(&rom_line(0xd8, &self.who_name(w)));
+                match w {
+                    Party(_) => self.dismiss_guest(),
+                    Enemy(_) => {
+                        self.update_wards(w, |x| x.states |= ST_FLED);
+                        self.set_who_hp(w, 0);
+                    }
+                }
             }
         }
-        if wards.barrier && !quiet {
-            result.push_str(&rom_line(0xde, ""));
-        }
+    }
+    /// One battler of [`Self::dispel_sweep`] (`$60DD`-`$617E`): the masks
+    /// `DB03 & $30`, `DB04 & $C8`, `DB05 & $3F`, `DB07 & $33`, `DB08 & $3D`
+    /// and `DB09` bit 2, then `$AC`; TailWind (`DB04` bits 7, 6, 3) ends with
+    /// `$D9`; a transformed monster returns with `$AD`. DEF and AGL go back
+    /// to base either way (`$626B`, `$647C`).
+    fn dispel(&mut self, w: Who, result: &mut String) {
+        let wards = self.who_wards(w);
         self.update_wards(w, |x| {
             x.barrier = false;
             x.magic_wall = false;
             x.twin = false;
             x.iron = 0;
+            x.guard &= !4;
             x.states &= !(ST_TAKE_MAGIC
                 | ST_BOUNCE
                 | ST_MAGIC_BACK
@@ -637,12 +726,20 @@ impl Game {
                 | ST_SIDE_STEP
                 | ST_SUCK_ALL
                 | ST_TRANSFORMED
+                | ST_ULTRA_DOWN
                 | ST_POWER);
         });
         // `$53:$60EB`: `DB03 & $30` lifts StopSpell.
         self.update_ailments(w, |a| a.clear(Ailments::STOP_SPELL));
-        if !quiet {
-            result.push_str(&rom_line(0xac, &self.who_name(w)));
+        result.push_str(&rom_line(0xac, &self.who_name(w)));
+        if wards.has(ST_TAIL_WIND) {
+            self.update_wards(w, |x| x.states &= !ST_TAIL_WIND);
+            result.push_str(&rom_line(0xd9, ""));
+        }
+        let base = self.who_base(w);
+        self.set_who_defense_agility(w, base.defense, base.agility);
+        if wards.has(ST_TRANSFORMED) {
+            result.push_str(&rom_line(0xad, &self.who_name(w)));
         }
     }
     /// Sets a state bit; `message` is the result line, `None` when the
@@ -1055,15 +1152,16 @@ impl Game {
             }
             0x80 => {
                 if let Some(t) = single_foe(self) {
-                    self.dispel(t, result, false);
+                    self.dispel_sweep(actor, t, false, result);
                 }
             }
+            // The sweep starts at the foe side's first slot.
             0x83 | 0xa5 => {
-                let mut all = self.allies_of(actor);
-                all.extend(foes);
-                for w in all {
-                    self.dispel(w, result, true);
-                }
+                let first = match actor {
+                    Party(_) => Enemy(0),
+                    Enemy(_) => Party(0),
+                };
+                self.dispel_sweep(actor, first, true, result);
             }
             0x81 => {
                 for w in self.allies_of(actor) {
@@ -1175,18 +1273,13 @@ impl Game {
                 };
                 result.push_str(&rom_line(0xaf, &upper(name)));
                 match actor {
-                    Enemy(_) if self.add_opponent(row) => {}
-                    _ => {
-                        // Native approximation: a called ally strikes every foe once.
-                        let attack = ENEMIES[row].stats.attack;
-                        for t in self.foes_of(actor) {
-                            let (defense, _) = self.who_defense_agility(t);
-                            let word = self.rng.word();
-                            let amount = rules::physical_damage(attack, defense, word, false);
-                            self.damage(t, amount, result);
+                    Enemy(_) => {
+                        if self.add_opponent(row) {
+                            let slot = self.opponent_count() - 1;
+                            self.update_wards(Enemy(slot), |w| w.states |= ST_SUMMONED);
                         }
-                        result.push_str(&rom_line(0xd8, &upper(name)));
                     }
+                    Party(_) => self.call_guest(row),
                 }
             }
             0x66 => {
@@ -1332,6 +1425,7 @@ impl Game {
         self.update_wards(actor, |w| w.states |= ST_FLED);
         self.set_who_hp(actor, 0);
         if !others && !self.special_battle() {
+            self.dismiss_guest();
             self.scene = Scene::Message;
             self.return_scene = self.gate_field_scene();
         }

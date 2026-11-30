@@ -1231,18 +1231,44 @@ Implemented from static reading, without an executed oracle yet:
   - UltraDown applies once (`$DB08` bit 7). `$DD72` is taken to be base DEF.
   - OddDance/RobMagic/RobDance move min(level/4 + 5, MP) (`$5D7A`, read).
 - **Dispels and cures:**
-  - DeMagic clears the `$60B3` masks: twin, seals, TakeMagic, Bounce, Barrier,
-    MagicBack, MagicWall, EerieLite, iron, SideStep, SuckAll and Transform
-    (which restores DEF/AGL), plus StopSpell. Beserker, Imitate, Cover and
-    Dodge survive.
-  - ThickFog and FILTHZONE dispel every battler.
+  - DeMagic, ThickFog and FILTHZONE share `$53:$60B3`. Per battler
+    (`$60DD`) it applies `DB03 & $30`, `DB04 & $C8`, `DB05 & $3F`,
+    `DB07 & $33`, `DB08 & $3D` and clears `DB09` bit 2. That drops twin,
+    seals, TakeMagic, Bounce, Barrier, MagicBack, MagicWall, EerieLite, iron,
+    SideStep, SuckAll, UltraDown, Transform, BladeD and StopSpell. It then
+    prints `$AC` whether or not anything was lifted. TailWind ends with `$D9`
+    (`$6132`) and a transformed monster returns with `$AD` (`$6152`). DEF and
+    AGL go back to base either way (`$626B`/`$647C`). Beserker, Imitate,
+    Cover and Dodge survive.
+  - The sweep starts at the target's slot and runs to slot 2 (`$61C2`), so
+    DeMagic on the second opponent spares the first. That side's called
+    monster (slot 3) then leaves (`$61E3` → `$650C`, `$D8`). ThickFog and
+    FILTHZONE go on with the caster's side from slot 0 (`$620B`), including
+    the caster's own called monster.
+    `tests/party_call.rs` replays the sweeps traced on the cartridge.
   - Surge fully cures allies and restores lowered DEF/AGL.
 - **Self-sacrifice and revival:**
   - Sacrifice skips iron targets, and the actor faints.
   - Farewell and LifeDance (50%) restore every ally and revive the fallen.
   - LifeSong revives one fallen ally at half HP on the singer's next turn (50%).
-- **Calls:** `$84`–`$87` work once per side and succeed below `$C0`. An enemy
-  call adds the named monster to a free formation slot.
+- **Calls** (`$52:$4BD0`): `$84`–`$87` work once per side (`$DB00` bit 2,
+  else `$BB`) and succeed below `$C0` (else `$CB`). On success, `$6648`
+  builds the monster in the caller side's slot 3 (`$DB88 & 4 | 3`, `$51`
+  entries 5–8), with `$AF`. Its stats are fixed immediates, equal to enemy
+  rows 344–347, except that BazooCall writes 700 HP with 444 max HP. Every
+  tendency is `$FA` (`$DC44`) and `$DD03` is `$FF`, so it takes no orders.
+  - The called monster joins after the round's keys and first acts in the
+    next round, through the action AI.
+  - Opponents never pick it as a single target.
+  - It stays until it faints, a dispel sends it away, or the battle ends.
+  - The port keeps a party Call's monster as the last party entry
+    (`Game::called_guest`): it is never saved, gains nothing, and the menus
+    pass it by.
+  - An enemy Call adds the monster to a free formation slot, marked
+    `ST_SUMMONED` so dispels can send it away.
+  - `tests/test_rom_party_call.py` plays the Call round on the cartridge
+    (HP, the called monster and the RNG state) and checks the four stat
+    blocks.
 - **Chance outcomes:**
   - CALLHOROR and Smashed set HP to 0, METEOR leaves 1 HP, MP0 empties MP.
   - BIGSLEEP sleeps foes (`$8C`), RESTOREMP refills allies, ALLREVIVE uses the
@@ -1257,17 +1283,20 @@ Implemented from static reading, without an executed oracle yet:
 
 Native approximations:
 
-- Calls (`$52:$4BD0`): a side that already called gets `$BB`; otherwise the
-  prayer fails from `$C0` up (`$CB`) and only success sets `$DB00` bit 2. `$6648`
-  builds the called monster (`$51:$05`-`$08`) in the caller side's slot 3
-  (`$DB88 & 4 | 3`) with the fixed command action + `$54` in `$DC3C`. The port
-  adds an opponent's called monster to its formation. A party Call has no fourth
-  battler, so the called monster strikes every foe once and leaves (`$D8`).
+- Called monsters:
+  - The party's called monster plans with the party tactic AI. The
+    cartridge's slot 3 draws differently: the party target AI (`$58:$41E9`)
+    and three `$57:$7A95` draws, so its rounds are not RNG-exact.
+  - With the rest of the party fainted or paralyzed, the battle is lost even
+    if the called monster still stands; this case is untested.
+  - An enemy's called monster takes a formation slot instead of slot 7.
 - MegaMagic: `$53:$4A10` first takes the record cost (low byte at record +4 of
   `$54:$4013`, 1 MP), `$52:$653E` reads the MP left, and `$52:$7B1A` empties MP
   at the end of the action, as it does for Farewell.
-- Battle text outside the ailment paths is native wording; the ailment,
-  cure, curse, poison and confused-turn messages come from bank `$4C`.
+- Battle lines come from bank `$4C` (`data/battle_text.json`). The
+  exceptions are the port's own guard for an item that left the bag mid-round
+  and the field item lines (`USED X.`, `THAT ITEM HAS NO EFFECT HERE.`,
+  `RETURNED TO THE FARM.`).
 - Link play (`$C86C`, `$C863`) is not modelled.
 
 ## Validation
