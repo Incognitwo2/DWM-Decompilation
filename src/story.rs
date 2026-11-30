@@ -1392,7 +1392,15 @@ impl Game {
                     self.story.get(0xc8fc),
                 );
             }
-            0x5e => self.story.set(0xd951, 7),
+            // `$04:$6F89`: the shrine's stage 7 (the spirit birth) starts
+            // from a cleared `C0D8`-`C0FF`: its state `C0FC`/`C0FD` and the
+            // six sparkle records.
+            0x5e => {
+                self.story.set(0xd951, 7);
+                for at in 0xc0d8..0xc100 {
+                    self.story.set(at, 0);
+                }
+            }
             // `$04:$66BD` keeps the first argument at `$C8F7`: the enemy id
             // of an NPC's monster offered for breeding (menu 5). Like `$4E`
             // it saves Terry's map, position and facing for `$43`, and the

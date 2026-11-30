@@ -82,7 +82,7 @@ all jump targets (including those of the branch ops listed here).
 | `$52`–`$59` | `$69A9`–`$6BDF` | gate NPC events (`npc.rs`, owned by the gate work) | see gate checklist |
 | `$5B` | `$6D84` | op `$20`'s formation fight with `DA09 = 3` | verified (translation): `DA09` as for `$5A` |
 | `$5C`/`$5D` | `$6D93`/`$6F64` | coliseum rerun: count `D9CF`, three teams for the party's max level (`$6EB3`, generator in `gates.rs`), reward `$6F44`/`$6F54`[roll & 15] / pay `D9D0` into the bag | **verified** (oracle for `$5C`; `tests/story_events.rs` runs the payout and rerun) |
-| `$5E` | `$6F89` | `D951 = 7`, clear `C0D8` | approximated (no clear) |
+| `$5E` | `$6F89` | `D951 = 7`, clear `C0D8` | **verified** (translation; `tests/story_events.rs`): clears the 40 bytes `C0D8`–`C0FF` (the spirit birth's state `C0FC`/`C0FD` and sparkle records) so the birth starts at its first state |
 | `$5F` | `$6F9B` | jump if party slot is at its level cap; `C180` name, `C190` cap | **verified** (oracle) |
 | `$60` | `$6FFB` | jump if gold < (plus + 1) × 10, else pay | approximated: map 9's hatch dialogue runs natively in `breeding.rs` (`hatch_fee`) |
 | `$61` | `$7038` → `$0C:$4110` | BG attribute patch (`C200` nibbles) | **verified** (one argument; was read as text and stopped six scripts) |

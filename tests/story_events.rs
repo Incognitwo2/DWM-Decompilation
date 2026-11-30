@@ -1182,3 +1182,23 @@ fn a_direction_wait_takes_a_press_from_its_own_frame_only() {
     g.run_story_word().unwrap();
     assert_eq!(g.story.pc, 0x4540);
 }
+
+#[test]
+fn the_spirit_birth_starts_from_cleared_scratch() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(8, 5, 5);
+    // A shop list or an earlier birth leaves bytes in `C0D8`-`C0FF`.
+    for at in 0xc0d8..=0xc100 {
+        g.story.set(at, 0x5a);
+    }
+    // Map 8 `$0D:$5A3C`: `$5E` (`$04:$6F89`).
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x5a3c;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.get(0xd951), 7);
+    assert!((0xc0d8..0xc100).all(|at| g.story.get(at) == 0));
+    assert_eq!(g.story.get(0xc100), 0x5a);
+}
