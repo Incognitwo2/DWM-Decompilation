@@ -554,14 +554,17 @@ for three of its own turns, which are skipped; the third prints the wear-off
 message. All four last for the battle.
 
 Each monster carries four hidden tendencies: physical, status, support and
-evasion. Joined monsters roll them from the enemy row. Once a party command is
-chosen, they can trigger the original round flags:
+evasion. Joined monsters roll them from the enemy row. Bred offspring take each
+parent pair's sum halved, with the cartridge's lost carry: two neutral parents
+give the lowest value. Once a party command is chosen, they can trigger the
+original round flags:
 - **Full force:** a guaranteed critical hit.
 - **Focus:** a status skill lands unless the target is immune.
 - **Celestial light:** a support cast costs no MP.
 - **Battle cry:** 1.5× damage.
 
-Victories raise evasion by one. Dodge and SideStep flags are not ported yet.
+Low tendencies set the guard, counter and easy-dodge flags. Victories raise
+evasion by one.
 
 Defence halves damage taken from attacks and spells for the rest of the battle;
 StrongD divides it by ten. BladeD halves physical damage. It also counters the

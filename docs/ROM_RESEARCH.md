@@ -383,8 +383,14 @@ Still unverified or approximate:
   and Ramming/Kamikaze (`easily_dodges`, no recoil or self-KO). Ahhh (`$DD`) and
   CALLEVIL (`$AB`) are not native battle skills, and whether the confused strikes
   (`$99`/`$9A`, `$519A`) pass through this step is unverified.
-- Bred offspring and older saves use neutral tendencies; the ROM's breeding
-  inheritance for these bytes has not been traced.
+- Bred offspring inherit all four bytes through `$16:$41FF` (see the egg
+  record under breeding), with no roll. The carry of the sum is lost, so two
+  neutral parents give `$00` in every group: an ordinary pair breeds a
+  low-tendency child that keeps the low ladders' chances (`$5B63`).
+  `$16:$474A` (hatching) writes the name, `+$0C`, the skill block, WLD and the
+  egg flag but not the tendencies (farm record `+$64..+$67`, `$CB25` for slot
+  0 from `$CAC1`), which the oracle checks on random records. Saves older than
+  the tendency trailer load neutral bytes.
 - Story gifts, including the starter, now take the creation roll (see Joined-monster creation).
 - Round-start RNG order follows the ROM (see the turn order notes). The draws inside executed turns are still native.
 
@@ -1708,7 +1714,7 @@ use 1-3 (bank `$04`). `$51:$43C9` turns `DA09` = 0 into `DB73` = 0, so
 ## Breeding (bank `$16`, shrine menu `$0A:$4BC3`)
 
 Ported in `src/breeding.rs`. `tests/test_rom_breeding.py` runs the original bytes against the native rules.
-- **Egg record** `$16:$4015`: word stats are (father + mother) / 4 plus 2% per foreign ancestor (`$41B8`/`$4313`; 0 natively), never 0. Tendencies are (a + b) / 2 (`$41FF`). The high byte uses `add` rather than `adc`, so sums above 255 wrap. Level 1, cap = species cap + 2 × plus, clamped to 2..99. The species is marked owned when the egg is made (`$4092`). Gender comes from `$44CC`.
+- **Egg record** `$16:$4015`: word stats are (father + mother) / 4 plus 2% per foreign ancestor (`$41B8`/`$4313`; 0 natively), never 0. All four tendencies (farm record `+$64..+$67`) are (a + b) / 2 from the same parent bytes (`$41FF`). The high byte uses `add` rather than `adc`, so sums above 255 wrap (two `$80` parents give `$00`). Level 1, cap = species cap + 2 × plus, clamped to 2..99. The species is marked owned when the egg is made (`$4092`). Gender comes from `$44CC`.
 - **Resistances** `$4360`: start from the offspring species row and may rise with the parents' summed ranks. Each chance is "16-bit RNG mod n < plus".
 - **Skills**: 25 candidates (roster `+$31`) built from the line bases (`$4874` = `$14:$491D`) of the child, father and mother species skills, then both parents' learned skills. The newborn starts with no learned skills.
 - **Learner** `$06:$4F9A` (called from `$51:$5764`): picks a candidate, or a skill whose prerequisites are all known. A single-prerequisite upgrade replaces its prerequisite in place. The ROM tests level + 1 because the level-up states run it before `$51:$5AE5` calls `$5B31`, which raises the level byte and adds the stat gains. Natively the level rises first, and the learner still sees the stats from before the gains.

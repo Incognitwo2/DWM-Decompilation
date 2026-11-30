@@ -3,11 +3,14 @@ against the native rules in src/breeding.rs."""
 import os
 import random
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from sm83_leaf import LeafCpu
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+from sm83 import Gbc  # noqa: E402
 ROSTER = 0xCAC1
 RECORD = 0x95
 FATHER = 0xD665  # $D665/$D6FA: the parents' records copied before $16:$4015
@@ -256,6 +259,32 @@ class RomBreedingChecks(unittest.TestCase):
                 self.assertEqual(hits, [('pay', (plus + 1) * 10)], (plus, gold))
                 expected.append(1)
         self.assertEqual(list(map(int, self.run_probe('--fee', cases))), expected)
+
+    def test_hatching_keeps_the_inherited_tendencies(self):
+        # `$16:$474A` on random farm records with the whole cartridge mapped:
+        # it clears WLD (+$60/+$61) and the egg flag (+$63) beside the four
+        # tendency bytes (+$64..+$67, written by `$41FF`) and leaves those.
+        for trial in range(40):
+            rng = random.Random(trial)
+            cpu = Gbc(self.rom)
+            cpu.select_rom(0x16)
+            for at in range(0xC000, 0xDF00):
+                cpu.write(at, rng.randrange(256))
+            index = rng.randrange(20)
+            cpu.write(0xCAC0, index)
+            tendencies = [cpu.read(slot(index, 0x64 + i)) for i in range(4)]
+            cpu.write(slot(index, 0x63), 1)
+            cpu.sp = 0xDFF0
+            cpu.push(0xFFF0)
+            cpu.pc = 0x474A
+            for _ in range(1_000_000):
+                if cpu.pc == 0xFFF0:
+                    break
+                cpu.step()
+            else:
+                self.fail('the hatch did not return')
+            self.assertEqual([cpu.read(slot(index, f)) for f in (0x60, 0x61, 0x63)], [0, 0, 0])
+            self.assertEqual([cpu.read(slot(index, 0x64 + i)) for i in range(4)], tendencies)
 
 
 if __name__ == '__main__':

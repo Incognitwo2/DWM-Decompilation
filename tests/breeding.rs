@@ -346,3 +346,38 @@ fn created_identities_follow_the_rom_tables() {
     Game::apply_created_identity(2, &mut m);
     assert!(!m.egg && m.nickname.is_empty());
 }
+
+#[test]
+fn offspring_tendencies_wrap_like_the_rom_and_survive_hatching_and_saves() {
+    let (mut g, _dir) = shrine();
+    // `$16:$41FF` drops the sum's carry: two neutral parents give `$00`,
+    // 200 + 100 gives 22, and sums below 256 halve normally.
+    g.party[0].tendencies = [0x80, 0x80, 0xc8, 0x10];
+    g.party[1].tendencies = [0x80, 0x7f, 0x64, 0x20];
+    let expected = [0x00, 0x7f, 0x16, 0x18];
+    pick(&mut g, 0); // BREED
+    pick(&mut g, 0);
+    pick(&mut g, 0);
+    read(&mut g);
+    answer(&mut g, true);
+    let egg = g.reserve.last().unwrap().clone();
+    assert!(egg.egg);
+    assert_eq!(egg.tendencies, expected);
+    // `$16:$474A` writes the name, skills, WLD and egg flag, never the
+    // tendency bytes.
+    g.set_gold(breeding::hatch_fee(egg.plus));
+    read(&mut g);
+    answer(&mut g, true);
+    read(&mut g);
+    assert_eq!(g.breed_phase, phase::NAME);
+    for key in *b"tend" {
+        g.handle_key(key.into());
+    }
+    g.breeding_key(true, false, 0);
+    let born = g.reserve.last().unwrap().clone();
+    assert!(!born.egg);
+    assert_eq!(born.tendencies, expected);
+    g.save_game();
+    let loaded = resume(&g);
+    assert_eq!(loaded.reserve.last().unwrap().tendencies, expected);
+}
