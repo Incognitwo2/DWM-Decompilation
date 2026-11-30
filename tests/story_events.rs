@@ -1224,3 +1224,35 @@ fn the_epilogue_ends_on_the_title_menu() {
     assert!(g.front_end.menu);
     assert_eq!(g.story.get(0xc88e), 0);
 }
+
+#[test]
+fn event_50_restores_terrys_saved_facing_and_turns_the_breeder() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    let room = dwm_port::data::ROM_ROOMS
+        .iter()
+        .find(|r| r.id == 9)
+        .unwrap();
+    let screen = room
+        .screens
+        .iter()
+        .find(|s| s.state == 0 && s.npcs.len() >= 2)
+        .unwrap();
+    g.visit_rom_room(
+        9,
+        (screen.index % 4 * 10) as i32 + 1,
+        (screen.index / 4 * 8) as i32 + 1,
+    );
+    assert!(g.story.actors.len() >= 2);
+    // `$4E` left facing 1 (left) in `C901`; Terry has since turned.
+    g.story.set(0xc901, 1);
+    g.story.hero.facing = 0;
+    // Map 9 `$0D:$5D52`: `$50` (`$04:$6957`).
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0d;
+    g.story.pc = 0x5d52;
+    g.run_story_word().unwrap();
+    assert_eq!(g.story.hero.facing, 1);
+    assert_eq!(g.story.actors[1].facing, 3);
+}

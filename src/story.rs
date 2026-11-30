@@ -1337,10 +1337,13 @@ impl Game {
                     self.set_gold(self.gold() - fee);
                 }
             }
-            // `$04:$6957`: actor 2, the shrine's breeder, faces Terry's saved
-            // facing `C901` turned round.
+            // `$04:$6957`: Terry takes back the facing `$4E`/`$42` saved in
+            // `C901` (`FF8E`), and actor 2, the shrine's breeder (`D7F8`),
+            // turns round to face him.
             0x50 => {
-                let facing = usize::from(self.story.get(0xc901).wrapping_add(2) & 3);
+                let saved = usize::from(self.story.get(0xc901) & 3);
+                self.story.hero.facing = saved;
+                let facing = (saved + 2) & 3;
                 if let Some(n) = self.story.actor_mut(2) {
                     n.facing = facing;
                 }
