@@ -9,6 +9,46 @@ ARG_COUNTS[0x24]=1
 # which reads one word: the attribute patch pointer.
 ARG_COUNTS[0x61]=1
 
+def handler_exits(rom, op):
+    """How bank $04's handler for event `op` ends (`$5620` table): 'ret'
+    yields the frame, 'next'/'jump' run the following/target word at once
+    (`$55F5`/`$5605`, or `$7212`). All paths are followed; calls return."""
+    import re
+    from gb_disasm import instruction
+    memory = bytearray(rom[:0x4000] + rom[4 * 0x4000:5 * 0x4000])
+    chain = {0x55f5: 'next', 0x5605: 'next', 0x7212: 'jump'}
+    start = memory[0x5620 + 2 * op] | memory[0x5621 + 2 * op] << 8
+    kinds, todo, seen = set(), [start], set()
+    while todo:
+        pc = todo.pop()
+        while pc not in seen:
+            seen.add(pc)
+            if not 0x4000 <= pc < 0x8000:
+                raise ValueError(f'Event {op:02X} leaves bank $04 at {pc:04X}')
+            following, text = instruction(memory, pc)
+            match = re.search(r'\$([0-9A-F]{4})', text)
+            target = int(match.group(1), 16) if match else None
+            if text in ('ret', 'reti'):
+                kinds.add('ret')
+                break
+            if text.startswith('ret '):
+                kinds.add('ret')
+            elif text.startswith(('jp ', 'jr ')) and target is not None:
+                if target in chain:
+                    kinds.add(chain[target])
+                elif ',' in text:
+                    todo.append(target)
+                if ',' not in text:
+                    if target in chain:
+                        break
+                    pc = target
+                    continue
+            elif text in ('jp hl', 'rst $00'):
+                raise ValueError(f'Event {op:02X} dispatches indirectly at {pc:04X}')
+            pc = following
+    return kinds
+
+
 def script_bank(map_id):
     return 12 if map_id<6 else 13 if map_id<32 else 14 if map_id<64 else 15
 

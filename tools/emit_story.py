@@ -1,6 +1,6 @@
 """Embed original event data and resolved dialogue, without a CPU interpreter."""
 import json
-from extract_story import ARG_COUNTS,CHARMAP,script_bank,script_pointer,text,text_sounds,text_subject_slots
+from extract_story import ARG_COUNTS,CHARMAP,handler_exits,script_bank,script_pointer,text,text_sounds,text_subject_slots
 from extract_graphics import word
 
 def emit(rom,destination,maps):
@@ -185,7 +185,9 @@ def emit(rom,destination,maps):
     families=[rom[3*16384+0x4461-16384+s*0x2b] for s in range(221)]
     # Bank $04 holds the event interpreter and the tables its handlers read.
     (destination/'event-bank.bin').write_bytes(rom[4*16384:5*16384])
-    out+= ['];',f'pub static ROM_SPECIES_FAMILIES: [u8; 221] = {families};','pub static ROM_EVENT_BANK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"),"/event-bank.bin"));',f'pub static ROM_SCRIPT_ARGS: [usize;102] = {ARG_COUNTS};','pub static ROM_TEXTS: &[RomText] = &[']
+    out+= ['];',f'pub static ROM_SPECIES_FAMILIES: [u8; 221] = {families};','pub static ROM_EVENT_BANK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"),"/event-bank.bin"));',f'pub static ROM_SCRIPT_ARGS: [usize;102] = {ARG_COUNTS};',
+        # Events whose `$04` handler always ends the frame (`ret`, `$41C4`).
+        'pub static ROM_SCRIPT_YIELDS: [bool;102] = ['+','.join('true' if handler_exits(rom,op)=={'ret'} else 'false' for op in range(102))+'];','pub static ROM_TEXTS: &[RomText] = &[']
     failures=[]
     for i in range(2560):
         try:

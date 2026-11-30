@@ -212,5 +212,23 @@ class RomStoryEventChecks(unittest.TestCase):
             self.assertTrue(cpu.mem[0xd8d7]&2)
             self.assertEqual(int(line),cpu.word(0xd8d9),(species,tendencies))
 
+class RomEventYieldChecks(unittest.TestCase):
+    def test_every_handler_has_a_classified_exit(self):
+        from extract_story import handler_exits
+        rom=(ROOT/'Dragon_Warrior_Monsters.gbc').read_bytes()
+        exits=[handler_exits(rom,op) for op in range(len(ARG_COUNTS))]
+        for op,kinds in enumerate(exits):
+            self.assertTrue(kinds and kinds<={'ret','next','jump'},(hex(op),kinds))
+        # Flag writes and branches chain ($55F5/$7212); texts' window ops,
+        # moves and gifts return ($5819, $5860, $5FDB).
+        self.assertEqual(exits[0x03],{'next'})
+        self.assertEqual(exits[0x15],{'jump','next'})
+        self.assertEqual(exits[0x14],{'jump'})
+        for op in (0x06,0x0a,0x2a):
+            self.assertEqual(exits[op],{'ret'},hex(op))
+        # Waits return while waiting and chain once done.
+        self.assertEqual(exits[0x19],{'next','ret'})
+
+
 if __name__=='__main__':
     unittest.main()

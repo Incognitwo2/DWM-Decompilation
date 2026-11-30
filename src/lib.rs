@@ -16,6 +16,7 @@ pub mod render;
 pub mod rng;
 pub mod save;
 pub mod story;
+pub mod text_window;
 pub mod world;
 
 pub mod npc;

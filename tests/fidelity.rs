@@ -6,6 +6,7 @@ fn close_text(g: &mut Game) {
         if g.story.pages.is_empty() {
             return;
         }
+        open_text_window(g);
         g.handle_key(13);
     }
     panic!("text stalled");

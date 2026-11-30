@@ -5,6 +5,7 @@ use crate::{
     data::*,
     game::*,
     platform::{Color, Platform},
+    text_window::WindowRows,
 };
 const INK: Color = Color(0, 0, 0);
 const PAPER: Color = Color(255, 255, 213);
@@ -184,6 +185,16 @@ impl Canvas<'_> {
             }
         }
     }
+    /// Rows `rows` of the five-row text window at `y` without its top and
+    /// bottom borders (`$06:$6939`: `$FE`, blanks, `$FF`).
+    fn text_window_rows(&mut self, y: i32, rows: std::ops::Range<i32>) {
+        for row in rows {
+            let y = y + row * 8;
+            self.fill(0, y, 160, 8, self.ui_color(1));
+            self.ui_tile(0, y, ROM_WINDOW_TILES, 46);
+            self.ui_tile(152, y, ROM_WINDOW_TILES, 47);
+        }
+    }
     fn field_hud(&mut self, g: &Game) {
         self.fill(0, 128, 160, 16, self.ui_color(1));
         for (i, m) in g.party.iter().take(3).enumerate() {
@@ -359,10 +370,11 @@ impl Canvas<'_> {
         if g.story.pages.is_empty()
             && let Some(prompt) = g.picker_prompt()
         {
-            // The service menus' list beside their question.
-            self.window(0, 96, 20, 6);
+            // The service menus' list beside their question, in the text
+            // window's place (`$06:$6858`, rows 13-17).
+            self.window(0, 104, 20, 5);
             for (row, line) in prompt.lines().take(2).enumerate() {
-                self.ui_text(8, 104 + row as i32 * 16, line);
+                self.ui_text(8, 112 + row as i32 * 16, line);
             }
             if g.story.get(crate::story::PICKER) == crate::story::picker::NUMBER {
                 let (value, digits, digit) = g.picker_number();
@@ -387,10 +399,41 @@ impl Canvas<'_> {
             }
             return;
         }
+        if g.text_window_open() {
+            let y = g.text_window_y();
+            match g.text_window_rows() {
+                WindowRows::None => return,
+                WindowRows::Middle => {
+                    self.text_window_rows(y, 2..3);
+                    return;
+                }
+                WindowRows::Inner => {
+                    self.text_window_rows(y, 1..4);
+                    // Closing keeps the last page in rows 1 and 3.
+                    if g.story.get(crate::text_window::WINDOW_STATE) > 11 {
+                        for (row, line) in g.story.window_page.lines().take(2).enumerate() {
+                            self.ui_text(8, y + 8 + row as i32 * 16, line);
+                        }
+                    }
+                    return;
+                }
+                WindowRows::Full => {
+                    self.window(0, y, 20, 5);
+                    if !g.text_window_ready() {
+                        return;
+                    }
+                }
+            }
+        }
         if let Some(page) = g.story.pages.get(g.story.page) {
-            let top = g.story.forced_window_top().unwrap_or(g.player_y % 8 >= 5);
-            let y = if top { 0 } else { 96 };
-            self.window(0, y, 20, 6);
+            let y = if g.text_window_open() {
+                g.text_window_y()
+            } else {
+                let top = g.story.forced_window_top().unwrap_or(g.player_y % 8 >= 5);
+                let y = if top { 0 } else { 104 };
+                self.window(0, y, 20, 5);
+                y
+            };
             let mut remaining = g.story.dialogue_visible();
             for (row, line) in page.lines().take(2).enumerate() {
                 let visible = truncate(line, remaining);
@@ -400,8 +443,10 @@ impl Canvas<'_> {
             if !g.story.dialogue_ready() {
                 return;
             }
+            // ROM0 `$0657`: `$EA` blinks against the border tile `$EE` at
+            // column 10 of the bottom border (`C8A4` bit 4).
             if g.story.frame & 16 == 0 {
-                self.ui_text(144, y + 32, ">");
+                self.ui_tile(80, y + 32, ROM_WINDOW_TILES, 0xea - 0xd0);
             }
             if g.story.choice && g.story.page + 1 == g.story.pages.len() && g.scene == Scene::Shop {
                 // `$09:$6EFA`: the shop's own YES/NO box, column 14 of row 8.

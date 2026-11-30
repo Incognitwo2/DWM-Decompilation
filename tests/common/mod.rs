@@ -73,4 +73,16 @@ pub fn dismiss(g: &mut Game) {
     panic!("Message did not finish");
 }
 
+/// Steps the field text window (`$06:$67B5`) until a page can print, as the
+/// frames between a script text and its window would.
+pub fn open_text_window(g: &mut Game) {
+    for _ in 0..16 {
+        if g.text_window_ready() {
+            return;
+        }
+        g.tick_text_window();
+    }
+    panic!("the text window did not open");
+}
+
 pub mod opening_route;

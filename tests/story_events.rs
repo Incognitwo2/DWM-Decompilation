@@ -279,6 +279,7 @@ fn the_monster_namer_renames_the_picked_party_monster() {
             break;
         }
         if !g.story.pages.is_empty() {
+            open_text_window(&mut g);
             g.story.set(0xf502, 200);
             g.story_input(13);
         } else if g.story.get(dwm_port::story::PICKER) != 0 {
@@ -375,6 +376,7 @@ fn drive(g: &mut Game, bank: usize, pc: u16, keys: &[i32]) -> Vec<usize> {
             if texts.last() != Some(&g.story.last_text) || g.story.page == 0 {
                 texts.push(g.story.last_text);
             }
+            open_text_window(&mut *g);
             g.story.set(0xf502, 200);
             g.story_input(13);
         } else if g.story.get(dwm_port::story::PICKER) != 0
@@ -518,6 +520,7 @@ fn a_service_question_keeps_its_last_page_beside_the_list() {
         if g.story.pages.is_empty() {
             g.run_story_word().unwrap();
         } else {
+            open_text_window(&mut g);
             g.story.set(0xf502, 200);
             g.story_input(13);
         }
@@ -879,4 +882,67 @@ fn shrine_eggs_can_wait_and_hatch_later_into_a_full_party() {
     assert!(!shown.contains("I'll send"), "{shown}");
     assert!(shown.contains("Anything else?"), "{shown}");
     assert_eq!(g.scene, Scene::Breeding);
+}
+
+#[test]
+fn script_texts_share_one_window_that_opens_and_closes_over_frames() {
+    use dwm_port::text_window::{WINDOW_STATE, WindowRows};
+    // Map 61 script 3 (`$0E:$68D4`): text `$531`, the choice `$540`, `$15`
+    // on the answer, text `$542`, `$06`, then the warp `$3B`.
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(61, 5, 5);
+    g.story.set(0xc850, 0);
+    g.story.set(0xc856, 0);
+    g.story.active = false;
+    g.story.pages.clear();
+    g.start_rom_script(3);
+    g.tick_story();
+    assert_eq!(g.story.last_text, 0x531);
+    // `$06:$67B5`: one state a frame; the page waits for state 11.
+    let mut rows = vec![];
+    while !g.text_window_ready() {
+        assert!(g.text_window_open());
+        rows.push(g.text_window_rows());
+        g.handle_key(13);
+        g.tick_story();
+        assert_eq!(g.story.last_text, 0x531);
+    }
+    assert_eq!(rows.len(), 10);
+    // States 1-10: nothing (the rows are being saved), the middle row
+    // (2-5), rows 1-3 (6-8), then the borders (9-10).
+    assert_eq!(rows[0], WindowRows::None);
+    assert_eq!(&rows[1..5], [WindowRows::Middle; 4]);
+    assert_eq!(&rows[5..8], [WindowRows::Inner; 3]);
+    assert_eq!(&rows[8..], [WindowRows::Full; 2]);
+    assert_eq!(g.story.dialogue_visible(), 0, "nothing typed while opening");
+    // The choice and the answer's text print into the same window: `$15`
+    // chains to the next word (`$55F5`) in the same frame.
+    let mut states = vec![];
+    while g.story.last_text != 0x542 {
+        if !g.story.pages.is_empty() {
+            g.story.set(0xf502, 200);
+            g.story_input(13);
+        }
+        g.tick_story();
+        states.push(g.story.get(WINDOW_STATE));
+    }
+    assert!(states.iter().all(|&s| s == 11), "{states:?}");
+    // `$06` closes it over nine frames while the warp waits.
+    while !g.story.pages.is_empty() {
+        g.story.set(0xf502, 200);
+        g.story_input(13);
+    }
+    // The frame that runs `$06` restores the borders (state 12).
+    g.tick_story();
+    let warp = g.story.pc;
+    let mut closing = vec![];
+    while g.text_window_open() {
+        closing.push(g.text_window_rows());
+        assert_eq!(g.story.pc, warp, "the script waits for the window");
+        g.tick_story();
+    }
+    assert_eq!(closing.len(), 8);
+    assert_eq!(&closing[..2], [WindowRows::Inner; 2]);
+    assert_eq!(&closing[2..6], [WindowRows::Middle; 4]);
 }

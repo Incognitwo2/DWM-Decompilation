@@ -38,6 +38,8 @@ pub struct Story {
     pub error: Option<String>,
     pub last_text: usize,
     pub services: bool,
+    /// The page the text window shows while it closes (not saved).
+    pub window_page: String,
 }
 impl Story {
     pub fn bedroom_event_at(&self, pc: u16) -> bool {
@@ -115,6 +117,23 @@ impl Story {
             Some(&mut self.hero)
         } else {
             self.actors.get_mut(id - 1)
+        }
+    }
+    /// Whether the word at `pc` ends the frame in the ROM: a text (`$56EC`)
+    /// or an event whose handler returns (`ROM_SCRIPT_YIELDS`).
+    fn next_word_yields(&self) -> bool {
+        let mut probe = Story {
+            bank: self.bank,
+            pc: self.pc,
+            ..Story::default()
+        };
+        match probe.fetch() {
+            Ok(word) if word < 0xff00 => true,
+            Ok(0xffff) | Err(_) => false,
+            Ok(word) => ROM_SCRIPT_YIELDS
+                .get(usize::from(word & 255))
+                .copied()
+                .unwrap_or(false),
         }
     }
     fn fetch(&mut self) -> Result<u16, String> {
@@ -333,6 +352,10 @@ impl Game {
             return true;
         }
         if !self.story.pages.is_empty() {
+            // Keys wait until the window has opened.
+            if !self.text_window_ready() {
+                return true;
+            }
             if !self.story.dialogue_ready() {
                 // ROM0 `$07CA`: any button but Start (`and $F7`) sets `$C826`
                 // bit 7, and `$0618` then prints the rest of the page at once.
@@ -379,7 +402,13 @@ impl Game {
         }
         self.story.active && self.scene == Scene::Farm
     }
+    /// One VBlank: the game's frame, then the field text window (`$06:$6034`
+    /// runs after the script runner in the field loop, `$01:$4E0B`).
     pub fn tick_story(&mut self) {
+        self.tick_story_frame();
+        self.tick_text_window();
+    }
+    fn tick_story_frame(&mut self) {
         self.tick_music_fade();
         if self.scene == Scene::Title {
             self.tick_front_end();
@@ -414,7 +443,10 @@ impl Game {
             return;
         }
         // ROM0 $07DB–$07F0 uses a two-VBlank character delay by default.
-        if self.story.enabled && self.story.frame.is_multiple_of(2) && !self.story.dialogue_ready()
+        if self.story.enabled
+            && self.story.frame.is_multiple_of(2)
+            && !self.story.dialogue_ready()
+            && self.text_window_ready()
         {
             self.story.set(0xf502, self.story.get(0xf502) + 1);
             // ROM0 `$0805`–`$0818`: each typed character plays the voice.
@@ -697,10 +729,20 @@ impl Game {
             self.tick_field_npcs();
             return;
         }
+        // `$04:$4170`: while the text window opens or closes, the script waits.
+        if !self.text_window_idle() {
+            return;
+        }
         for _ in 0..128 {
+            // `$04:$41C4` runs one word a frame; chaining handlers go on to
+            // the next word at once (`$55F5`/`$5605`).
+            let yields = self.story.next_word_yields();
             if let Err(error) = self.run_story_word() {
                 self.story.error = Some(error);
                 self.story.active = false;
+                break;
+            }
+            if yields {
                 break;
             }
             if !self.story.active
@@ -758,6 +800,7 @@ impl Game {
             return Ok(());
         }
         if word < 0xff00 {
+            self.open_text_window();
             self.story_say(word as usize);
             return Ok(());
         }
@@ -889,8 +932,13 @@ impl Game {
                 }
             }
             // $04:$5819 closes the text window.
-            6 => self.story.set(WINDOW_PLACEMENT, 0),
-            7 | 8 | 0x16 => {}
+            6 => {
+                self.story.set(WINDOW_PLACEMENT, 0);
+                self.close_text_window();
+            }
+            // `$5824`: open an empty window (`C917` = `$FFFF`).
+            7 => self.open_text_window(),
+            8 | 0x16 => {}
             0x24 => {
                 let bytes = ROM_SCRIPT_BANKS[self.story.bank - 12];
                 let mut p = usize::from(a[0].checked_sub(0x4000).ok_or("Invalid tile patch")?);
@@ -1190,7 +1238,10 @@ impl Game {
                 }
             }
             // $04:$64A7 opens text `arg` through ROM0 `$0AD9`.
-            0x39 => self.story_say(actor),
+            0x39 => {
+                self.open_text_window();
+                self.story_say(actor);
+            }
             // $04:$6632: `$C180` names party slot 0's species.
             0x3f => {
                 let kind = self.party.first().map_or(0, |m| m.species as u8);
