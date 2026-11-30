@@ -372,9 +372,13 @@ port.
   `tests/test_rom_intro.py` runs the cartridge's handler alongside the port and
   compares every object, timer and sound.
   The play clock is `$CAB5`–`$CAB8` (frames, seconds, minutes, hours, held at
-  99:59:59), advanced by the field (`$01:$67F8`) and battle (`$50:$6D78`) loops.
-  Still native: the port advances it on every story frame outside the
-  cinemas, and the link options answer at once rather than after the ROM's
+  99:59:59), advanced only by field mode 1 (`$01:$4E26` → `$67F8`, not during
+  a warp or the `$C8AA` pause) and battle mode 2 (`$50:$5E46` → `$6D78`, not
+  while `$C850` fades or in a link battle). The other `$C88A` modes (cinemas
+  and the bank `$18`/`$55`/`$56`/`$59` screens) never touch it. Still native:
+  the port advances it on every story frame outside its cinemas and battle
+  fades, including scenes such as game over that may belong to those other
+  modes, and the link options answer at once rather than after the ROM's
   serial attempt. Party slot tiles `$DA`–`$DC` are blank in the loaded sheet.
 - Gate generation is also table-driven in bank `$16`. The new extractor decodes
   all 32 gate configurations, floor-type probability rows, maze piece/order and

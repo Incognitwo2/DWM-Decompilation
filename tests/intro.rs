@@ -208,3 +208,21 @@ fn the_play_clock_holds_at_99_59_59() {
     assert_eq!(g.story.get(0xcab7), 0);
     assert_eq!(g.story.get(0xcab8), 4);
 }
+
+#[test]
+fn battle_fades_hold_the_play_clock() {
+    let (mut g, _dir) = new_game();
+    g.start_new_game();
+    g.scene = Scene::Battle;
+    g.story.set(0xc850, 0xfc);
+    let frames = g.story.get(0xcab5);
+    g.tick_story();
+    assert_eq!(
+        g.story.get(0xcab5),
+        frames,
+        "`$50:$5E3E` returns while fading"
+    );
+    g.story.set(0xc850, 0);
+    g.tick_story();
+    assert_eq!(g.story.get(0xcab5), frames.wrapping_add(1));
+}

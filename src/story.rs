@@ -385,7 +385,11 @@ impl Game {
             self.tick_front_end();
             return;
         }
-        if self.story.enabled && self.scene != Scene::StoryCinema {
+        // Battle mode skips the clock while a fade runs (`$50:$5E3E`).
+        if self.story.enabled
+            && self.scene != Scene::StoryCinema
+            && !(self.scene == Scene::Battle && self.story.get(0xc850) != 0)
+        {
             self.tick_play_clock();
         }
         if self.tick_encounter_wipe() {
