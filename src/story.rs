@@ -649,16 +649,19 @@ impl Game {
                 let keep_facing = flags & 0x20 != 0;
                 // $04:$41A0–$41AD calls the queued-motion update twice
                 // when $22 sets bit 6 alongside the queue's bit 4.
-                let updates = if flags & 0x40 != 0 && self.story.get(0xf500) == 0 {
-                    2
-                } else {
-                    1
-                };
+                // The waited move (`$0A`/`$0B`/`$10`/`$11`, `$41E0`) runs
+                // once a frame either way.
+                let waited = usize::from(self.story.get(0xf500)).checked_sub(1);
                 let moves = self.story.moves.clone();
                 for (id, tx, ty) in moves {
                     if self.story.get(0xf000 + id as u16) != 0 {
                         continue;
                     }
+                    let updates = if flags & 0x40 != 0 && Some(id) != waited {
+                        2
+                    } else {
+                        1
+                    };
                     if let Some(a) = self.story.actor_mut(id) {
                         for _ in 0..updates {
                             let (dx, dy) = ((tx - a.x).signum(), (ty - a.y).signum());
@@ -1001,16 +1004,17 @@ impl Game {
                     } else {
                         y += delta;
                     }
-                    {
-                        if let Some(m) = self.story.moves.iter_mut().find(|m| m.0 == actor) {
-                            if horizontal {
-                                m.1 += delta;
-                            } else {
-                                m.2 += delta;
-                            }
+                    // `$04:$5C86`/`$5CCF` (and `$5860`/`$5898`) store the
+                    // delta itself as the distance left on that axis, so a
+                    // repeated move replaces what remained of the last one.
+                    if let Some(m) = self.story.moves.iter_mut().find(|m| m.0 == actor) {
+                        if horizontal {
+                            m.1 = x;
                         } else {
-                            self.story.moves.push((actor, x, y));
+                            m.2 = y;
                         }
+                    } else {
+                        self.story.moves.push((actor, x, y));
                     }
                     if matches!(op, 0x0a | 0x0b) {
                         self.story.moving = true;
