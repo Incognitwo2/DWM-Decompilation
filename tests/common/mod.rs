@@ -86,3 +86,18 @@ pub fn open_text_window(g: &mut Game) {
 }
 
 pub mod opening_route;
+/// The save prompt after the first staff roll (`$5F:$4095`) halts like the
+/// cartridge: press a button, answer YES, then turn the power off and load
+/// the save. Returns whether the prompt was showing.
+pub fn answer_save_prompt(g: &mut Game) -> bool {
+    if g.scene != Scene::StoryCinema || g.story.get(0xf7b0) != 5 {
+        return false;
+    }
+    if g.story.get(0xc0d8) == 4 && g.story.pages.is_empty() {
+        g.save_game();
+        *g = resume(g);
+    } else if g.story.pages.is_empty() && g.story.get(0xc850) == 0 {
+        g.handle_key(13);
+    }
+    true
+}

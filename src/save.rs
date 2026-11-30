@@ -999,6 +999,16 @@ impl Game {
         } else if self.story.enabled && self.story.get(0xfff1) == 1 {
             self.scene = Scene::Shop;
             self.return_scene = Scene::Farm;
+        } else if self.story.enabled && self.story.get(0xfff1) == 5 && self.story.get(0xf7b0) == 5 {
+            // The save prompt (`$5F:$421E`) records the field with no script
+            // running; the port's saves from that screen resume there too.
+            for at in [0xf7b0, 0xf7b1, 0xf7b2, 0xfff1, 0xc88a, 0xc88b] {
+                self.story.set(at, 0);
+            }
+            self.story.set(0xc88a, 1);
+            self.story.active = false;
+            self.story.pages.clear();
+            self.scene = Scene::Farm;
         } else if self.story.enabled && self.story.get(0xfff1) == 5 {
             self.scene = Scene::StoryCinema;
             self.return_scene = Scene::Farm;

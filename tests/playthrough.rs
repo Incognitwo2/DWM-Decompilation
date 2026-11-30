@@ -61,6 +61,7 @@ fn until(g: &mut Game, target: Scene) {
 fn idle(g: &mut Game) {
     for _ in 0..60000 {
         assert!(g.story.error.is_none(), "{:?}", g.story.error);
+        answer_save_prompt(g);
         if g.scene == Scene::Message || !g.story.pages.is_empty() {
             g.handle_key(13);
         }

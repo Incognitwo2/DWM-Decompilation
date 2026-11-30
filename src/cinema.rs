@@ -1,26 +1,168 @@
-//! Native transitions back from the Starry Night scenes in bank $02.
+//! The cinemas `$3E` starts: mode 3 runs a bank `$02` scene (`C88B` 0 the
+//! Starry Night victory, 1 the starry sky, 3 GreatTree's tremor), mode 4 a
+//! bank `$5F` one (0 the staff roll, 1 the save prompt). `F7B0` holds the
+//! port's scene: 1, 2 and 4 for mode 3 scenes 0, 1 and 3, 3 for the staff
+//! roll and 5 for the save prompt; `F7B1`/`F7B2` count its frames.
 #![forbid(unsafe_code)]
-use crate::{data::ROM_SPARKLE_ANIMS, game::*};
-impl Game {
-    pub fn tick_story_cinema(&mut self) {
-        let tick =
-            u16::from_le_bytes([self.story.get(0xf7b1), self.story.get(0xf7b2)]).saturating_add(1);
-        let bytes = tick.to_le_bytes();
-        self.story.set(0xf7b1, bytes[0]);
-        self.story.set(0xf7b2, bytes[1]);
-        let mode = self.story.get(0xf7b0);
-        if mode == 3 {
-            if !self.tick_staff_roll(tick) {
-                return;
+use crate::{
+    data::{
+        ROM_CINEMA_SAVE_PROMPT, ROM_CINEMA_STARRY, ROM_CINEMA_TREMOR, ROM_CINEMA_VICTORY,
+        ROM_SPARKLE_ANIMS,
+    },
+    game::*,
+};
+
+/// A recording of a cinema's own routines (tools/cinema_recorder.py): both
+/// VRAM banks, the BG and OBJ palette buffers (`C797`, `C7D7`), the starting
+/// scroll and LCDC, then one record per frame the mode's routine ran.
+#[derive(Clone, Copy)]
+pub struct Recording(pub &'static [u8]);
+const VRAM: usize = 0x2000;
+const START: usize = 2 * VRAM + 128;
+const FRAMES: usize = START + 3;
+const SOUND: u8 = 1;
+const MUSIC: u8 = 2;
+const FADE: u8 = 3;
+const END: u8 = 4;
+
+/// One frame: the scroll (`FFB7`/`FFBB`), LCDC (`C8A1`), the OAM entries
+/// in use (Y, X, tile, attributes), the VRAM bytes written as (offset from
+/// `$8000`, low, high... value) triples and the (kind, value) requests.
+#[derive(Clone, Copy)]
+pub struct CinemaFrame {
+    pub scx: u8,
+    pub scy: u8,
+    pub lcdc: u8,
+    pub oam: &'static [u8],
+    pub writes: &'static [u8],
+    pub events: &'static [u8],
+}
+
+impl Recording {
+    pub fn vram(self, bank: usize) -> &'static [u8] {
+        &self.0[bank * VRAM..(bank + 1) * VRAM]
+    }
+    pub fn bg_palettes(self) -> &'static [u8] {
+        &self.0[2 * VRAM..2 * VRAM + 64]
+    }
+    pub fn obj_palettes(self) -> &'static [u8] {
+        &self.0[2 * VRAM + 64..START]
+    }
+    /// The setup's scroll and LCDC, shown before the first frame runs.
+    pub fn start(self) -> (u8, u8, u8) {
+        (self.0[START], self.0[START + 1], self.0[START + 2])
+    }
+    pub fn len(self) -> usize {
+        usize::from(u16::from_le_bytes([self.0[FRAMES], self.0[FRAMES + 1]]))
+    }
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+    pub fn frames(self) -> impl Iterator<Item = CinemaFrame> {
+        let data = self.0;
+        let mut at = FRAMES + 2;
+        (0..self.len()).map(move |_| {
+            let (scx, scy, lcdc) = (data[at], data[at + 1], data[at + 2]);
+            let entries = usize::from(data[at + 3]);
+            at += 4;
+            let oam = &data[at..at + 4 * entries];
+            at += 4 * entries;
+            let count = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+            at += 2;
+            let writes = &data[at..at + 3 * count];
+            at += 3 * count;
+            let events = usize::from(data[at]);
+            let requests = &data[at + 1..at + 1 + 2 * events];
+            at += 1 + 2 * events;
+            CinemaFrame {
+                scx,
+                scy,
+                lcdc,
+                oam,
+                writes,
+                events: requests,
             }
-        } else if tick < 900 {
+        })
+    }
+}
+
+impl Game {
+    /// The recording behind the current cinema, if it has one.
+    pub fn cinema_recording(&self) -> Option<Recording> {
+        if self.scene != Scene::StoryCinema {
+            return None;
+        }
+        Some(Recording(match self.story.get(0xf7b0) {
+            1 => ROM_CINEMA_VICTORY,
+            2 => ROM_CINEMA_STARRY,
+            4 => ROM_CINEMA_TREMOR,
+            5 => ROM_CINEMA_SAVE_PROMPT,
+            _ => return None,
+        }))
+    }
+    /// Frames of the cinema run so far (`F7B1`/`F7B2`).
+    pub fn cinema_frame(&self) -> u16 {
+        u16::from_le_bytes([self.story.get(0xf7b1), self.story.get(0xf7b2)])
+    }
+    fn set_cinema_frame(&mut self, frame: u16) {
+        let [lo, hi] = frame.to_le_bytes();
+        self.story.set(0xf7b1, lo);
+        self.story.set(0xf7b2, hi);
+    }
+    /// ROM0 `$046B` → `$04FB`: a mode 3 scene's routine runs once a frame,
+    /// also during a fade-in, but not while a fade-out runs. The port replays
+    /// what it did on that frame and passes its requests on.
+    pub(crate) fn tick_recorded_cinema(&mut self) {
+        let mode = self.story.get(0xf7b0);
+        if !matches!(mode, 1 | 2 | 4) {
             return;
         }
-
+        let fade = self.story.get(0xc850);
+        if fade != 0 && fade & 0x80 == 0 {
+            return;
+        }
+        let Some(recording) = self.cinema_recording() else {
+            return;
+        };
+        let frame = self.cinema_frame();
+        let mut ended = true;
+        if let Some(record) = recording.frames().nth(usize::from(frame)) {
+            ended = false;
+            for request in record.events.chunks(2) {
+                match request[0] {
+                    SOUND => self.play_sound(request[1]),
+                    MUSIC => self.play_music(request[1]),
+                    FADE => self.start_rom_fade(request[1]),
+                    END => ended = true,
+                    _ => {}
+                }
+            }
+            self.set_cinema_frame(frame + 1);
+        }
+        if ended {
+            self.end_story_cinema(mode);
+        }
+    }
+    pub fn tick_story_cinema(&mut self) {
+        match self.story.get(0xf7b0) {
+            3 => {
+                let tick = self.cinema_frame().saturating_add(1);
+                self.set_cinema_frame(tick);
+                if self.tick_staff_roll(tick) {
+                    self.end_story_cinema(3);
+                }
+            }
+            5 => self.tick_save_prompt(),
+            _ => {}
+        }
+    }
+    /// The mode switch back to the field (`C88A` = 1, `C88B` = 0).
+    fn end_story_cinema(&mut self, mode: u8) {
         self.story.set(0xf7b0, 0);
         self.story.set(0xfff1, 0);
         self.story.set(0xc88a, 1);
         self.story.set(0xc88b, 0);
+        self.set_cinema_frame(0);
         self.scene = Scene::Farm;
         if mode == 2 {
             // $02:$5D92: room 4, center ($00F8,$0038), without the party.
@@ -29,10 +171,59 @@ impl Game {
         } else if mode == 3 {
             self.visit_rom_room(47, 3, 12);
         } else {
-            // $02:$5F89 returns to the suspended field event.
+            // `$5BD5`/`$5F89` set `C8EA` bit 7: the suspended field event
+            // carries on.
             self.start_rom_fade(0xfd);
         }
         self.save_game();
+    }
+    /// `$5F:$40F7` scene 1 (`$41DA`), state `C0D8`; it waits out every fade.
+    /// State 0 prints "...TO BE CONTINUED" into the box the setup drew, state
+    /// 1 clears `C88F`, state 2 waits for A, B, Select or Start (`C846` & `$0F`),
+    /// then asks "Want to record your quest?" (`$41:$0256`) in the window
+    /// `$2E07`. On YES (`C83C` = 0) state 3 saves (`$2128`), plays sound `$59`
+    /// and says "Saved! Please turn off the power." (`$0257`); on NO "Thank
+    /// you! Please turn off the power." (`$0258`). State 4 waits forever.
+    fn tick_save_prompt(&mut self) {
+        match self.story.get(0xc0d8) {
+            0 => self.story.set(0xc0d8, 1),
+            1 => {
+                self.story.set(0xc88f, 0);
+                self.story.set(0xc0d8, 2);
+            }
+            2 => {
+                if self.story.get(0xc846) & 0x0f == 0 {
+                    return;
+                }
+                // Recorded frame 1 draws the window.
+                self.set_cinema_frame(2);
+                self.story.set(crate::story::WINDOW_PLACEMENT, 1);
+                self.story
+                    .start_dialogue("Want to record\nyour quest?", true);
+                self.story.answer = 0;
+                self.story.set(0xc0d8, 3);
+            }
+            3 => {
+                if !self.story.pages.is_empty() {
+                    return;
+                }
+                self.story.set(crate::story::WINDOW_PLACEMENT, 1);
+                if self.story.get(0xc83c) != 0 {
+                    self.story
+                        .start_dialogue("Thank you!\x0cPlease turn off\nthe power.", false);
+                } else {
+                    // `$421E`: the save holds the field with no script
+                    // running (`D8D7` = 0, `C8EA` = 1); loading it resumes
+                    // there (src/save.rs).
+                    self.save_game();
+                    self.play_sound(0x59);
+                    self.story
+                        .start_dialogue("Saved! Please turn\noff the power.", false);
+                }
+                self.story.set(0xc0d8, 4);
+            }
+            _ => {}
+        }
     }
 }
 

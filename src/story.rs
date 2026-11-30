@@ -301,6 +301,17 @@ impl Game {
         {
             return true;
         }
+        // The save prompt's state 2 (`$5F:$41F6`) takes A, B, Select or
+        // Start as this frame's press (`C846` bits 0-3).
+        if self.scene == Scene::StoryCinema
+            && self.story.get(0xf7b0) == 5
+            && self.story.pages.is_empty()
+        {
+            if matches!(key, 13 | 32 | 122 | 120 | 27 | 8) {
+                self.story.set(0xc846, self.story.get(0xc846) | 1);
+            }
+            return true;
+        }
         if self.story.naming {
             match key {
                 13 | 32 | 122 => {
@@ -448,6 +459,9 @@ impl Game {
         if self.story.enabled {
             self.story.frame = self.story.frame.wrapping_add(1);
             self.tick_sound_driver();
+        }
+        if self.story.enabled && self.scene == Scene::StoryCinema {
+            self.tick_recorded_cinema();
         }
         if self.story.enabled && self.tick_rom_fade() {
             return;
@@ -1360,8 +1374,8 @@ impl Game {
             0x3e => {
                 self.story.set(
                     0xf310,
-                    if self.story.get(0xc88a) == 3 && self.story.get(0xc88b) < 2
-                        || self.story.get(0xc88a) == 4 && self.story.get(0xc88b) == 0
+                    if self.story.get(0xc88a) == 3 && self.story.get(0xc88b) != 2
+                        || self.story.get(0xc88a) == 4 && self.story.get(0xc88b) < 2
                     {
                         3
                     } else {

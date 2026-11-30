@@ -337,6 +337,7 @@ fn idle(g: &mut Game) -> std::collections::HashSet<u8> {
         if g.scene == Scene::StoryCinema {
             movies.insert(g.story.get(0xf7b0));
         }
+        answer_save_prompt(g);
         if g.scene == Scene::Message {
             g.handle_key(13);
         }

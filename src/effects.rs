@@ -186,17 +186,19 @@ impl Game {
         }
         if self.story.get(0xf310) == 3 {
             self.story.set(0xf310, 0);
-            self.story.set(
-                0xf7b0,
-                if self.story.get(0xc88a) == 4 {
-                    3
-                } else {
-                    self.story.get(0xc88b) + 1
-                },
-            );
-            if self.story.get(0xc88a) == 4 {
-                self.play_music(0x21);
+            let scene = self.story.get(0xc88b);
+            let mode4 = self.story.get(0xc88a) == 4;
+            self.story
+                .set(0xf7b0, if mode4 { 3 + 2 * scene } else { scene + 1 });
+            // `$5F:$4039` plays the staff roll's music, `$4095` the save
+            // prompt's; the mode 3 scenes start none.
+            if mode4 {
+                self.play_music(if scene == 0 { 0x21 } else { 0x31 });
             }
+            // Each setup clears the scene scratch `C0D8`-`C0FF`.
+            self.story
+                .memory
+                .retain(|&a, _| !(0xc0d8..0xc100).contains(&a));
             self.story.set(0xf7b1, 0);
             self.story.set(0xf7b2, 0);
             self.story.set(0xfff1, 5);

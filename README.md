@@ -108,8 +108,10 @@ the original events that open gates and summon Terry to the King.
 The Anger egg/BattleRex quest and Reflection's bodyguards, Terry and Dhuran
 battles now resume their events. Starry Night's three finals lead into the
 celebration, Master's escort, spirit birth, homecoming, Milayou reunion, staff
-credits and Watabou epilogue. Staff names, monster portraits and the Starry Night
-sky are extracted locally from the ROM. Match opponents, pending commands,
+credits, the "TO BE CONTINUED" save prompt and Watabou epilogue. Staff names
+and monster portraits are extracted locally from the ROM; the Starry Night
+victory, starry sky and GreatTree tremor scenes replay recordings of the
+cartridge's own routines made at build time (`tools/cinema_recorder.py`). Match opponents, pending commands,
 registration and cinematic progress survive saving/loading.
 
 This remains an incomplete reimplementation. Battle
@@ -202,7 +204,7 @@ resume or press X to return to the menu.
 - `src/game.rs`: owned game state, progression, recruitment, and breeding.
 - `src/battle.rs` / `src/combat_rules.rs`: ordered rounds, skills, and ROM arithmetic.
 - `src/formation.rs` / `src/arena.rs`: enemy teams, registration and tournament results.
-- `src/cinema.rs`: native Starry Night, spirit-birth and staff-roll transitions.
+- `src/cinema.rs`: recorded bank `$02` scenes, the save prompt, spirit birth and staff roll.
 - `src/intro.rs`: the boot intro, title screen, title menu and play clock.
 - `src/field.rs`: ROM towns, NPC interaction, and early-room doors.
 - `src/world.rs`: dungeon screens, encounters, loot, movement, and gate progression.

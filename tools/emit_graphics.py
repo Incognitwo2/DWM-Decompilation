@@ -1,7 +1,7 @@
 """Emit local binary assets and typed Rust descriptors for early field locations."""
 from extract_graphics import room, sprite, sprite_metadata, maze_screens, palette, word
 from rom_lz import decode_stream
-from extract_cinematics import starry_sky
+from cinema_recorder import recorded
 from emit_story import emit as emit_story
 from emit_audio import emit as emit_audio
 
@@ -129,7 +129,10 @@ def emit(rom, destination):
     out.append('pub static ROM_FLOOR_OBJECT_TILES: &[u8] = '+asset('floor-object-tiles.2bpp',bytes(tiles))+';')
     for name,address,count in [('ROM_FLOOR_OBJECT_TILE',0x6037,128),('ROM_FLOOR_OBJECT_PALETTE',0x6077,128),('ROM_FLOOR_OBJECT_ICON',0x60b7,256)]:
         out.append(f'pub static {name}: [u8;{count}] = {list(rom[address:address+count])};')
-    out.append('pub static ROM_STARRY_SKY: &[u8] = '+asset('starry-sky.rgb',starry_sky(rom))+';')
+    # The bank $02 scenes and the save prompt as the cartridge's own routines
+    # draw them (tools/cinema_recorder.py; src/cinema.rs reads the format).
+    for name,data in recorded(rom,destination/'cinemas.json').items():
+        out.append(f'pub static ROM_CINEMA_{name.upper().replace("-","_")}: &[u8] = '+asset(f'cinema-{name}.bin',data)+';')
     # Map $70 holds the gate NPC talk scripts ($06:$6197 sets D8D3=$70 in mazes).
     emit_story(rom,destination,MAPS+[(0x70,"TRAVELERS' GATE")])
     emit_audio(rom,destination)

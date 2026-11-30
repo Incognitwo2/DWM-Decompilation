@@ -1870,6 +1870,106 @@ fn family_color(family: &str) -> Color {
         _ => Color(176, 72, 72),
     }
 }
+/// A CGB 15-bit colour as the extractors convert it.
+fn cgb_color(palettes: &[u8], index: usize) -> [u8; 3] {
+    let raw = u16::from_le_bytes([palettes[2 * index], palettes[2 * index + 1]]);
+    [0, 5, 10].map(|shift| (((raw >> shift) & 31) * 255 / 31) as u8)
+}
+/// The screen of a recorded cinema after `frames` frames ran: both VRAM
+/// banks with the frames' writes, then the last frame's scroll, LCDC (BG
+/// map bit 3, tile data bit 4, OBJ bits 1-2) and OAM, drawn as the CGB does
+/// (BG attributes: palette 0-2, bank 3, flips 5-6, priority 7; OBJ
+/// attributes: palette 0-2, bank 3, flips 5-6, behind BG colours 1-3 at 7).
+pub fn recorded_cinema_screen(recording: crate::cinema::Recording, frames: usize) -> Vec<u8> {
+    let mut vram = recording.vram(0).to_vec();
+    let banks = recording.vram(1);
+    let (mut scx, mut scy, mut lcdc) = recording.start();
+    let mut oam: &[u8] = &[];
+    for frame in recording.frames().take(frames) {
+        for write in frame.writes.chunks(3) {
+            vram[usize::from(u16::from_le_bytes([write[0], write[1]]))] = write[2];
+        }
+        (scx, scy, lcdc, oam) = (frame.scx, frame.scy, frame.lcdc, frame.oam);
+    }
+    let bank = |attributes: u8| {
+        if attributes & 8 != 0 {
+            banks
+        } else {
+            &vram[..]
+        }
+    };
+    let pixel = |data: &[u8], tile: usize, x: usize, y: usize| {
+        let (lo, hi) = (data[tile * 16 + y * 2], data[tile * 16 + y * 2 + 1]);
+        usize::from((lo >> (7 - x)) & 1 | ((hi >> (7 - x)) & 1) << 1)
+    };
+    let (bg, obj) = (recording.bg_palettes(), recording.obj_palettes());
+    let map = if lcdc & 8 != 0 { 0x1c00 } else { 0x1800 };
+    let mut out = vec![0; 160 * 144 * 3];
+    let mut shade = vec![(0usize, false); 160 * 144];
+    for y in 0..144 {
+        for x in 0..160 {
+            let (px, py) = ((x + usize::from(scx)) & 255, (y + usize::from(scy)) & 255);
+            let cell = map + py / 8 * 32 + px / 8;
+            let (tile, attributes) = (usize::from(vram[cell]), banks[cell]);
+            let tile = if lcdc & 16 != 0 {
+                tile
+            } else {
+                (0x100 + tile as i8 as isize) as usize
+            };
+            let xx = if attributes & 32 != 0 {
+                7 - px % 8
+            } else {
+                px % 8
+            };
+            let yy = if attributes & 64 != 0 {
+                7 - py % 8
+            } else {
+                py % 8
+            };
+            let color = pixel(bank(attributes), tile, xx, yy);
+            shade[y * 160 + x] = (color, attributes & 128 != 0);
+            out[(y * 160 + x) * 3..][..3]
+                .copy_from_slice(&cgb_color(bg, usize::from(attributes & 7) * 4 + color));
+        }
+    }
+    if lcdc & 2 != 0 {
+        let tall = lcdc & 4 != 0;
+        let height = if tall { 16 } else { 8 };
+        // Earlier OAM entries win, so draw from the last.
+        for entry in oam.chunks(4).rev() {
+            let (top, left) = (i32::from(entry[0]) - 16, i32::from(entry[1]) - 8);
+            let (tile, attributes) = (usize::from(entry[2]), entry[3]);
+            for row in 0..height {
+                for column in 0..8 {
+                    let (sx, sy) = (left + column, top + row);
+                    if !(0..160).contains(&sx) || !(0..144).contains(&sy) {
+                        continue;
+                    }
+                    let r = if attributes & 64 != 0 {
+                        height - 1 - row
+                    } else {
+                        row
+                    } as usize;
+                    let c = if attributes & 32 != 0 {
+                        7 - column
+                    } else {
+                        column
+                    } as usize;
+                    let t = if tall { tile & 0xfe } else { tile } + r / 8;
+                    let color = pixel(bank(attributes), t, c, r % 8);
+                    let at = sy as usize * 160 + sx as usize;
+                    let (under, bg_first) = shade[at];
+                    if color == 0 || (attributes & 128 != 0 || bg_first) && under != 0 {
+                        continue;
+                    }
+                    out[at * 3..][..3]
+                        .copy_from_slice(&cgb_color(obj, usize::from(attributes & 7) * 4 + color));
+                }
+            }
+        }
+    }
+    out
+}
 pub fn draw(g: &mut Game, platform: &mut Platform) {
     if g.scene == Scene::Message {
         g.sync_message_page();
@@ -1932,13 +2032,15 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
                 if monster < 215 {
                     c.monster_portrait(56, 88, monster);
                 }
-            } else {
-                let y = if g.story.get(0xf7b0) == 2 {
-                    112 - i32::from((tick / 5).min(112))
-                } else {
-                    0
-                };
-                c.bitmap(0, -y, (160, 256), ROM_STARRY_SKY, false, false);
+            } else if let Some(recording) = g.cinema_recording() {
+                c.bitmap(
+                    0,
+                    0,
+                    (160, 144),
+                    &recorded_cinema_screen(recording, usize::from(tick)),
+                    false,
+                    false,
+                );
             }
         }
         Scene::Inventory => c.inventory(g),
