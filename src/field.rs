@@ -101,16 +101,38 @@ impl Game {
             }
         }
     }
+    /// Lines the party up behind Terry on arrival, stopping at the first cell
+    /// behind that cannot be walked (followers there share the last cell).
     pub(crate) fn seed_follower_path(&mut self) {
         let (dx, dy) = self.player_facing;
-        self.follower_path = (1..=3)
-            .map(|distance| {
-                (
-                    (self.player_x - dx * distance).max(0),
-                    (self.player_y - dy * distance).max(0),
-                )
+        let mut at = (self.player_x, self.player_y);
+        self.follower_path = (0..3)
+            .map(|_| {
+                let behind = (at.0 - dx, at.1 - dy);
+                if self.walkable(behind.0, behind.1) {
+                    at = behind;
+                }
+                at
             })
             .collect();
+    }
+    /// A pixel trail (newest first, one entry per pixel moved) leading from
+    /// Terry back through `follower_path`, so followers keep their places
+    /// when the walker restarts after a room change or a scripted move.
+    pub(crate) fn follower_trail(&self, from: (i32, i32)) -> Vec<(i32, i32)> {
+        let mut trail = Vec::with_capacity(48);
+        let mut at = from;
+        for &(x, y) in &self.follower_path {
+            let target = (x * 16, y * 16);
+            for k in 1..=16 {
+                trail.push((
+                    at.0 + (target.0 - at.0) * k / 16,
+                    at.1 + (target.1 - at.1) * k / 16,
+                ));
+            }
+            at = target;
+        }
+        trail
     }
     fn follow_rom_exit(&mut self, x: i32, y: i32) -> bool {
         let Some(screen) = self.rom_screen(x, y) else {

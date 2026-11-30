@@ -63,8 +63,10 @@ fn turns_wait_for_cell_completion_and_followers_trace_the_pixels() {
     assert_eq!(g.field_position(), (x + 32, y));
     assert_eq!(g.player_x, x / 16 + 2);
     let trail = g.walking_trail().unwrap();
-    assert_eq!(trail.len(), 32);
+    // The walker starts with a trail seeded behind Terry, so it is full.
+    assert_eq!(trail.len(), 48);
     assert_eq!(trail[15], (x + 16, y));
+    assert_eq!(trail[31], (x, y));
     for _ in 0..30 {
         g.tick_walking(Some((0, 1)))
     }

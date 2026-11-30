@@ -217,12 +217,20 @@ impl Game {
         {
             self.reset_walking();
         }
+        if self.walking.is_none()
+            && self
+                .follower_path
+                .first()
+                .is_none_or(|&(x, y)| (x - self.player_x).abs() + (y - self.player_y).abs() > 1)
+        {
+            self.seed_follower_path();
+        }
         let mut w = self.walking.take().unwrap_or_else(|| {
             let (x, y) = self.field_position();
             Walking {
                 x: x * 256 + i32::from(self.story.get(0xf400)),
                 y: y * 256 + i32::from(self.story.get(0xf401)),
-                trail: vec![],
+                trail: self.follower_trail((x, y)),
                 cell: (self.player_x, self.player_y),
                 room: self.rom_room,
                 dungeon: self.scene == Scene::Dungeon,
