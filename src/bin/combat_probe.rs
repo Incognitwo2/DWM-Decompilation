@@ -317,6 +317,29 @@ fn main() {
                 }
                 println!("{}", trace.join(";"));
             }
+            "--staff-roll-trace" => {
+                // The staff roll from its first page, one line per VBlank:
+                // page, state and whether a fade runs
+                // (`tests/test_rom_staff_roll.py`).
+                use dwm_port::game::{Game, Scene};
+                let mut game = Game::default();
+                game.story.enabled = true;
+                game.scene = Scene::StoryCinema;
+                game.story.set(0xf7b0, 3);
+                for _ in 0..v[0] {
+                    game.tick_story();
+                    if game.scene != Scene::StoryCinema {
+                        break;
+                    }
+                    let s = &game.story;
+                    println!(
+                        "{} {} {}",
+                        s.get(0xf7b4),
+                        s.get(0xf7b3),
+                        u8::from(s.get(0xc850) != 0)
+                    );
+                }
+            }
             "--story-trace" => {
                 // A new game's field frames from the script's first word,
                 // pressing A once every `period` frames

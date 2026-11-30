@@ -227,6 +227,14 @@ impl Game {
     }
 }
 
+/// The VBlanks each staff roll page's drawing (`$5F:$4140`, pages 1-26)
+/// overruns on the cartridge, measured frame by frame in the SM83 emulator
+/// (`tests/test_rom_staff_roll.py`).
+pub const STAFF_ROLL_PAGE_LAGS: [u8; 26] = [
+    14, 14, 14, 13, 14, 15, 15, 14, 13, 13, 14, 14, 15, 13, 15, 12, 13, 16, 16, 16, 14, 14, 14, 14,
+    14, 15,
+];
+
 impl Game {
     /// `$5F:$40F7` staff roll (`$C88B` = 0): state `$F7B3` (`$C0D8`), page
     /// `$F7B4` (`$C0D9`) and the hold counter `$F7B1`. The ROM pauses while a
@@ -252,10 +260,14 @@ impl Game {
                     self.start_rom_fade(4);
                 }
             }
-            // $4140 draws the next page; $4155 fades it in.
+            // $4140 draws the next page; $4155 fades it in. The drawing
+            // runs past the following VBlanks.
             1 => {
-                self.story.set(0xf7b4, page.saturating_add(1).min(26));
+                let next = page.saturating_add(1).min(26);
+                self.story.set(0xf7b4, next);
                 self.story.set(0xf7b3, 2);
+                let lags = STAFF_ROLL_PAGE_LAGS[usize::from(next.max(1)) - 1];
+                self.story.set(crate::effects::VBLANK_BUSY, lags);
             }
             2 => {
                 self.start_rom_fade(0xfc);

@@ -1,5 +1,6 @@
 mod common;
 use common::*;
+use dwm_port::cinema::STAFF_ROLL_PAGE_LAGS;
 use dwm_port::game::Scene;
 
 fn roll() -> (Vec<(u32, u8)>, u32, dwm_port::game::Game, TestDir) {
@@ -30,16 +31,20 @@ fn staff_roll_holds_each_page_between_rom_fades() {
         pages.iter().map(|p| p.1).collect::<Vec<_>>(),
         (0..=26).collect::<Vec<_>>()
     );
-    let gaps: std::collections::HashSet<u32> =
-        pages.windows(2).skip(1).map(|w| w[1].0 - w[0].0).collect();
+    // Page k starts when it is drawn; the drawing runs past the next
+    // `STAFF_ROLL_PAGE_LAGS[k - 1]` VBlanks (`tests/test_rom_staff_roll.py`).
+    let gaps: std::collections::HashSet<u32> = pages
+        .windows(2)
+        .skip(1)
+        .map(|w| w[1].0 - w[0].0 - u32::from(STAFF_ROLL_PAGE_LAGS[usize::from(w[0].1) - 1]))
+        .collect();
     assert_eq!(gaps.len(), 1, "every page lasts the same: {gaps:?}");
     let gap = *gaps.iter().next().unwrap();
-    // 300 + the fade out (14) + three one-frame states + the fade in (7),
-    // plus the lag frame after each of the 14 fade steps. The cartridge
-    // takes 348-352 VBlanks (`tools/sm83.py`): its page loads overrun too.
-    assert_eq!(gap, 338);
+    // The 300-frame hold, the speed-4 fade out (21 VBlanks with its lag
+    // frames), the drawing frame and the `$FC` fade in (14).
+    assert_eq!(gap, 300 + 21 + 1 + 14);
     // The first page starts faded in; the last holds 300, then fades out.
-    assert_eq!(pages[1].0, 322);
-    assert_eq!(end, 9110);
+    assert_eq!(pages[1].0, 321);
+    assert_eq!(end, 9425);
     assert_eq!(g.rom_room, Some(47));
 }

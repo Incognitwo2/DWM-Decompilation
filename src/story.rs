@@ -432,18 +432,31 @@ impl Game {
     /// One VBlank: the game's frame, then the field text window (`$06:$6034`
     /// runs after the script runner in the field loop, `$01:$4E0B`).
     pub fn tick_story(&mut self) {
-        // ROM0 `$045C`: the previous frame's handler still runs a fade step,
-        // so this VBlank only steps the music (`$3473`). Nothing reads the
-        // joypad (`$12EE`), so a press waits for the next frame.
-        if self.story.get(crate::effects::VBLANK_BUSY) != 0 {
-            self.story.set(crate::effects::VBLANK_BUSY, 0);
+        // ROM0 `$045C`: the previous frame's handler still runs (a fade step,
+        // a staff roll page), so this VBlank only steps the music (`$3473`).
+        // Nothing reads the joypad (`$12EE`), so a press waits for the next
+        // frame.
+        let busy = self.story.get(crate::effects::VBLANK_BUSY);
+        if busy != 0 {
+            self.story.set(crate::effects::VBLANK_BUSY, busy - 1);
             if self.story.enabled {
                 self.step_sound_driver();
             }
             return;
         }
+        let fading = self.story.get(0xc850) != 0;
+        self.story.set(crate::effects::FADE_STEPPED, 0);
         let counted = self.tick_story_frame();
         self.tick_text_window();
+        // ROM0 `$03C6` steps the fade after the mode routine (`$03B6`), so a
+        // fade the frame's own work starts takes its first step at once.
+        if self.story.enabled
+            && !fading
+            && self.story.get(0xc850) != 0
+            && self.story.get(crate::effects::FADE_STEPPED) == 0
+        {
+            self.step_rom_fade();
+        }
         // ROM0 `$03C9` advances `C8A4` after the frame's work, so the
         // movers, waits and animations read the count of earlier frames.
         if counted && self.story.enabled {

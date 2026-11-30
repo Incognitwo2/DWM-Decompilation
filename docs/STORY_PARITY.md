@@ -191,6 +191,13 @@ match exactly. What the comparison established:
   `D8D7` bit 4 (and 6) clear one pass later, and `$19` chains on in the frame
   they clear. Under `$22` that is the second pass of the same frame.
 - The new game fades in with `$FC` (`$01:$404E`), not the warp's `$FD`.
+- **The fade step runs after the frame's work.** The handler calls the mode
+  routine (`$03B6` → `$046B`) before the fade step (`$03C6` → `$17EC`), so
+  a fade that the frame's own work starts takes its first step (or delay
+  count) in that frame. The port runs that first step at the end of the
+  frame (`effects::FADE_STEPPED`); fades already running keep stepping
+  before the frame's work, which stops while they run as `$04:$4167`
+  does.
 
 Still different, found by the same oracle:
 
@@ -200,7 +207,14 @@ Still different, found by the same oracle:
   more. The cartridge also splits and pauses the opening's text differently
   from the port's pages, with line scrolls and page waits. None of this is
   modelled yet, so the comparison stops at the first window.
-- **Staff roll.** The cartridge's pages take 348-352 VBlanks (page loads
-  overrun too); the port's take 338.
+- **Staff roll** (`tests/test_rom_staff_roll.py`). Each page is the
+  300-frame hold, the speed-4 fade out (21 VBlanks), the frame that draws the
+  next page (`$5F:$4140`), the lag VBlanks that drawing overruns, and the
+  `$FC` fade in (14). The drawing's overrun depends on the page, 12 to 16
+  VBlanks; the port takes it from `cinema::STAFF_ROLL_PAGE_LAGS`, measured on
+  the cartridge, and the test checks every page's count. The port matches
+  frame for frame until page 23's fade in, where one cartridge fade step
+  overruns two VBlanks; the roll then ends one frame earlier than the
+  cartridge's.
 - **Load time.** Mode loads run with interrupts off (29 VBlanks from the title
   to the bedroom); the port's loads are instant.
