@@ -1202,3 +1202,25 @@ fn the_spirit_birth_starts_from_cleared_scratch() {
     assert!((0xc0d8..0xc100).all(|at| g.story.get(at) == 0));
     assert_eq!(g.story.get(0xc100), 0x5a);
 }
+
+#[test]
+fn the_epilogue_ends_on_the_title_menu() {
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    g.visit_rom_room(83, 5, 5);
+    // `$0F:$6C02`: `C88A` = 0, `C88B` = 1, `C88E` = 1, then `$26` fades out;
+    // the main loop (ROM0 `$02E2`) then starts the title menu.
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0f;
+    g.story.pc = 0x6c02;
+    for _ in 0..600 {
+        g.tick_story();
+        if g.scene == Scene::Title {
+            break;
+        }
+    }
+    assert_eq!(g.scene, Scene::Title);
+    assert!(g.front_end.menu);
+    assert_eq!(g.story.get(0xc88e), 0);
+}

@@ -204,9 +204,25 @@ impl Game {
             self.start_rom_fade(0xfd);
             return true;
         }
+        // ROM0 `$02E2`: once the fade-out ends, a mode switch the script
+        // asked for (`C88E`) restarts mode `C88A`. The epilogue's last event
+        // (`$0F:$6C02`) returns to the title menu this way.
+        if self.story.get(0xf310) == 2 && self.story.get(0xc88e) != 0 && self.story.get(0xc88a) == 0
+        {
+            self.story.set(0xf310, 0);
+            self.story.set(0xc88e, 0);
+            self.story.active = false;
+            self.enter_front_end(self.story.get(0xc88b) == 1);
+            return true;
+        }
         if self.story.get(0xf310) == 2 {
+            // `$01:$41DC` (`C88F` = 2 after the reload): the palette
+            // registers return to `D2`/`D2`/`E2`, then the room fades in.
             self.story.set(0xf310, 0);
             self.refresh_story_actors();
+            for (at, value) in [(0xc89b, 0xd2), (0xc89c, 0xd2), (0xc89d, 0xe2)] {
+                self.story.set(at, value);
+            }
             self.start_rom_fade(0xfd);
             return true;
         }

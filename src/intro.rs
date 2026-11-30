@@ -134,6 +134,16 @@ impl Game {
         self.front_end = FrontEnd::default();
         self.load_front_end_screen();
     }
+    /// ROM0 `$02E2`→`$030F` with `C88A` = 0: a script's mode switch back to
+    /// the front end, the intro (`C88B` = 0) or the title menu (1).
+    pub(crate) fn enter_front_end(&mut self, menu: bool) {
+        self.scene = Scene::Title;
+        self.front_end = FrontEnd {
+            menu,
+            ..FrontEnd::default()
+        };
+        self.load_front_end_screen();
+    }
     fn front_end_fading(&self) -> bool {
         self.story.get(0xc850) != 0
     }
