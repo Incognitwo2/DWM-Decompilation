@@ -48,13 +48,13 @@ pub fn movement_direction(key: i32) -> Option<(i32, i32)> {
         _ => None,
     }
 }
-fn confirm(key: i32) -> bool {
+pub(crate) fn confirm(key: i32) -> bool {
     matches!(key, 13 | 32 | 122)
 }
-fn up(key: i32) -> bool {
+pub(crate) fn up(key: i32) -> bool {
     key == UP || key == b'w' as i32
 }
-fn down(key: i32) -> bool {
+pub(crate) fn down(key: i32) -> bool {
     key == DOWN || key == b's' as i32
 }
 fn cancel(key: i32) -> bool {
@@ -130,20 +130,7 @@ impl Game {
             return;
         }
         if self.scene == Scene::Title {
-            if confirm(key) {
-                self.start_new_game();
-            } else if key == b'l' as i32 {
-                if !self.load_game() {
-                    self.status = "NO SAVE FOUND".into();
-                } else if self.rom_room.is_none() {
-                    // Adopt the ROM town on loading an older journey. Existing
-                    // dungeon collision/maps remain intact until the next floor.
-                    self.rom_room = Some(4);
-                    if self.scene == Scene::Farm {
-                        self.visit_rom_room(4, 17, 13);
-                    }
-                }
-            }
+            self.front_end_input(key);
             return;
         }
         if self.scene == Scene::GameOver {

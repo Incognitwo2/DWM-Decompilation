@@ -381,6 +381,13 @@ impl Game {
     }
     pub fn tick_story(&mut self) {
         self.tick_music_fade();
+        if self.scene == Scene::Title {
+            self.tick_front_end();
+            return;
+        }
+        if self.story.enabled && self.scene != Scene::StoryCinema {
+            self.tick_play_clock();
+        }
         if self.tick_encounter_wipe() {
             return;
         }

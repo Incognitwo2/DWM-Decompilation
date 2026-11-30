@@ -10,6 +10,7 @@ pub mod battle_anim;
 pub mod field;
 pub mod game;
 pub mod input;
+pub mod intro;
 pub mod platform;
 pub mod render;
 pub mod rng;

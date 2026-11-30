@@ -654,6 +654,8 @@ pub struct Game {
     pub dungeon_map: Vec<Vec<u8>>,
     pub stairs_x: i32,
     pub stairs_y: i32,
+    /// The intro, title screen and title menu (`$C88A` = 0).
+    pub front_end: crate::intro::FrontEnd,
 }
 impl Default for Game {
     fn default() -> Self {
@@ -743,6 +745,7 @@ impl Default for Game {
             dungeon_map: vec![vec![b'#'; 10]; 8],
             stairs_x: 8,
             stairs_y: 1,
+            front_end: Default::default(),
         }
     }
 }

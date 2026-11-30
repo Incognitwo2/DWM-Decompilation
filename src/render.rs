@@ -974,10 +974,6 @@ impl Canvas<'_> {
         self.0
             .text(((160 - s.len() as i32 * 5) / 2).max(2), y, s, c);
     }
-    fn center_ui_text(&mut self, y: i32, text: &str) {
-        let width = text.chars().count() as i32 * 8;
-        self.ui_text(((160 - width) / 2).max(0), y, text);
-    }
     fn menu_background(&mut self, title: &str) {
         self.fill(0, 0, 160, 144, PAPER);
         self.window(0, 0, 20, 18);
@@ -1023,15 +1019,124 @@ impl Canvas<'_> {
             self.mark(x + 8, y + 12, family_color(species(id).family), id);
         }
     }
+    /// The front end (`$C88A` = 0): intro screens, their objects, the
+    /// title screen and the title menu.
     fn title(&mut self, g: &Game) {
+        use crate::intro::Shown;
+        let f = &g.front_end;
+        let (screen, logo) = match f.shown {
+            Shown::Menu => {
+                self.title_menu(g);
+                return;
+            }
+            Shown::Intro(screen, logo) => (screen, logo),
+        };
+        let image = match (screen, logo) {
+            (0, 0) => Some(ROM_INTRO_LICENSE),
+            (0, 1) => Some(ROM_INTRO_EIDOS),
+            (0, _) => Some(ROM_INTRO_ENIX),
+            (4, _) => Some(ROM_INTRO_LOGO),
+            (6.., _) => Some(ROM_INTRO_TITLE),
+            _ => None,
+        };
+        match image {
+            Some(pixels) => self.bitmap(0, 0, (160, 144), pixels, false, false),
+            None => {
+                let [r, gr, b] = ROM_INTRO_SKY;
+                self.fill(0, 0, 160, 144, Color(r, gr, b));
+            }
+        }
+        // `$0D91`: OAM X is x + dx + 8 and Y is y + dy + 16, both 16-bit;
+        // entries outside $00-$B7 / $00-$A7 are not placed.
+        for sprite in &f.sprites {
+            let parts = ROM_INTRO_METASPRITES[usize::from(sprite.set)][usize::from(sprite.frame)];
+            for &(dy, dx, tile, attr) in parts {
+                let ox = i32::from(sprite.x) + i32::from(dx) + 8;
+                let oy = i32::from(sprite.y) + i32::from(dy) + 16;
+                if !(0..0xb8).contains(&ox) || !(0..0xa8).contains(&oy) {
+                    continue;
+                }
+                let at = usize::from(tile.wrapping_add(sprite.tile_base)) * 16;
+                let Some(pattern) = ROM_INTRO_OBJ_TILES.get(at..at + 16) else {
+                    continue;
+                };
+                for row in 0..8 {
+                    let yy = if attr & 0x40 != 0 { 7 - row } else { row };
+                    for col in 0..8 {
+                        let bit = if attr & 0x20 != 0 { col } else { 7 - col };
+                        let c =
+                            (pattern[yy * 2] >> bit) & 1 | ((pattern[yy * 2 + 1] >> bit) & 1) << 1;
+                        if c != 0 {
+                            let [r, gr, b] = ROM_INTRO_OBJ_COLORS[usize::from(c)];
+                            self.fill(ox - 8 + col, oy - 16 + row as i32, 1, 1, Color(r, gr, b));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    /// Title menu tiles: letters from `$2E:$1E` below `$80`, the shared
+    /// window sheet from `$D0`.
+    fn title_menu_tiles(&mut self, x: i32, y: i32, tiles: &[u8]) {
+        for (i, &tile) in tiles.iter().enumerate() {
+            let x = x + i as i32 * 8;
+            match tile {
+                0..0x80 => self.ui_tile(x, y, &ROM_TITLE_MENU_FONT, usize::from(tile)),
+                0xd0.. => self.ui_tile(x, y, ROM_WINDOW_TILES, usize::from(tile - 0xd0)),
+                _ => {}
+            }
+        }
+    }
+    /// `$15:$4301` (windows `$15:$6454`/`$647D`), the `$5FE8` cursor, the
+    /// CONTINUE window `$15:$673B` and the `$2E07` link notice.
+    fn title_menu(&mut self, g: &Game) {
+        let f = &g.front_end;
+        // `$5E8B` fills the map with `$E0`, colour 1 of palette 7.
         self.fill(0, 0, 160, 144, self.ui_color(1));
-        self.window(8, 16, 18, 14);
-        self.center_ui_text(40, "DRAGON WARRIOR");
-        self.center_ui_text(56, "MONSTERS");
-        self.center_ui_text(84, "ENTER  NEW GAME");
-        self.center_ui_text(100, "L      CONTINUE");
-        if !g.status.is_empty() {
-            self.center_ui_text(132, &truncate(&g.status, 18));
+        let labels: &[&[u8]] = if f.save.is_some() {
+            &[
+                &[0x26, 0x32, 0x31, 0x37, 0x2c, 0x31, 0x38, 0x28],
+                &[0x31, 0x28, 0x3a, 0xe0, 0x2a, 0x24, 0x30, 0x28],
+                &[0x39, 0x36, 0xe0, 0x30, 0x32, 0x27, 0x28],
+                &[0x25, 0x35, 0x28, 0x28, 0x27, 0x2c, 0x31, 0x2a],
+            ]
+        } else {
+            &[&[0x31, 0x28, 0x3a, 0xe0, 0x2a, 0x24, 0x30, 0x28]]
+        };
+        self.window(0, 0, 12, labels.len() as i32 * 2 + 1);
+        for (row, label) in labels.iter().enumerate() {
+            self.title_menu_tiles(16, 8 + row as i32 * 16, label);
+        }
+        if f.cursor != 0xe0 {
+            self.title_menu_tiles(8, 8 + i32::from(f.choice) * 16, &[f.cursor]);
+        }
+        if let (true, Some(save)) = (f.summary, &f.save) {
+            self.window(0, 72, 19, 6);
+            // MASTER: name  hh:mm
+            self.title_menu_tiles(8, 80, &[0x30, 0x24, 0x36, 0x37, 0x28, 0x35, 0xe4]);
+            // `$15:$5E2E` sets the name in four tiles; a fifth letter here
+            // takes the blank column before the hours.
+            self.ui_text(64, 80, truncate(&save.name, 5));
+            let digits = |n: u8| [0xf0 + n / 10 % 10, 0xf0 + n % 10];
+            self.title_menu_tiles(104, 80, &digits(save.hours));
+            self.title_menu_tiles(120, 80, &[0xe4]);
+            self.title_menu_tiles(128, 80, &digits(save.minutes));
+            for (i, (name, level)) in save.party.iter().enumerate() {
+                // Each name follows a slot tile `$DA`-`$DC`, blank in `$2E:$00`.
+                let x = 8 + i as i32 * 48;
+                self.ui_text(x + 8, 96, truncate(name, 4));
+                self.title_menu_tiles(x + 8, 104, &[0x65, 0xe4]);
+                // `$2082`: a leading zero is left blank.
+                let level = (*level).clamp(0, 99) as u8;
+                let tens = if level >= 10 { 0xf0 + level / 10 } else { 0xe0 };
+                self.title_menu_tiles(x + 24, 104, &[tens, 0xf0 + level % 10]);
+            }
+        }
+        if let Some(page) = f.notice {
+            self.window(0, 104, 20, 5);
+            for (row, line) in crate::intro::LINK_NOTICE[page].lines().enumerate() {
+                self.ui_text(8, 112 + row as i32 * 16, line);
+            }
         }
     }
     fn map(&mut self, g: &Game) {
@@ -1676,7 +1781,7 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
     }
     let mut c = Canvas(
         platform,
-        if g.story.enabled {
+        if g.story.enabled || g.scene == Scene::Title {
             g.story.get(0xc856)
         } else {
             0
@@ -1752,7 +1857,7 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
             c.center(82, "PRESS ENTER TO RETURN", PAPER);
         }
     }
-    if g.story.enabled {
+    if g.story.enabled && g.scene != Scene::Title {
         c.story_overlay(g);
     }
     c.0.present();

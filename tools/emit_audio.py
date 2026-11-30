@@ -57,12 +57,14 @@ def effect_lengths(rom, asset, destination):
 
 def jingle_lengths(rom, asset, destination):
     """Music requests that end: event `$41`'s for `$46`, and the battle wipe's."""
-    # $13:$7366 also waits for its battle jingles $4B/$4D.
-    ids = script_ids(rom, 0x41) | {0x4b, 0x4d}
-    return measured_lengths(rom, asset, ids, destination/'jingle-lengths.json', b'jingles-v1')
+    # $13:$7366 also waits for its battle jingles $4B/$4D, and the title
+    # ($5F:$49B3) restarts music $06 once every channel has ended.
+    ids = script_ids(rom, 0x41) | {0x4b, 0x4d, 0x06}
+    # The title theme ends after about 89 seconds.
+    return measured_lengths(rom, asset, ids, destination/'jingle-lengths.json', b'jingles-v2', 100)
 
 
-def measured_lengths(rom, asset, ids, cache, version):
+def measured_lengths(rom, asset, ids, cache, version, seconds=20):
     """Stereo samples at 44.1 kHz until each id falls silent (0 if it loops)."""
     key = hashlib.sha256(rom + version + bytes(sorted(ids))).hexdigest()
     if cache.exists():
@@ -93,7 +95,7 @@ def measured_lengths(rom, asset, ids, cache, version):
             samples = (ctypes.c_short*88200)()
             # Measure the entire effect, retaining internal rests. A non-silent
             # final second denotes a looping request rather than an effect end.
-            for second in range(20):
+            for second in range(seconds):
                 error = lib.gme_play(decoder, len(samples), samples)
                 if error:
                     raise ValueError(error.decode())
@@ -101,7 +103,7 @@ def measured_lengths(rom, asset, ids, cache, version):
                     if abs(samples[position]) >= 4:
                         last = second*len(samples)+position+1
                         break
-            lengths[sound] = last if last <= 19*88200 else 0
+            lengths[sound] = last if last <= (seconds-1)*88200 else 0
     finally:
         lib.gme_delete(decoder)
     cache.write_text(json.dumps({'key': key, 'lengths': lengths}))

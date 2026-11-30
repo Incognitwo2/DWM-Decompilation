@@ -54,7 +54,7 @@ fn run() -> Result<(), String> {
             }
         }
     };
-    game.play_music(0x24);
+    game.boot_front_end();
     let mut running = true;
     let mut drawn = 0;
     let mut held = HeldMovement::default();

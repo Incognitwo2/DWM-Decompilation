@@ -275,6 +275,48 @@ fn main() {
                 }
                 println!("{}", trace.join(";"));
             }
+            // Steps of the intro handler with instant fades: `v[0]` steps,
+            // then the steps that press A instead of running the handler.
+            "--intro" => {
+                use dwm_port::{audio::AudioEvent, game::Game};
+                let mut game = Game::default();
+                game.boot_front_end();
+                let mut trace = vec![];
+                for step in 0..v[0] {
+                    game.story.set(0xc850, 0);
+                    while game.front_end.reloads != 0 {
+                        game.tick_story();
+                        game.story.set(0xc850, 0);
+                    }
+                    game.audio_events.clear();
+                    if v[1..].contains(&step) {
+                        game.handle_key(13);
+                        continue;
+                    }
+                    game.tick_story();
+                    let f = &game.front_end;
+                    if f.menu {
+                        break;
+                    }
+                    let mut fields = vec![f.screen, f.logo, f.timer];
+                    for o in f.objects {
+                        fields.extend([u8::from(o.done), o.x, o.y, o.frame, o.step, o.timer]);
+                    }
+                    for event in &game.audio_events {
+                        if let AudioEvent::Sound(id) = event {
+                            fields.push(*id);
+                        }
+                    }
+                    trace.push(
+                        fields
+                            .iter()
+                            .map(u8::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    );
+                }
+                println!("{}", trace.join(";"));
+            }
             "--npc-animation" => {
                 use dwm_port::{
                     game::{Game, Scene},

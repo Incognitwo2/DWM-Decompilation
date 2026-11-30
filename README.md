@@ -185,8 +185,16 @@ These are ROM assets with native layouts and menu flow. The field menu, INFO
 screen and shop draw the ROM's own window streams and letter sheets; original tactics and pixel-perfect UI
 matching remain open. Text
 appears one character per two frames, and any button but Start finishes the page
-(ROM0 `$07CA`–`$07F0`), with per-character voice blips. Title and
-overview screens use the ROM font.
+(ROM0 `$07CA`–`$07F0`), with per-character voice blips. The overview screen
+uses the ROM font.
+
+The game boots into the cartridge's intro: the license, Eidos and Enix logos,
+three shooting stars with sparkle trails, the DRAGON WARRIOR logo, two more
+stars, then the title screen with its theme. A button press skips ahead as on
+the cartridge (the license cannot be skipped). At the title, a press opens the
+title menu: NEW GAME alone, or CONTINUE, NEW GAME, VS MODE and BREEDING once a
+save exists. CONTINUE shows the master's name, play time and party; confirm to
+resume or press X to return to the menu.
 
 ## Port structure
 
@@ -195,6 +203,7 @@ overview screens use the ROM font.
 - `src/battle.rs` / `src/combat_rules.rs`: ordered rounds, skills, and ROM arithmetic.
 - `src/formation.rs` / `src/arena.rs`: enemy teams, registration and tournament results.
 - `src/cinema.rs`: native Starry Night, spirit-birth and staff-roll transitions.
+- `src/intro.rs`: the boot intro, title screen, title menu and play clock.
 - `src/field.rs`: ROM towns, NPC interaction, and early-room doors.
 - `src/world.rs`: dungeon screens, encounters, loot, movement, and gate progression.
 - `src/walking.rs`: fractional player motion, pixel positions, and follower trails.
@@ -238,7 +247,9 @@ See [Rust migration notes](docs/RUST_MIGRATION.md) for validation and architectu
 - M in a dungeon: open the full-floor overview; M or Escape closes it.
 - H at the farm or in a dungeon: use the active monster’s learned recovery skills.
 - B in legacy/sandbox journeys at the farm: the breeding shrine menu (breed from the party or farm, hatch farm eggs, letters/Backspace to name a newborn).
-- L at the title screen: load `dwm-save.dat` from the current directory.
+- Intro: Enter, Space, Z or X skips ahead. Title: a press opens the title menu.
+- Title menu: Up/Down picks a row, Enter confirms. CONTINUE loads
+  `dwm-save.dat` from the current directory; X backs out of its summary.
 - Escape or X: back out of a window. OPTN → FARM returns from a dungeon.
 - Escape at the title screen, or closing the window: quit.
 
@@ -342,6 +353,25 @@ port.
   The extractor now re-encodes both decoded tables and requires byte-for-byte
   equality with the ROM; it also checks the 197 family recipes, 24 `$FFFF`
   separators, and `$0000` terminator.
+- The front end is mode `$C88A` = 0 (ROM0 `$030F` → `$15:$4009`/`$42B3`).
+  `$C88B` 0 runs the intro handler `$5F:$4619`; screen `$C88C` (logo
+  `$C88D`) is loaded by `$5F:$441C`, and a raised `$C88E` makes the main loop
+  (`$02DB`) wait for the fade-out and reload. The logos hold 60, 180 and 180
+  frames, and the DRAGON WARRIOR logo 120. Each star pass is two `$C0DC` object
+  records drawn by `$02:$6A78`, which step the frame lists at `$02:$4E17`. The
+  title plays music `$06` and restarts it when it ends (`$49B3`, about 89 s).
+  A, B or Start skips (`$463F`): Eidos to Enix, anything later to the title,
+  the title to the menu. `$C88B` 1 is the title menu (`$15:$42F1`): windows
+  `$15:$6454`/`$647D`, a blinking `$E8` cursor (16 frames on, 16 off) that turns
+  `$E9` when chosen, and the CONTINUE summary `$15:$673B`. VS MODE and
+  BREEDING show bank `$41` text `$021B` when no partner answers.
+  `tests/test_rom_intro.py` runs the cartridge's handler alongside the port and
+  compares every object, timer and sound.
+  The play clock is `$CAB5`–`$CAB8` (frames, seconds, minutes, hours, held at
+  99:59:59), advanced by the field (`$01:$67F8`) and battle (`$50:$6D78`) loops.
+  Still native: the port advances it on every story frame outside the
+  cinemas, and the link options answer at once rather than after the ROM's
+  serial attempt. Party slot tiles `$DA`–`$DC` are blank in the loaded sheet.
 - Gate generation is also table-driven in bank `$16`. The new extractor decodes
   all 32 gate configurations, floor-type probability rows, maze piece/order and
   pattern data, screen lookup tables, encounter-rate modifiers, and boss EIDs.
@@ -379,8 +409,9 @@ and independent Surround/SandStorm marks. Earlier stat stages and accuracy
 ailments are migrated when loading. It reads
 formats 1–15. Formats 1–4 receive a new dungeon floor because their layouts
 were not stored; format 5 preserves its older compact map. Writes use a temporary
-file followed by rename, and closing the title
-screen with no loaded party leaves the existing save intact.
+file followed by rename, and closing the window during the intro or title
+menu leaves the existing save intact. Story saves keep the play clock in
+their `$CAB5`–`$CAB8` snapshot, so earlier saves start it at 0:00.
 
 The recovery menu follows the ROM's field skill menu (`src/recovery.rs`). It
 lists every learned skill, but only Heal, HealMore, HealAll, HealUs, HealUsAll,
