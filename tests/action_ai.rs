@@ -57,6 +57,9 @@ fn class_zero_and_command_shortcuts() {
         counts: [1, 1],
         stale: 0,
         battle_kind: 0,
+        reentry: false,
+        menu: false,
+        group_bonus: [0; 3],
         slots: [rules::AiSlot {
             alive: true,
             hp: 10,

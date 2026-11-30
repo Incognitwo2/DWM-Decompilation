@@ -104,7 +104,11 @@ fn landing_scales_the_ordinary_strike_by_half_again() {
         g.enemy_wards.guard = 0;
         g.rng = Rng::seeded(seed);
         let attack = g.party_physical_hit(0, 0x3a);
+        // Attack draws step, accuracy, critical gate and damage words;
+        // HighJump has no critical gate (flags8 bit 4), so one word ahead
+        // its damage roll reads the same word.
         g.rng = Rng::seeded(seed);
+        g.rng.word();
         let landing = g.party_physical_hit(0, 0x42);
         if attack.critical || attack.damage == 0 || landing.damage == 0 {
             continue;

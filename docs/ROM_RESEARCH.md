@@ -258,9 +258,10 @@ key matches 2,819 original-byte cases, including low-stat priority boundaries.
 (`$541E`) runs the bank `$57` action AI, and state 2 (`$5427`) fixes the
 target and rolls the tendency passes before it sets `$DD13` = 2. So the draws
 come slot by slot, in this order:
-- the obedience byte (`$57:$7A16`, one `$7F2C` call). Every monster that
-  `$2F76` passes and that is not confused draws it, and that includes
-  opponents, whose WLD keeps them obedient.
+- the obedience byte (`$57:$7A16`, one `$7F2C` call). Every party monster
+  that `$2F76` passes and that is not confused draws it. Opponents do not:
+  battle setup fills their `$DD03` with `$FF`, and bit 6 sends `$6E97` straight
+  to `$7129` (confirmed by a full-CPU round trace).
 - the action AI (`$7129`), also for incapacitated actors.
 - the target (`$5498`). An incapacitated actor (`$543D`) takes Attack at
   itself and draws nothing.
@@ -286,13 +287,16 @@ LifeSong (`$DB06` bit 2, `$DB07` bit 4) skips the menu with `$DD13` = 2
 (`$4EC9`), so it draws nothing in the command phase.
 
 **Disobedience by tactic.** `$6EF1` → `$6EF4` marks a disobedient monster
-with `$DD03` bit 6 (`$6F11`). Only under COMMAND (`$DD72` = `$81`) does it then
-take `$7F5F`'s own action in the command phase, so that action also rolls
-the tendencies and keys the turn: Defence gets `+$600`. Under CHARGE, MIXED
-or CAUTIOUS it jumps to `$7129` and the AI's action stands. Bit 6 only
-matters if `$53:$47A8` re-enters the AI mid-round: `$6E97` → `$6F64` then
-gives the own action without a message. `$50:$5FD5` clears it with the
-other high bits of `$DD03`.
+with `$DD03` bit 6 (`$6F11`). Both menu exits set `$C8DA` = `$81` before the
+round (`$50:$48BB` FIGHT, `$4EB2` COMMAND), which `$6EDB` copies to `$DD72`,
+so under every tactic `$6F13` goes on to `$6F1F`: a free monster shows `$B4`
+and takes `$7F5F`'s own action in the command phase. That action also rolls
+the tendencies and keys the turn: Defence gets `+$600`. Only the ordered
+group's tendency in the roll differs by tactic (`$78D4`). An actor held by
+`$DB02 & $DC`, `$DB05 & $1F`, `$DB06` bit 2 or `$DB07 & $D0` falls through
+to `$7129` instead. If the AI re-enters mid-round (below), bit 6 sends
+`$6E97` → `$6F64` straight back to the own action without a message.
+`$50:$5FD5` clears the bit with the other high bits of `$DD03`.
 
 **Sorter** (`$55C2`-`$565B`). Keys sit at `$DB61` and actors at `$DB4C`. It is
 a bubble sort: pass `d` = 8 down to 1 compares the pairs `(e, e+1)` for
@@ -313,11 +317,62 @@ victory, escape or defeat cancels the remaining actions. Status timers tick
 once at round end. Item plans store item IDs, so prior consumption cannot
 invalidate bag indices. The port decides disobedience in the command phase
 and prints `$B4` at the monster's turn; the ROM prints it during the command
-phase. Still native:
-- the draws inside each executed turn.
-- the party has no mid-round AI re-entry, so `$DD03` bit 6 has no effect.
-- LifeSong's `$DB07` bit 4 has no native state, so a singing monster under
-  COMMAND still enters the command phase.
+phase.
+
+**Draws inside a turn** (`$53`). After the turn start's word (`$45CA`, read
+only by the curse `$4C50` through `$C89A`), each target step draws an unused
+word (`$5421`) and the accuracy word (`$5763`). Spells, heals and breaths roll
+power from that word's `$C899`. A strike then rolls the critical gate
+(`$58AC`) only with record byte 8 bit 4 set, not full force and not TwinHits,
+then damage (`$52:$60D7`) and BladeD's counter (`$7C16`). The dodge check
+(`$5091`) sits between the step word and accuracy and redraws while it lands
+back on the dodger (`$514C`). The status ladders (`$52:$67EC`-`$6825`) draw
+only for rank-dependent rungs (`rules::lazy_roll`); the sleep check (`$4AEB`)
+and the poison spread (`$50:$6BC4`) read the current state without drawing.
+After the HP and MP curses the monster still acts unless its HP reached 0
+(`$45E3`).
+
+**Mid-round AI re-entry** (`$53:$46A8`). At its turn, after `$45CA`, an
+actor of class 2 (`$DD0B`) that is not the round's first actor (`$DB82` ≠
+0) runs the action AI again (`$D9ED` = `$18`) and then its target pick, unless
+`$DD72` or `$C88B` is set, it is an ordered COMMAND monster (`$4E01`), it
+holds tendency flags (`$DB42`), plans `$55` or an action with record byte 7
+bit 3, is confused, airborne or in LifeSong's second turn. The re-entry AI
+(`$D9ED` ≥ `$15`) never guards: a rank-3 first group attacks at cursor 4
+(`$73FF`) and a weak rank-3 group moves on (`$7614`). A party slot's re-entry first rolls obedience again (`$6E97` →
+`$6EDE`, a `$7A4A` draw). A monster that now disobeys takes `$7F5F`'s action
+without `$B4` (`$6F1F` → `$6F64`, as `$D9ED` ≠ 1). One that disobeyed in the
+command phase keeps that action (bit 6). `$53:$44E0` clears `$DD72` at
+every turn's start. Without a re-entry,
+`$4733` has every class-1 or class-2 actor that is not confused nor under
+COMMAND re-pick its living target (`$D9ED` = `$19` → `$58:$5C48` → `$5498`);
+Farewell, `$95`, `$96` and `$AD` keep theirs, and Sacrifice re-picks unless
+`$DB03` bit 0 is set.
+
+**Targets by action** (`$58:$5498`). The table at `$58:$401D` gives each
+action its routine. Group, self and ally routines (`$62BF`, `$62CD`,
+`$635F`, `$6367`, `$63D6`) draw nothing. `$642C` (HighJump, QuadHits,
+CallHelp, YellHelp, HitEnemy, Trip) draws once and takes living slot
+`C899 % count` (`$63FD`). Massacre (`$6379`) reads `$C899`/`$C89A` without
+a draw. Attack's `$41E9` sends an opponent to `$441B`. For a party actor it
+is a target AI of its own that rolls a damage estimate (`$52:$60D7`) per foe
+and checks metal bodies (`$660D`). The elemental slashes (`$5339`-`$53B6`),
+Sleep, Sap and the other single-foe routines have their own rules too.
+
+**LifeSong** (`$52:$4DA0`). The cast sets `$DB07` bit 5. The round-end
+aging (`$50:$6B06`, before the next command phase) moves it to bit 4. Bit 4
+forces AI action `$95` and, under COMMAND, skips the menu. The second turn
+(`$4DAA`) clears both bits after the turn start, draws a target step, then
+rolls `$4DAE`: below `$80`, or with no fallen ally, `$CB`.
+
+The port draws all of the above for opponents, and runs the re-entry, its
+obedience roll and the own action for tactic-driven party members. Still
+native:
+- the party's `$41E9` target AI: a tactic member takes living foe
+  `C899 % count` in the command phase and does not re-pick at its turn
+  (`$4733`), so its `$60D7` draws are missing.
+- the single-foe target routines other than `$441B` and `$642C`
+  (approximated by `$441B`), and Massacre's pick.
 
 DEF movers `$52:$5DFC/$5E3E` and AGL movers `$5EB4/$5F08` operate on current
 values using half the base stat, not percentage stages. DEF can reach zero; AGL
@@ -445,19 +500,32 @@ The status screen shows it (`$07:$458C`) and battle setup copies it to `$DC23`
 
 The roll and the own-action pick match 7,608 + 432 original-byte cases
 (`tests/test_rom_obedience.py`). The port draws the byte in the command phase,
-as the ROM does. Only ordered monsters (COMMAND, `$DD03` = 3) can lose their
-order to the own action; see the turn order notes. Saves keep WLD in an
-optional `WILD` trailer; older saves load 0.
+as the ROM does. Under every tactic a disobedient monster takes the own action;
+see the turn order notes. Saves keep WLD in an optional `WILD` trailer; older
+saves load 0.
 
-Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, BadMeat's roster
-flag, and wildness for gift monsters and the starter (left at 0).
+**Tactic training** (`$57:$6FD2`-`$708F`). After an obedient roll in the
+command phase of a menu round (`$D9EC` = 5, `$DD72` = `$81`), the monster's
+four tendencies (`$DC44`/`$DC4C`/`$DC54`/`$DC5C`) move by a signed row of the
+tactic's table: CHARGE `$70A9`, MIXED `$70C9`, CAUTIOUS `$70E9` and COMMAND
+`$7109`. Rows 4-7 apply when the fourth tendency is `$97` or more; within
+four rows, `$DB9B[slot]` picks 0 below 10, 1 below 20, 2 below 30, else 3.
+Each tendency saturates at 0 and `$FF` (`$7092`). CHARGE adds 2-10 to physical
+and 1-4 to the fourth tendency, with −1 status; MIXED and CAUTIOUS do the same
+for status and support; COMMAND takes 1-2 off the fourth tendency.
+
+Not ported: tactic training, BadMeat's roster flag, and wildness for gift
+monsters and the starter (left at 0).
 
 ## Bank `$57` action AI
 
 `$58:$541E` calls `$57:$6E0E` for each actor: a state machine on `$D9EE` with
 states `$6E2A`, `$7129`, `$73B9`, `$7529`, `$7439`, `$75A2`, `$7859` and `$7865`.
 State 0 runs the obedience roll above and clears `$DCE4`, `$DCFC`-`$DD02` and the
-carried `$DB50`-`$DB52` (so they are 0 here). The action lands in `$DCEC[slot]`.
+carried `$DB50`-`$DB52`. An obedient party slot then sets its tactic's entry
+(`$DB50` CHARGE, `$DB51` MIXED, `$DB52` CAUTIOUS) to `$2D`, or `$14` outside a
+menu round (`$6FBC`). An actor that is not free or is confused (`$6E7F`)
+goes to `$7129` without the roll or the bonus. The action lands in `$DCEC[slot]`.
 Each `$7F2C` call refreshes `$C899:$C89A`; the port's `word` argument stands for
 it. ROM slots are 0-2 for the party and 4-6 for opponents.
 
@@ -470,19 +538,20 @@ in `$DC64[slot*16 + 2k]`, beside the id at `$DC65`; empty entries get 0. Groups 
 are physical, status and support. Skills in groups 4, 5, 6 and 8 never match a
 ranked group, except the class-0 quirk below.
 
-**Scores** (`$71B9`, `$72CE`). Each group scores tendency/10 + word mod divisor,
-8-bit wrap. The divisor is 10, except for ordinary opponents (slot ≥ 3, no link
+**Scores** (`$71B9`, `$72CE`). Each group scores its `$DB50`-`$DB52` entry +
+tendency/10 + word mod divisor, 8-bit wrap; only party slots 0-2 read `$DB50`. The divisor is 10, except for ordinary opponents (slot ≥ 3, no link
 play), where it falls with the tendency: 30 below 50, 25 below 100, 20 below 150,
 10 above.
 - Physical gains 30 when the actor holds `$DB03 & $0C` (TwinHits/ALLCHANGE) or
   `$DB06 & $33` (ChargeUP/SuckAir). The earlier note read `$DB05`, but the walk is
-  `$DB03`, `[hl+]`, two `inc hl`. A party member under COMMAND skips this bonus.
+  `$DB03`, `[hl+]`, two `inc hl`. Party slots 0-2 skip it whenever `$C8DA` is
+  `$81` (`$7202`), which both menu exits set, so under any tactic.
 - Class 2 (`$7267`) adds 30 to support when the actor knows a heal (`$2B`-`$2F`,
   `$93`, `$94`) and one of the first `$DB74/$DB75` living members of its side has
   6 × HP (`$DBA3`, 16-bit) below max HP (`$DBB3`).
 - `$719B` takes 30 off support (floor 0) when `$DB76` is 0. `$DB76` is the round
   counter (`$50:$6D6F`): 1 in the first ordinary round, 0 only during a surprise
-  opening round. A COMMAND party member is exempt.
+  opening round. Slots 0-3 are exempt while `$C8DA` is `$81` (`$71A2`).
 - Party slots under COMMAND (`$C8DA` = `$81`, `$DD03` = 3) skip straight to
   `$7859` and keep their order.
 

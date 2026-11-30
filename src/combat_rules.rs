@@ -186,6 +186,19 @@ pub fn physical_rider_lands(rank: u8, byte: u8, amplified: bool) -> bool {
         _ => 63,
     }
 }
+/// The `$52:$67EC`-`$6839` rungs draw (`$6890`-`$68B4`) only when the
+/// outcome depends on `$C899`; rank 0 (or 1), immune targets and focus
+/// bypasses settle without a draw. Every drawing threshold lies in
+/// `$3F..=$D8`, so the outcome is byte-dependent exactly when byte 0 lands
+/// and byte `$FF` fails.
+pub fn lazy_roll(draw: impl FnOnce() -> u8, lands: impl Fn(u8) -> bool) -> bool {
+    let low = lands(0);
+    if low == lands(0xff) {
+        low
+    } else {
+        lands(draw())
+    }
+}
 pub fn stat_debuff_lands(rank: u8, byte: u8, flags: u8, sure_hit: bool) -> bool {
     if rank >= 3 {
         return false;
@@ -811,13 +824,13 @@ pub enum CurseTurn {
     Quiet,
     /// `$1A`: the turn is lost.
     Frozen,
-    /// `$1B`: HP falls by max HP/6 (to no less than 0); the turn is lost.
-    /// The message shows even for a loss of 0. `$4CE5` tests slot 0's HP
-    /// (`$DBA3`, unindexed) instead of the cursed monster's, so with a fainted
-    /// party lead the turn is lost silently (`None`).
+    /// `$1B`: HP falls by max HP/6 (to no less than 0); the monster still
+    /// acts unless that took it to 0. The message shows even for a loss of 0.
+    /// `$4CE5` tests slot 0's HP (`$DBA3`, unindexed) instead of the cursed
+    /// monster's, so with a fainted party lead nothing happens (`None`).
     Hp(Option<i32>),
-    /// `$1C`: MP falls by max MP/6 (at most the MP left); the turn is lost.
-    /// A loss of 0 is silent.
+    /// `$1C`: MP falls by max MP/6 (at most the MP left); the monster still
+    /// acts. A loss of 0 is silent.
     Mp(i32),
     /// `$19`: the monster becomes confused and acts confused this turn.
     Confused,
@@ -1238,6 +1251,15 @@ pub struct AiInput {
     pub stale: u8,
     /// `$DB73`: 0 an ordinary battle, 1 a fixed one, 2 the arena.
     pub battle_kind: u8,
+    /// `$D9ED` ≥ `$15`: the turn's re-entry (`$53:$46A8`) rather than the
+    /// command phase. A weak rank-3 group then never guards.
+    pub reentry: bool,
+    /// `$C8DA` = `$81`: the round came from the battle menu (`$50:$48BB`,
+    /// `$4EB2`). Party slots then skip the powered-up and round-0 terms.
+    pub menu: bool,
+    /// `$DB50`-`$DB52`, added to the physical, status and support scores:
+    /// `$2D` on the tactic's group for an obedient party slot (`$57:$6FBC`).
+    pub group_bonus: [u8; 3],
     pub slots: [AiSlot; 8],
 }
 fn ai_group(id: u8) -> u8 {
@@ -1254,7 +1276,7 @@ fn ordinary_opponent(slot: usize) -> bool {
 fn ai_scores(input: &AiInput, word: &mut dyn FnMut() -> u16) -> [u8; 3] {
     let me = &input.slots[input.slot];
     let enemy = ordinary_opponent(input.slot);
-    let mut score = |tendency: u8| -> u8 {
+    let mut score = |tendency: u8, bonus: u8| -> u8 {
         let roll = word();
         let divisor = if enemy {
             match tendency {
@@ -1266,19 +1288,28 @@ fn ai_scores(input: &AiInput, word: &mut dyn FnMut() -> u16) -> [u8; 3] {
         } else {
             10
         };
-        (tendency / 10).wrapping_add((roll % divisor) as u8)
+        // `$72CE`: bonus + tendency / 10, then the roll.
+        bonus
+            .wrapping_add(tendency / 10)
+            .wrapping_add((roll % divisor) as u8)
     };
     let mut scores = [0u8; 3];
-    scores[0] = score(input.tendencies[TENDENCY_PHYSICAL]);
+    // `$71C7`: only party slots 0-2 read `$DB50`.
+    let physical = if input.slot < 3 {
+        input.group_bonus[0]
+    } else {
+        0
+    };
+    scores[0] = score(input.tendencies[TENDENCY_PHYSICAL], physical);
     // `$7206`: a powered-up actor (`$DB03 & $0C`: TwinHits/ALLCHANGE;
-    // `$DB06 & $33`: ChargeUP/SuckAir) leans physical, except a party member
-    // under COMMAND.
-    let command = !enemy && input.tactic == TACTIC_COMMAND as u8;
-    if !command && (me.state[1] & 0x0c != 0 || me.state[4] & 0x33 != 0) {
+    // `$DB06 & $33`: ChargeUP/SuckAir) leans physical, except party slots
+    // 0-2 in a menu round (`$7202`).
+    let menu_party = input.slot < 3 && input.menu;
+    if !menu_party && (me.state[1] & 0x0c != 0 || me.state[4] & 0x33 != 0) {
         scores[0] = scores[0].wrapping_add(30);
     }
-    scores[1] = score(input.tendencies[TENDENCY_STATUS]);
-    scores[2] = score(input.tendencies[TENDENCY_SUPPORT]);
+    scores[1] = score(input.tendencies[TENDENCY_STATUS], input.group_bonus[1]);
+    scores[2] = score(input.tendencies[TENDENCY_SUPPORT], input.group_bonus[2]);
     // `$7267`: class 2 supports harder when an ally is below a sixth of its
     // max HP and the actor knows a heal.
     if input.class == 2 {
@@ -1297,7 +1328,8 @@ fn ai_scores(input: &AiInput, word: &mut dyn FnMut() -> u16) -> [u8; 3] {
             scores[2] = scores[2].wrapping_add(30);
         }
     }
-    if input.round == 0 && !(input.slot < 4 && command) {
+    // `$719B`: slots 0-3 skip it in a menu round (`$71A2`).
+    if input.round == 0 && !(input.slot < 4 && input.menu) {
         scores[2] = scores[2].saturating_sub(30);
     }
     scores
@@ -1497,8 +1529,10 @@ pub fn ai_action(
         let cursor = mem[6];
         let group = match cursor {
             6.. => return Some(AI_ATTACK),
+            // `$73F1`: under re-entry (`$73FF`) a rank-3 first group attacks.
             4 => match mem[3] {
                 1 => return Some(AI_ATTACK),
+                3 if input.reentry => return Some(AI_ATTACK),
                 3 if cautious => return Some(guard_or_attack()),
                 _ => mem[4],
             },
@@ -1566,7 +1600,8 @@ pub fn ai_action(
             }
             2 => skill(pick),
             _ if best >= 0x14 => skill(pick),
-            _ if !cautious => {
+            // `$7614`: re-entry moves on without the guard check.
+            _ if !cautious || input.reentry => {
                 mem[6] += 1;
                 continue;
             }

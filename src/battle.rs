@@ -82,6 +82,17 @@ pub fn knockout_line(name: &str, party: bool) -> String {
 pub fn critical_line() -> String {
     rom_line(0x79, "")
 }
+/// A strike that runs its own step, accuracy and critical draws
+/// (`physical_hit`): the physical skills without a power range that are not
+/// pure ailments, the riders, and the special handlers that strike (HighJump,
+/// RainSlash, CALLEVIL).
+pub fn is_strike(id: usize) -> bool {
+    let s = SKILLS[id];
+    if crate::skill_effects::is_special(id) {
+        return matches!(id, 0x42 | 0x57 | 0xab);
+    }
+    s.category >> 4 == 1 && s.party_min == 0 && s.damage_class != 3 || is_physical_rider(id)
+}
 pub fn is_physical_rider(id: usize) -> bool {
     (0x67..=0x69).contains(&id)
 }
@@ -255,8 +266,11 @@ fn apply_stat_skill(
     let down = matches!(name, "Sap" | "Defence" | "Slow" | "SlowAll");
     if down {
         let rank = ranks[if defense_change { 12 } else { 13 }].min(3);
-        let byte = if matches!(rank, 1 | 2) { rng.byte() } else { 0 };
-        if !rules::stat_debuff_lands(rank, byte, if wall { 0x40 } else { 0 }, focus) {
+        let flags = if wall { 0x40 } else { 0 };
+        if !rules::lazy_roll(
+            || rng.byte(),
+            |byte| rules::stat_debuff_lands(rank, byte, flags, focus),
+        ) {
             result.push_str(&rom_line(
                 rules::failure_message(0xb8, id as u8, party),
                 who,
@@ -395,7 +409,12 @@ fn apply_ailment(
     let flier = matches!(id, 0x7b | 0x7c) && species(target).can_fly;
     // Each handler's own check (`rules::ailment_check`); `$DB05` bit 6 is
     // MagicWall, bit 7 EerieLite.
-    if flier || !rules::ailment_check(id, rank, rng.byte(), db05, focus) {
+    if flier
+        || !rules::lazy_roll(
+            || rng.byte(),
+            |byte| rules::ailment_check(id, rank, byte, db05, focus),
+        )
+    {
         let message = match id {
             // The riders' follow-ups fail silently (`$52:$7B70`).
             0x67..=0x69 => None,
@@ -667,9 +686,12 @@ impl Game {
             )
         }
     }
-    /// One strike in the original order: handler damage (`$52` group 1),
-    /// BladeD counter (`$52:$6ECF`), accuracy, critical replacement, battle
-    /// cry (`$53:$59C3`) and the target guard (`$53:$59EC`).
+    /// One strike in the original order (`$53:$51E8`, per target): the
+    /// step word (`$5421`), airborne and iron checks, easy dodge (`$5622`),
+    /// accuracy (`$5747`), the critical gate (`$586A`), then the handler's
+    /// damage (`$52:$60D7`, skipped by a critical, which reuses the gate's
+    /// word), the BladeD counter (`$52:$6ECF`, `$7C16`), battle cry
+    /// (`$53:$59C3`) and the target guard (`$53:$59EC`).
     #[allow(clippy::too_many_arguments)]
     fn physical_hit(
         &mut self,
@@ -687,6 +709,11 @@ impl Game {
         guarding: Guarding,
     ) -> PhysicalHit {
         let s = SKILLS[id];
+        // `$53:$5421`: every target step draws a word that nothing reads
+        // (unless a dodge check already drew it).
+        if !std::mem::take(&mut self.step_drawn) {
+            self.rng.word();
+        }
         // `$53:$5427`: record byte 9 bit 5 cannot reach an airborne target
         // (`$C1`); `$5747` turns other byte-7-bit-7 strikes away the same way.
         if guarding.airborne && (s.flags9 & 0x20 != 0 || s.flags7 & 0x80 != 0) {
@@ -702,64 +729,16 @@ impl Game {
                 ..PhysicalHit::default()
             };
         }
-        let info = species(target);
-        let rank = if s.damage_class == 6 && (1..=26).contains(&s.status_id) {
-            guarding.ranks.unwrap_or(info.resistances)[s.status_id as usize - 1]
-        } else {
-            0
-        };
-        let families = ["Dragon", "Beast", "Flying", "Devil", "Zombie", "Material"];
-        let matched = (0x49..=0x4e).contains(&id) && info.family == families[id - 0x49];
-        let word = self.rng.word();
-        let mut ordinary = rules::physical_skill_damage(
-            rules::physical_damage(
-                rules::physical_skill_attack(attack, id),
-                defense,
-                word,
-                rear,
-            ),
-            id,
-            rank,
-            matched,
-            info.metal_body,
-            guarding.magic_wall,
-        );
-        // `$52:$6304/$6349/$633B` + `$6AC0`: family bonus via `$6979`.
-        if (0xd6..=0xd8).contains(&id) && info.family == ["Slime", "Bug", "Plant"][id - 0xd6] {
-            ordinary = rules::family_bonus(ordinary);
-        }
-        match id {
-            // Beserker (`$52:$6220`) doubles its own normal damage.
-            0x3d => ordinary = (ordinary.clamp(0, 0xffff) * 2) & 0xffff,
-            0x57 => ordinary = rules::rain_slash_damage(ordinary, self.sweep_index),
-            // HighJump's landing (`$52:$46EE`) scales its strike by 1.5 (`$6979`).
-            0x42 => ordinary = rules::family_bonus(ordinary),
-            _ => {}
-        }
-        let mut counter = None;
-        if rules::blade_counter_applies(guarding.guard, s.flags7, guarding.first) {
-            let byte = self.rng.byte();
-            counter = Some(
-                if rules::blade_counter_succeeds(ordinary, byte, guarding.fierce) {
-                    // `$52:$7CBD` stores the halved damage before the attack resumes.
-                    ordinary /= 2;
-                    ordinary
-                } else {
-                    0
-                },
-            );
-        }
         let helpless = status.helpless();
         // `$53:$5640`: a target that can act and holds `$DB42` bit 7 easily
         // dodges any byte-8-bit-7 action before the accuracy roll.
         if guarding.easy_dodge && s.flags8 & 0x80 != 0 && !helpless {
             return PhysicalHit {
-                counter,
                 dodged: true,
                 ..PhysicalHit::default()
             };
         }
-        let word = self.rng.word();
+        let mut word = self.rng.word();
         if !rules::attack_lands(
             s.flags7,
             s.flags8,
@@ -770,29 +749,26 @@ impl Game {
             false,
             word,
         ) {
-            return PhysicalHit {
-                counter,
-                ..PhysicalHit::default()
-            };
+            return PhysicalHit::default();
         }
-        let (mut damage, mut critical) = (ordinary, false);
+        // The critical paths (`$53:$586A`). Full force (`$DB42` bit 0) and
+        // TwinHits (`$DB03` bit 3) skip the gate's draw, so full force reads
+        // the accuracy word.
+        // EvilSlash and Massacre (byte 8 bit 4 clear) skip the gate; their
+        // handlers draw nothing and read the accuracy word.
+        let mut critical = None;
         if id == 0x40 {
-            let word = self.rng.word();
             if !rules::evil_slash_lands(helpless, word as u8) {
-                return PhysicalHit {
-                    counter,
-                    ..PhysicalHit::default()
-                };
+                return PhysicalHit::default();
             }
-            (damage, critical) = (rules::critical_damage(attack, word, false), true);
+            critical = Some(rules::critical_damage(attack, word, false));
         } else if id == 0x3f {
             // Massacre sets the critical flag (`$DB04` bit 7) outright.
-            let word = self.rng.word();
-            (damage, critical) = (rules::critical_damage(attack, word, false), true);
-        } else if rules::twin_hits_applies(guarding.twin, s.flags8) {
-            damage = rules::twin_hits_damage(damage);
-        } else if s.flags8 & 0x10 != 0 {
-            let word = self.rng.word();
+            critical = Some(rules::critical_damage(attack, word, false));
+        } else if !rules::twin_hits_applies(guarding.twin, s.flags8) && s.flags8 & 0x10 != 0 {
+            if flags & rules::ROUND_FULL_FORCE == 0 {
+                word = self.rng.word();
+            }
             let info = species(attacker);
             // `$53:$589B`: full force takes the critical path without the species roll.
             if flags & rules::ROUND_FULL_FORCE != 0
@@ -805,8 +781,69 @@ impl Game {
                     word as u8,
                 )
             {
-                (damage, critical) = (rules::critical_damage(attack, word, id == 0x51), true);
+                critical = Some(rules::critical_damage(attack, word, id == 0x51));
             }
+        }
+        let mut damage = match critical {
+            Some(damage) => damage,
+            None => {
+                let word = self.rng.word();
+                let info = species(target);
+                let rank = if s.damage_class == 6 && (1..=26).contains(&s.status_id) {
+                    guarding.ranks.unwrap_or(info.resistances)[s.status_id as usize - 1]
+                } else {
+                    0
+                };
+                let families = ["Dragon", "Beast", "Flying", "Devil", "Zombie", "Material"];
+                let matched = (0x49..=0x4e).contains(&id) && info.family == families[id - 0x49];
+                let mut ordinary = rules::physical_skill_damage(
+                    rules::physical_damage(
+                        rules::physical_skill_attack(attack, id),
+                        defense,
+                        word,
+                        rear,
+                    ),
+                    id,
+                    rank,
+                    matched,
+                    info.metal_body,
+                    guarding.magic_wall,
+                );
+                // `$52:$6304/$6349/$633B` + `$6AC0`: family bonus via `$6979`.
+                if (0xd6..=0xd8).contains(&id)
+                    && info.family == ["Slime", "Bug", "Plant"][id - 0xd6]
+                {
+                    ordinary = rules::family_bonus(ordinary);
+                }
+                match id {
+                    // Beserker (`$52:$6220`) doubles its own normal damage.
+                    0x3d => ordinary = (ordinary.clamp(0, 0xffff) * 2) & 0xffff,
+                    0x57 => ordinary = rules::rain_slash_damage(ordinary, self.sweep_index),
+                    // HighJump's landing (`$52:$46EE`) scales its strike by 1.5.
+                    0x42 => ordinary = rules::family_bonus(ordinary),
+                    _ => {}
+                }
+                if rules::twin_hits_applies(guarding.twin, s.flags8) {
+                    ordinary = rules::twin_hits_damage(ordinary);
+                }
+                ordinary
+            }
+        };
+        let critical = critical.is_some();
+        // `$52:$6ECF` → `$7BEC`: the counter draws only against a target
+        // that can act (`$2F76`).
+        let mut counter = None;
+        if rules::blade_counter_applies(guarding.guard, s.flags7, guarding.first) && !helpless {
+            let byte = self.rng.byte();
+            counter = Some(
+                if rules::blade_counter_succeeds(damage, byte, guarding.fierce) {
+                    // `$52:$7CBD` stores the halved damage before the attack resumes.
+                    damage /= 2;
+                    damage
+                } else {
+                    0
+                },
+            );
         }
         // `$53:$5971/$5998` both continue to the battle-cry multiplier at `$59C3`.
         if flags & rules::ROUND_BATTLE_CRY != 0 {
@@ -987,6 +1024,48 @@ impl Game {
         }
         hit
     }
+    /// A strike a dodge turned onto the attacker's own side: the same full
+    /// strike (accuracy, gate, damage) against an ally.
+    pub fn same_side_hit(&mut self, actor: Who, target: Who, id: usize) -> PhysicalHit {
+        let marks = match actor {
+            Who::Party(i) => self.party[i].accuracy_marks,
+            Who::Enemy(slot) => {
+                self.select_opponent(slot);
+                self.enemy_accuracy_marks
+            }
+        };
+        let wards = self.who_wards(target);
+        let guarding = Guarding {
+            guard: wards.guard,
+            first: self.strike_pass == 0,
+            twin: self.who_wards(actor).twin,
+            iron: wards.iron,
+            side_step: wards.has(ST_SIDE_STEP),
+            berserk: wards.has(ST_BESERK),
+            magic_wall: wards.magic_wall,
+            airborne: wards.airborne(),
+            ranks: match target {
+                Who::Party(i) => Some(self.party[i].resistance_ranks()),
+                Who::Enemy(_) => None,
+            },
+            ..Guarding::default()
+        };
+        let (defense, agility) = self.who_defense_agility(target);
+        self.physical_hit(
+            self.who_species(actor),
+            self.who_base(actor).attack,
+            marks,
+            self.who_species(target),
+            defense,
+            agility,
+            self.who_ailments(target),
+            matches!(actor, Who::Enemy(_)),
+            target == Who::Party(2),
+            id,
+            0,
+            guarding,
+        )
+    }
     pub fn enemy_physical_hit(&mut self, target: usize, id: usize) -> PhysicalHit {
         let d = &self.party[target];
         let flags = self.party_round_flags.get(target).copied().unwrap_or(0);
@@ -1147,7 +1226,14 @@ impl Game {
         if self.acting_flags & rules::ROUND_CELESTIAL == 0 {
             self.party[actor].mp -= cost;
         }
-        let amount = rules::skill_power(s.party_min, s.party_range, self.rng.byte());
+        // In battle each target's step draws (`target_step`) and the power
+        // reads its `$C899`; strikes draw inside `physical_hit`.
+        let strike = !in_field && is_strike(id);
+        let mut amount = if in_field {
+            rules::skill_power(s.party_min, s.party_range, self.rng.byte())
+        } else {
+            0
+        };
         let target_name = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
             upper(self.party[target.min(self.party.len() - 1)].display_name())
         } else {
@@ -1166,8 +1252,14 @@ impl Game {
             .to_string()
         };
         if let Some(ward) = ward_skill(id) {
+            if !in_field {
+                self.target_step();
+            }
             self.party_cast_ward(ward, target, &mut result);
         } else if !in_field && crate::skill_effects::is_special(id) {
+            if !strike {
+                self.target_step();
+            }
             let t = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
                 Who::Party(target)
             } else {
@@ -1191,6 +1283,10 @@ impl Game {
             for i in first..last.min(self.party.len()) {
                 if self.party[i].hp == 0 && !matches!(s.name, "Vivify" | "Revive") {
                     continue;
+                }
+                if !in_field {
+                    let byte = self.target_step();
+                    amount = rules::skill_power(s.party_min, s.party_range, byte);
                 }
                 if i != actor && rules::iron_blocks(self.party[i].wards.iron, id, s.flags8, true) {
                     result.push_str(&iron_text(&upper(self.party[i].display_name())));
@@ -1287,10 +1383,17 @@ impl Game {
             }
             for (index, slot) in targets.into_iter().enumerate() {
                 self.select_opponent(slot);
-                let amount = if index == 0 {
-                    amount
+                let amount = if strike {
+                    0
+                } else if in_field {
+                    if index == 0 {
+                        amount
+                    } else {
+                        rules::skill_power(s.party_min, s.party_range, self.rng.byte())
+                    }
                 } else {
-                    rules::skill_power(s.party_min, s.party_range, self.rng.byte())
+                    let byte = self.target_step();
+                    rules::skill_power(s.party_min, s.party_range, byte)
                 };
                 self.apply_offensive_skill(id, actor, amount, &mut result);
             }
@@ -1384,14 +1487,15 @@ impl Game {
                         break;
                     }
                     // `$52:$6F71/$6F83`: QuadHits takes a random living
-                    // opponent every pass; BiAttack keeps its target and
-                    // re-picks only after a knockout.
-                    if id == 0x51 || self.enemy_hp == 0 {
+                    // opponent before every later pass; BiAttack keeps its
+                    // target and re-picks only after a knockout. `$58:$63FD`
+                    // takes living battler `$C899 % count`.
+                    if id == 0x51 && pass > 0 || self.enemy_hp == 0 {
                         let living = self.living_opponents();
                         if living.is_empty() {
                             break;
                         }
-                        let slot = living[self.rng.index(living.len())];
+                        let slot = living[usize::from(self.rng.byte()) % living.len()];
                         self.select_opponent(slot);
                         if self.enemy_hp == 0 {
                             break;
@@ -1694,7 +1798,10 @@ impl Game {
                 if self.enemy_ailments.has(Ailments::STOP_SPELL) {
                     continue;
                 }
-                if rules::ailment_lands(true, rank, self.rng.byte(), db05) {
+                if rules::lazy_roll(
+                    || self.rng.byte(),
+                    |byte| rules::ailment_lands(true, rank, byte, db05),
+                ) {
                     self.enemy_ailments.set(Ailments::STOP_SPELL);
                     text.push_str(&rom_line(0x88, &name));
                 } else {
@@ -1847,8 +1954,8 @@ impl Game {
     fn lands_high_jump(&self, w: Who, id: usize) -> bool {
         id == 0x42 && self.who_wards(w).airborne()
     }
-    /// `$50:$6ABC`: every slot's round-scoped states age before the first
-    /// action of a round.
+    /// `$50:$6ABC`: every slot's round-scoped states age at the round's end,
+    /// before the next command phase.
     fn age_battle_round(&mut self) {
         for m in &mut self.party {
             m.wards.age_round();
@@ -1860,9 +1967,52 @@ impl Game {
         }
         self.select_opponent(current);
     }
+    /// `$53:$46A8`: at its turn (after the turn start), an AI-driven actor
+    /// of class 2 (`$DD0B`, INT 179 and up) that is not the round's first
+    /// actor (`$DB82` ≠ 0) re-runs the action AI (`$D9ED` = `$18`), unless it
+    /// holds tendency flags (`$DB42`), plans `$55` or an action with record
+    /// byte 7 bit 3 (`$DCFD`), is confused, airborne (`$DB06` bit 2) or in
+    /// LifeSong's second turn (`$DB07` bit 4). Ordered party members under
+    /// COMMAND never re-enter (`$4E01`).
+    fn ai_reenters(&self, w: Who, action: usize, flags: u8) -> bool {
+        let clamp = |v: i32| v.clamp(0, 0xffff) as u16;
+        let class = rules::ai_class(clamp(self.who_intelligence(w)), matches!(w, Who::Enemy(_)));
+        let wards = self.who_wards(w);
+        class == 2
+            && self.round_turn > 0
+            && flags == 0
+            && action != 0x55
+            && SKILLS.get(action).is_none_or(|s| s.flags7 & 0x08 == 0)
+            && !self.who_ailments(w).has(Ailments::CONFUSED)
+            && !wards.airborne()
+            && !wards.has(ST_SONG_TURN)
+    }
+    /// `$53:$4733`: without a re-entry, an actor of class 1 or 2 that is not
+    /// confused nor under COMMAND re-picks its living target (`$D9ED` =
+    /// `$19` → `$58:$5C48` → `$5498`). Farewell, `$95`, `$96` and `$AD`
+    /// keep theirs; Sacrifice re-picks whatever the class unless `$DB03`
+    /// bit 0 is set.
+    fn turn_retargets(&self, w: Who, action: usize) -> bool {
+        if matches!(action, 0x32 | 0x95 | 0x96 | 0xad) {
+            return false;
+        }
+        if action == 0x14 {
+            return self.rom_state_bytes(w)[1] & 1 == 0;
+        }
+        let clamp = |v: i32| v.clamp(0, 0xffff) as u16;
+        let class = rules::ai_class(clamp(self.who_intelligence(w)), matches!(w, Who::Enemy(_)));
+        class != 0 && !self.who_ailments(w).has(Ailments::CONFUSED)
+    }
+    /// `$53:$5411`-`$5763`: each target's step draws a word nothing reads
+    /// (`$5421`) and the accuracy word (`$5763`). Spell, heal and breath
+    /// handlers roll their power from that word's `$C899`, returned here.
+    pub fn target_step(&mut self) -> u8 {
+        self.rng.word();
+        self.rng.byte()
+    }
     /// `$00:$2F76`: alive and free of `$DB02 & $D0`, `$DB05 & $3F` and
     /// `$DB07 & $C0` (sleep, paralysis, stuns, iron and the like).
-    fn rom_free(&self, w: Who) -> bool {
+    pub(crate) fn rom_free(&self, w: Who) -> bool {
         let s = self.rom_state_bytes(w);
         self.who_hp(w) > 0 && s[0] & 0xd0 == 0 && s[3] & 0x3f == 0 && s[5] & 0xc0 == 0
     }
@@ -1889,7 +2039,10 @@ impl Game {
                 | bit(ST_LANDING, 0x04)
                 | bit(ST_SUCK_AIR, 0x10)
                 | bit(ST_FOCUS, 0x80),
-            bit(ST_SIDE_STEP, 0x04) | bit(ST_SINGING, 0x20) | (wards.iron.min(3) << 6),
+            bit(ST_SIDE_STEP, 0x04)
+                | bit(ST_SONG_TURN, 0x10)
+                | bit(ST_SINGING, 0x20)
+                | (wards.iron.min(3) << 6),
             bit(ST_SUCK_ALL, 0x02)
                 | bit(ST_BESERK, 0x04)
                 | bit(ST_IMITATE, 0x08)
@@ -1996,12 +2149,41 @@ impl Game {
             } else {
                 u8::from(self.boss_encounter)
             },
+            reentry: false,
+            // Every native round comes from the menu.
+            menu: true,
+            group_bonus: self.tactic_bonus(actor),
             slots,
         }
     }
+    /// `$57:$6FBC`: an obedient party slot under CHARGE, MIXED or CAUTIOUS
+    /// that is free and not confused (`$6E7F`) carries `$2D` (the menu's
+    /// `$DD72` = `$81`) on its tactic's group into the scores.
+    fn tactic_bonus(&self, actor: Who) -> [u8; 3] {
+        let mut bonus = [0; 3];
+        if let Who::Party(i) = actor {
+            let tactic = usize::from(self.party[i].tactic);
+            if i < 3
+                && tactic < 3
+                && self.rom_free(actor)
+                && !self.party[i].ailments.has(Ailments::CONFUSED)
+            {
+                bonus[tactic] = 0x2d;
+            }
+        }
+        bonus
+    }
     /// `$57:$7129`: the current opponent's action. `None` is Attack.
     pub fn choose_enemy_skill(&mut self) -> Option<usize> {
-        let input = self.opponent_ai_input();
+        self.pick_enemy_skill(false)
+    }
+    /// [`Self::choose_enemy_skill`], run again at the turn when `reentry`
+    /// (`$53:$46A8`).
+    fn pick_enemy_skill(&mut self, reentry: bool) -> Option<usize> {
+        let input = rules::AiInput {
+            reentry,
+            ..self.opponent_ai_input()
+        };
         let (mp, wards, ailments) = (self.enemy_mp, self.enemy_wards, self.enemy_ailments);
         // The ROM's other group scripts are not ported; skills the native
         // engine cannot run drop out with the usability script `$45F2`.
@@ -2025,7 +2207,15 @@ impl Game {
     /// CAUTIOUS does this round. Targets follow `$58:$5498`'s living-battler
     /// roll for opponents; a single-ally skill goes to the weakest ally.
     pub fn choose_party_tactic_action(&mut self, i: usize) -> PlannedAction {
-        let input = self.ai_input(Who::Party(i));
+        self.party_tactic_action(i, false)
+    }
+    /// [`Self::choose_party_tactic_action`], run again at the turn when
+    /// `reentry` (`$53:$46A8`).
+    fn party_tactic_action(&mut self, i: usize, reentry: bool) -> PlannedAction {
+        let input = rules::AiInput {
+            reentry,
+            ..self.ai_input(Who::Party(i))
+        };
         let m = &self.party[i];
         let (mp, wards, ailments) = (m.mp, m.wards, m.ailments);
         let usable = |id: u8| {
@@ -2202,8 +2392,10 @@ impl Game {
     }
     /// `$53:$45CA`/`$4C50`: the curse's turn-start roll. Returns the text when
     /// the turn is lost; a curse that confuses (`$19`) adds confusion.
-    fn curse_strikes(&mut self, w: Who, name: &str, planned: Who) -> Option<String> {
-        let (byte, byte2) = (self.rng.byte(), self.rng.byte());
+    /// `$53:$4C50`: `word` is the turn start's draw; `$C899` (its low byte
+    /// here) decides whether the curse acts and `$C89A` how.
+    fn curse_strikes(&mut self, w: Who, name: &str, planned: Who, word: u16) -> Option<String> {
+        let (byte, byte2) = (word as u8, (word >> 8) as u8);
         let (max_hp, max_mp) = match w {
             Who::Party(i) => (self.party[i].stats.hp, self.party[i].stats.mp),
             Who::Enemy(_) => (self.enemy().stats.hp, self.enemy().stats.mp),
@@ -2214,16 +2406,23 @@ impl Game {
             rules::CurseTurn::Quiet => None,
             // `$53:$4C87`: `$1A`, the turn is lost.
             rules::CurseTurn::Frozen => Some(rom_text(0x1a, name, "", "")),
-            // `$4CA5`/`$4CCB` return before any message, but the turn is
-            // still lost (`$D9EE` = 5).
-            rules::CurseTurn::Hp(None) | rules::CurseTurn::Mp(0) => Some(String::new()),
+            // `$D9EE` = 5: after the HP and MP curses the monster still
+            // acts, unless the HP loss took it to 0 (`$45E3`). `$4CA5`/`$4CCB`
+            // return before any message.
+            rules::CurseTurn::Hp(None) | rules::CurseTurn::Mp(0) => None,
             rules::CurseTurn::Hp(Some(n)) => {
                 self.set_who_hp(w, hp - n);
-                Some(rom_text(0x1b, name, &n.to_string(), ""))
+                let text = rom_text(0x1b, name, &n.to_string(), "");
+                if self.who_hp(w) == 0 {
+                    return Some(text);
+                }
+                self.turn_note = text;
+                None
             }
             rules::CurseTurn::Mp(n) => {
                 self.set_who_mp(w, mp - n);
-                Some(rom_text(0x1c, name, &n.to_string(), ""))
+                self.turn_note = rom_text(0x1c, name, &n.to_string(), "");
+                None
             }
             // `$4C70`: confusion, `$19`, then straight to the confused action
             // (state `$11`) this same turn.
@@ -2235,7 +2434,7 @@ impl Game {
         }
     }
     /// The turn start of `$53:$4546`, in its order: paralysis (`$13`), the
-    /// sleep roll (`$4AEB`: `$0F`, or `$DB` on waking), the `$DB05` stuns
+    /// sleep check (`$4AEB` on the current `$C899`: `$0F`, or `$DB` on waking), the `$DB05` stuns
     /// (bits 2, 0, 1, 3, 4, 5: `$16 $12 $14 $15 $17 $18`), the curse roll and
     /// confusion (`$10`). Every skipped turn clears the stun bits (`$462C` ->
     /// `$4B39`). `planned` is the target the actor chose (`$DCED`), which a
@@ -2248,7 +2447,9 @@ impl Game {
             return Some(rom_text(0x13, name, "", ""));
         }
         if a.asleep() {
-            let byte = self.rng.byte();
+            // `$4AEB` draws nothing: it reads the `$C899` left by the last
+            // draw (or the frame wait's idle steps).
+            let byte = self.rng.rom().high();
             let outcome = rules::sleep_turn(a.sleep_counter(), byte);
             self.update_ailments(w, |a| {
                 a.clear(Ailments::STUNS);
@@ -2277,8 +2478,13 @@ impl Game {
                 return Some(rom_text(message, name, "", ""));
             }
         }
+        // `$53:$45CA`: every turn that gets this far draws one word, which
+        // only the curse (`$DB02` bit 5) reads.
+        self.step_drawn = false;
+        self.turn_note.clear();
+        let word = self.rng.word();
         if a.has(Ailments::CURSED)
-            && let Some(text) = self.curse_strikes(w, name, planned)
+            && let Some(text) = self.curse_strikes(w, name, planned, word)
         {
             return Some(text);
         }
@@ -2435,6 +2641,9 @@ impl Game {
             || self.scene == Scene::Message && self.return_scene != Scene::Battle
     }
     pub fn resolve_battle_round(&mut self) {
+        // `$50:$6ABC` ages the last round's states before the next command
+        // phase reads them (LifeSong's `$DB07` step, the guard, HighJump).
+        self.age_battle_round();
         // `$DB76`: a surprise opening round is round 0.
         if self.first_round == 2 {
             self.battle_round = self.battle_round.saturating_add(1);
@@ -2452,12 +2661,13 @@ impl Game {
         // (`$7129`), the target (`$5498`, skipped for an incapacitated
         // actor, which attacks) and, for party slots, the two tendency
         // passes (`$5A40`/`$5BA1`).
-        // An ordered monster that disobeys (`$6EF1`, under COMMAND: `$DD72` =
-        // `$81`, `$DD03` = 3) takes `$7F5F`'s own action there, so that
-        // action rolls the tendencies and keys the turn. Under CHARGE, MIXED
-        // or CAUTIOUS, disobeying only sets `$DD03` bit 6 (`$6F11`) and the
-        // AI's action stands.
+        // A monster that disobeys (`$6EF1`) sets `$DD03` bit 6 (`$6F11`)
+        // and, as the menu leaves `$DD72` = `$81` (`$50:$48BB`/`$4EB2`),
+        // takes `$7F5F`'s own action there under any tactic (`$6F1F` →
+        // `$6F64`), so that action rolls the tendencies and keys the turn.
+        // Only the ordered group's tendency differs by tactic (`$78D4`).
         let mut own_actions: [Option<usize>; 3] = [None; 3];
+        let mut tactic_driven = [false; 3];
         let mut round_flags = [0u8; 3];
         for i in 0..self.party.len().min(3) {
             if !party_acts || self.party[i].hp == 0 {
@@ -2467,26 +2677,35 @@ impl Game {
                 continue;
             }
             let ordered = self.planned_actions[i].kind != ActionKind::Tactic;
-            // `$50:$4EC9`: under COMMAND an airborne monster skips the menu
-            // with `$DD13` = 2, so it never enters the command phase.
-            if ordered && self.party[i].wards.airborne() {
+            tactic_driven[i] = !ordered;
+            // `$50:$4EC9`: under COMMAND an airborne monster or one in
+            // LifeSong's second turn (`$DB07` bit 4) skips the menu with
+            // `$DD13` = 2, so it never enters the command phase.
+            if ordered && (self.party[i].wards.airborne() || self.party[i].wards.has(ST_SONG_TURN))
+            {
                 continue;
             }
             let free = self.rom_free(Who::Party(i));
             if free && !self.party[i].ailments.has(Ailments::CONFUSED) {
                 let byte = self.rng.byte();
                 let m = &self.party[i];
-                if ordered
-                    && matches!(
-                        self.planned_actions[i].kind,
-                        ActionKind::Fight | ActionKind::Skill
+                // An ordered Item, Run or the like stands.
+                let (rolls, tactic) = if ordered {
+                    (
+                        matches!(
+                            self.planned_actions[i].kind,
+                            ActionKind::Fight | ActionKind::Skill
+                        ),
+                        rules::TACTIC_COMMAND,
                     )
-                    && rules::disobeys(m.wild, m.tendencies, rules::TACTIC_COMMAND, byte)
-                {
+                } else {
+                    (true, usize::from(m.tactic))
+                };
+                if rolls && rules::disobeys(m.wild, m.tendencies, tactic, byte) {
                     own_actions[i] = Some(rules::disobedient_action(m.tendencies));
                 }
             }
-            if !ordered {
+            if !ordered && own_actions[i].is_none() {
                 self.planned_actions[i] = self.choose_party_tactic_action(i);
             }
             let action = self.planned_actions[i];
@@ -2521,7 +2740,7 @@ impl Game {
         let actions = self.planned_actions;
         self.party_round_flags = round_flags;
         // `$DCED`: each opponent fixes its target with its action
-        // (`$58:$441B`), before anyone acts.
+        // (`$58:$5498`), before anyone acts.
         let mut enemy_skills = [None; 3];
         let mut enemy_targets = [0; 3];
         let living_party: Vec<usize> = (0..self.party.len())
@@ -2534,14 +2753,13 @@ impl Game {
         };
         for &slot in &acting_opponents {
             self.select_opponent(slot);
+            // Opponents draw no obedience byte: their `$DD03` is `$FF`, so
+            // bit 6 sends `$57:$6E97` straight to `$7129`.
             let free = self.rom_free(Who::Enemy(slot));
-            if free && !self.enemy_ailments.has(Ailments::CONFUSED) {
-                // Opponents' WLD (`$DC23`) stays below `$15`: they always obey.
-                self.rng.byte();
-            }
             enemy_skills[slot] = self.choose_enemy_skill();
             if free && !living_party.is_empty() {
-                enemy_targets[slot] = self.choose_enemy_target(&living_party);
+                let id = enemy_skills[slot].unwrap_or(0x3a);
+                enemy_targets[slot] = self.enemy_action_target(id, &living_party);
             } else if let Some(&first) = living_party.first() {
                 enemy_targets[slot] = first;
             }
@@ -2554,6 +2772,8 @@ impl Game {
             }
             let id = if self.party[i].wards.airborne() {
                 0x42
+            } else if self.party[i].wards.has(ST_SONG_TURN) {
+                0x95
             } else if let Some(own) = own_actions[i] {
                 own
             } else if action.kind == ActionKind::Skill {
@@ -2591,14 +2811,18 @@ impl Game {
         let mut summary = String::new();
         let mut ended = false;
         self.battle_anim.clear();
-        self.age_battle_round();
-        for actor in order.into_iter().map(|a| {
-            if a == rules::HERO_ACTOR {
-                3
-            } else {
-                usize::from(a)
-            }
-        }) {
+        for (turn, actor) in order
+            .into_iter()
+            .map(|a| {
+                if a == rules::HERO_ACTOR {
+                    3
+                } else {
+                    usize::from(a)
+                }
+            })
+            .enumerate()
+        {
+            self.round_turn = turn;
             if actor < 3 && self.party[actor].hp == 0 {
                 continue;
             }
@@ -2637,12 +2861,8 @@ impl Game {
                 }
                 let mut result = String::new();
                 let (party_hp, foe_hp) = self.battle_hp_snapshot();
-                if self.finish_song(crate::skill_effects::Who::Enemy(slot), &mut result) {
-                    self.select_opponent(slot);
-                } else {
-                    self.planned_enemy_target = Some(enemy_targets[slot]);
-                    self.enemy_turn(&mut result, false, Some(enemy_skills[slot]));
-                }
+                self.planned_enemy_target = Some(enemy_targets[slot]);
+                self.enemy_turn(&mut result, false, Some(enemy_skills[slot]));
                 self.queue_hit_animations(
                     Some(enemy_skills[slot].unwrap_or(0x3a)),
                     true,
@@ -2699,8 +2919,10 @@ impl Game {
                     ActionKind::Skill => Some(action.id),
                     _ => None,
                 };
-                if self.finish_song(crate::skill_effects::Who::Party(actor), &mut result)
-                    || (action.kind != ActionKind::Item && self.actor_cannot_act(&mut result))
+                // The turn start comes first; LifeSong's second turn then
+                // takes the action.
+                if (action.kind != ActionKind::Item && self.actor_cannot_act(&mut result))
+                    || self.finish_song(crate::skill_effects::Who::Party(actor), &mut result)
                 {
                     self.battle_message = result;
                 } else {
@@ -2709,9 +2931,42 @@ impl Game {
                     // Attack, Defence or Daze.
                     let mut action = action;
                     let mut ignored = String::new();
-                    if let Some(own) = own_actions[actor].filter(|_| !airborne) {
+                    let mut own = own_actions[actor].filter(|_| !airborne);
+                    let mut silent = false;
+                    // `$53:$46A8`: a tactic-driven member of class 2 runs
+                    // `$57:$6E0E` again. One that disobeyed keeps `$7F5F`'s
+                    // action (`$DD03` bit 6, `$6EA0` → `$6F64`); the others
+                    // roll obedience again (`$6EDE`) and, if they now
+                    // disobey, take it silently (`$6F1F` with `$D9ED` ≠ 1).
+                    let id = match action.kind {
+                        ActionKind::Fight => Some(0x3a),
+                        ActionKind::Skill => Some(action.id),
+                        _ => None,
+                    };
+                    if own.is_none()
+                        && tactic_driven[actor]
+                        && id.is_some_and(|id| {
+                            self.ai_reenters(
+                                crate::skill_effects::Who::Party(actor),
+                                id,
+                                round_flags[actor],
+                            )
+                        })
+                    {
+                        let byte = self.rng.byte();
+                        let m = &self.party[actor];
+                        if rules::disobeys(m.wild, m.tendencies, usize::from(m.tactic), byte) {
+                            own = Some(rules::disobedient_action(m.tendencies));
+                            silent = true;
+                        } else {
+                            action = self.party_tactic_action(actor, true);
+                        }
+                    }
+                    if let Some(own) = own {
                         let name = upper(self.party[actor].display_name());
-                        ignored = rom_text(0xb4, &name, "", "");
+                        if !silent {
+                            ignored = rom_text(0xb4, &name, "", "");
+                        }
                         action = match own {
                             0x3a => PlannedAction {
                                 kind: ActionKind::Fight,
@@ -2730,14 +2985,10 @@ impl Game {
                             }
                         };
                     }
-                    let animation_skill = if ignored.is_empty() {
-                        animation_skill
-                    } else {
-                        match action.kind {
-                            ActionKind::Fight => Some(0x3a),
-                            ActionKind::Skill => Some(action.id),
-                            _ => None,
-                        }
+                    let animation_skill = match action.kind {
+                        ActionKind::Fight => Some(0x3a),
+                        ActionKind::Skill => Some(action.id),
+                        _ => None,
                     };
                     self.acting_flags = round_flags[actor];
                     let announcement = tendency_announcement(
@@ -2772,6 +3023,12 @@ impl Game {
                         self.battle_message = format!("{ignored} {}", self.battle_message)
                             .trim()
                             .to_string();
+                    }
+                    // An HP or MP curse speaks before the action it allows.
+                    let note = std::mem::take(&mut self.turn_note);
+                    if !note.is_empty() {
+                        self.battle_message =
+                            format!("{note} {}", self.battle_message).trim().to_string();
                     }
                 }
                 self.queue_hit_animations(
@@ -2902,6 +3159,26 @@ impl Game {
         let rng = &mut self.rng;
         rules::enemy_target(class, slots, || rng.byte()).unwrap_or(living[0])
     }
+    /// `$58:$5498`: the current opponent's target for action `id`, by the
+    /// action's routine in the table at `$58:$401D`. Attack's `$41E9` and
+    /// the other single-foe routines pick by class (`$441B`); `$642C`
+    /// (HighJump, QuadHits, CallHelp, YellHelp, HitEnemy, Trip) takes
+    /// living slot `C899 % count` (`$63FD`) after a draw; group, self and
+    /// ally routines draw nothing. The specialised single-foe routines
+    /// (Sleep, Sap, the slashes and the like) are approximated by `$441B`.
+    pub fn enemy_action_target(&mut self, id: usize, living: &[usize]) -> usize {
+        match id {
+            0x42 | 0x51 | 0x52 | 0x53 | 0x9a | 0x9e => {
+                living[usize::from(self.rng.byte()) % living.len()]
+            }
+            // Massacre's `$6379` reads `$C899`/`$C89A` without a draw.
+            0x3f => living[0],
+            _ if SKILLS.get(id).is_some_and(|s| s.target_mode == 0x11) => {
+                self.choose_enemy_target(living)
+            }
+            _ => living[0],
+        }
+    }
     /// `None` chooses an action; `Some(None)` is a previously planned basic attack.
     pub fn enemy_turn(
         &mut self,
@@ -2919,38 +3196,72 @@ impl Game {
             self.retreat(result);
             return;
         }
-        let target = match self.planned_enemy_target.take() {
-            Some(t) if living.contains(&t) => t,
-            // `$53:$47B2`: a fainted target is replaced at the turn. Actions
-            // with bit 0 of record byte 2 (`$DCFC`, Attack among them) re-run
-            // `$58:$441B`; others take the first living party member
-            // (`$47E8`). `$49DC` would keep the fainted target of an actor
-            // with INT below 20; the port retargets it too (unverified).
-            Some(_) => {
-                let id = planned.flatten().unwrap_or(0x3a);
-                if SKILLS.get(id).is_some_and(|s| s.target_mode & 1 != 0) {
-                    self.choose_enemy_target(&living)
-                } else {
-                    living[0]
-                }
-            }
-            None => self.choose_enemy_target(&living),
-        };
+        let planned_target = self.planned_enemy_target.take();
         let foe = *self.enemy();
         let name = upper(species(foe.species_id).name);
-        let target_name = upper(self.party[target].display_name());
-        if let Some(text) = self.turn_start(
-            Who::Enemy(self.current_opponent()),
-            &name,
-            Who::Party(target),
-        ) {
+        let me = Who::Enemy(self.current_opponent());
+        // The turn start (`$53:$4546`) comes first; a confused strike keeps
+        // the planned target even when it fainted.
+        let kept = planned_target
+            .filter(|&t| t < self.party.len())
+            .unwrap_or(living[0]);
+        let started = self.turn_start(me, &name, Who::Party(kept));
+        let note = std::mem::take(&mut self.turn_note);
+        if !note.is_empty() {
+            result.push_str(&format!(" {note}"));
+        }
+        // LifeSong's second turn (`$DB07` bit 4) takes the turn's action.
+        let mut song = String::new();
+        let sang = started.is_none() && self.finish_song(me, &mut song);
+        if sang {
+            result.push_str(&format!(" {song}"));
+        }
+        if let Some(text) = started {
             result.push_str(&format!(" {text}"));
-        } else {
-            let selected = if let Some(plan) = planned {
-                plan
-            } else {
-                self.choose_enemy_skill()
-            };
+        } else if !sang {
+            let (selected, target) =
+                if planned.is_some_and(|plan| self.ai_reenters(me, plan.unwrap_or(0x3a), 0)) {
+                    // `$46A8` → `$D9ED` = `$18`: the AI (`$57:$6E0E`) and its
+                    // target pick run again with this turn's state.
+                    let skill = self.pick_enemy_skill(true);
+                    (
+                        skill,
+                        self.enemy_action_target(skill.unwrap_or(0x3a), &living),
+                    )
+                } else {
+                    let target = match planned_target {
+                        Some(t) if living.contains(&t) => {
+                            let id = planned.flatten().unwrap_or(0x3a);
+                            if self.turn_retargets(me, id) {
+                                self.enemy_action_target(id, &living)
+                            } else {
+                                t
+                            }
+                        }
+                        // `$53:$47B2`: a fainted target is replaced at the turn.
+                        // Actions with bit 0 of record byte 2 (`$DCFC`, Attack
+                        // among them) re-run `$58:$441B`; others take the first
+                        // living party member (`$47E8`). `$49DC` would keep the
+                        // fainted target of an actor with INT below 20; the port
+                        // retargets it too (unverified).
+                        Some(_) => {
+                            let id = planned.flatten().unwrap_or(0x3a);
+                            if SKILLS.get(id).is_some_and(|s| s.target_mode & 1 != 0) {
+                                self.choose_enemy_target(&living)
+                            } else {
+                                living[0]
+                            }
+                        }
+                        None => self.choose_enemy_target(&living),
+                    };
+                    let selected = if let Some(plan) = planned {
+                        plan
+                    } else {
+                        self.choose_enemy_skill()
+                    };
+                    (selected, target)
+                };
+            let target_name = upper(self.party[target].display_name());
             use crate::skill_effects::Reaction;
             let me = Who::Enemy(self.current_opponent());
             let landing = |g: &Self, id: usize| g.lands_high_jump(me, id);
@@ -2983,7 +3294,10 @@ impl Game {
                     } else {
                         result.push_str(&announcement(id, &name, &upper(s.name), &target_name));
                     }
+                    // Every target's step (`target_step`) draws before its
+                    // handler; strikes draw inside `physical_hit`.
                     if let Some(ward) = ward_skill(id) {
+                        self.target_step();
                         self.enemy_cast_ward(ward, result);
                     } else if crate::skill_effects::is_special(id) {
                         let t = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
@@ -2991,6 +3305,9 @@ impl Game {
                         } else {
                             Who::Party(target)
                         };
+                        if !is_strike(id) {
+                            self.target_step();
+                        }
                         self.special_skill(id, me, t, result);
                         if self.scene == Scene::Message
                             && matches!(self.return_scene, Scene::Dungeon | Scene::Farm)
@@ -3007,13 +3324,13 @@ impl Game {
                                 vec![target]
                             };
                             for victim in targets {
+                                let byte = self.target_step();
                                 match self.skill_reaction(me, Who::Party(victim), id, result) {
                                     Reaction::Absorbed => break,
                                     Reaction::Reflected => continue,
                                     Reaction::None => {}
                                 }
-                                let raw =
-                                    rules::skill_power(s.enemy_min, s.enemy_range, self.rng.byte());
+                                let raw = rules::skill_power(s.enemy_min, s.enemy_range, byte);
                                 let fear = self.party_round_flags.get(victim).copied().unwrap_or(0)
                                     & rules::ROUND_FEAR_GUARD
                                     != 0;
@@ -3063,8 +3380,9 @@ impl Game {
                                 if targets.is_empty() {
                                     break;
                                 }
-                                if id == 0x51 || self.party[victim].hp == 0 {
-                                    victim = targets[self.rng.index(targets.len())];
+                                // `$58:$63FD` before each later QuadHits pass.
+                                if id == 0x51 && pass > 0 || self.party[victim].hp == 0 {
+                                    victim = targets[usize::from(self.rng.byte()) % targets.len()];
                                 }
                                 match self.redirect_strike(me, Who::Party(victim), id, result) {
                                     Who::Party(other) => victim = other,
@@ -3117,6 +3435,7 @@ impl Game {
                             vec![target]
                         };
                         for victim in targets {
+                            self.target_step();
                             match self.skill_reaction(me, Who::Party(victim), id, result) {
                                 Reaction::Absorbed => break,
                                 Reaction::Reflected => continue,
@@ -3140,6 +3459,7 @@ impl Game {
                             };
                             for slot in friends {
                                 self.select_opponent(slot);
+                                self.target_step();
                                 self.affect_enemy(id, result);
                             }
                             self.select_opponent(caster);
@@ -3151,6 +3471,7 @@ impl Game {
                             vec![target]
                         };
                         for victim in targets {
+                            self.target_step();
                             match self.skill_reaction(me, Who::Party(victim), id, result) {
                                 Reaction::Absorbed => break,
                                 Reaction::Reflected => continue,
@@ -3166,6 +3487,7 @@ impl Game {
                         }
                     } else if let Some(guard) = rules::guard_type(id) {
                         // The announcement (`$50`-`$55`) is the guard's message.
+                        self.target_step();
                         self.enemy_wards.guard = guard;
                     } else if s.category >> 4 == 3 && s.enemy_min > 0 {
                         let caster = self.current_opponent();
@@ -3176,6 +3498,7 @@ impl Game {
                         };
                         for slot in friends {
                             self.select_opponent(slot);
+                            self.target_step();
                             self.enemy_hp =
                                 (self.enemy_hp + s.enemy_min).min(self.enemy().stats.hp);
                             result.push_str(&rom_line(
@@ -3185,8 +3508,10 @@ impl Game {
                         }
                         self.select_opponent(caster);
                     } else if s.category >> 4 == 3 && is_stat_skill(id) {
+                        self.target_step();
                         self.affect_enemy(id, result);
                     } else {
+                        self.target_step();
                         self.enemy_support(id, result);
                     }
                 }
@@ -3289,11 +3614,13 @@ impl Game {
     pub fn finish_battle_round(&mut self, result: &mut String) {
         // `$50:$6B5E` walks slots 0-7: the party first, then the opponents.
         // Bit 0 is checked first, so ordinary poison wins over PoisonAir's.
+        // The spread (`$6BC4`) draws nothing: it divides the current
+        // `$C899:$C89A`.
         for m in &mut self.party {
             if m.hp == 0 || !m.ailments.poisoned() {
                 continue;
             }
-            let word = self.rng.word();
+            let word = self.rng.rom().swapped();
             let heavy = !m.ailments.has(Ailments::POISON);
             let poison = rules::poison_damage(m.stats.hp, heavy, word);
             m.hp = (m.hp - poison).max(0);
@@ -3315,7 +3642,7 @@ impl Game {
         for slot in 0..self.opponent_count() {
             self.select_opponent(slot);
             if self.enemy_hp > 0 && self.enemy_ailments.poisoned() {
-                let word = self.rng.word();
+                let word = self.rng.rom().swapped();
                 let heavy = !self.enemy_ailments.has(Ailments::POISON);
                 let poison = rules::poison_damage(self.enemy().stats.hp, heavy, word);
                 self.enemy_hp = (self.enemy_hp - poison).max(0);

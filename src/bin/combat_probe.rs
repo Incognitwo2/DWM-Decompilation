@@ -525,6 +525,10 @@ fn main() {
                     battle_kind: b(18),
                     counts: [b(19), b(20)],
                     stale: b(21),
+                    reentry: false,
+                    // The oracle sets `$C8DA` = `$81` only for COMMAND.
+                    menu: b(1) == 3 && (v[0] as usize) < 4,
+                    group_bonus: [0; 3],
                     slots,
                 };
                 if mode == "--ai-script" {
@@ -591,6 +595,80 @@ fn main() {
                 "{}",
                 r::turn_order_key(v[0] as u16, v[1] as usize, v[2] as u16)
             ),
+            // One battle round from the cartridge's own setup. Input: RNG
+            // state; the party monster's species, HP, max HP, MP, max MP,
+            // ATK, DEF, AGL, INT, WLD and four tendencies; the opponent's
+            // enemy id and HP; the party's order (skill id, `$3A` Attack).
+            // Output: party HP, opponent HP and the RNG state afterwards.
+            "--battle-round" => {
+                use dwm_port::{
+                    data::Stats,
+                    game::{ActionKind, Game, PlannedAction},
+                };
+                let mut g = Game::default();
+                g.start_sandbox_game();
+                let m = &mut g.party[0];
+                m.species = v[1] as usize;
+                m.stats = Stats {
+                    hp: v[3],
+                    mp: v[5],
+                    attack: v[6],
+                    defense: v[7],
+                    agility: v[8],
+                    intelligence: v[9],
+                };
+                m.hp = v[2];
+                m.mp = v[4];
+                m.wild = v[10] as u8;
+                m.tendencies = [v[11] as u8, v[12] as u8, v[13] as u8, v[14] as u8];
+                m.tactic = r::TACTIC_COMMAND as u8;
+                m.battle_defense = -1;
+                m.battle_agility = -1;
+                g.party.truncate(1);
+                g.enter_dungeon();
+                g.start_formation(&[v[15] as usize]);
+                g.select_opponent(0);
+                g.enemy_hp = v[16];
+                g.first_round = 2;
+                g.rng.set_rom(dwm_port::rng::RomRng { state: v[0] as u16 });
+                g.planned_actions[0] = PlannedAction {
+                    kind: if v[17] == 0x3a {
+                        ActionKind::Fight
+                    } else {
+                        ActionKind::Skill
+                    },
+                    id: if v[17] == 0x3a { 255 } else { v[17] as usize },
+                    target: 0,
+                };
+                // Optional fields 19-27: a tactic for slot 0 (3 keeps the
+                // order) and its eight skills (`$DC65`, `$FF` empty).
+                if let Some(&tactic) = v.get(19).filter(|&&t| t != 3) {
+                    let m = &mut g.party[0];
+                    m.tactic = tactic as u8;
+                    m.learned_skills = std::array::from_fn(|k| v[20 + k] as usize);
+                    g.planned_actions[0] = PlannedAction {
+                        kind: ActionKind::Tactic,
+                        id: 0,
+                        target: 0,
+                    };
+                }
+                // Optional field 18: the party size, as copies of slot 0
+                // with the same order.
+                for _ in 1..v.get(18).copied().unwrap_or(1) {
+                    let copy = g.party[0].clone();
+                    g.party.push(copy);
+                    let k = g.party.len() - 1;
+                    g.planned_actions[k] = g.planned_actions[0];
+                }
+                g.resolving_round = false;
+                g.resolve_battle_round();
+                if std::env::var_os("DWM_ROUND_TEXT").is_some() {
+                    eprintln!("{}", g.battle_message);
+                }
+                g.select_opponent(0);
+                let hp: Vec<String> = g.party.iter().map(|m| m.hp.to_string()).collect();
+                println!("{} {} {}", hp.join(" "), g.enemy_hp, g.rng.rom().state)
+            }
             // Input: tail, then (key, actor) pairs; output the acting order.
             "--round-order" => {
                 let keys: Vec<(u16, u8)> = v[1..]

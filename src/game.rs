@@ -208,7 +208,9 @@ pub const ST_FLED: u32 = 1 << 20; // an opponent that ran away
 pub const ST_AIRBORNE: u32 = 1 << 21;
 /// `$DB06` bit 2 alone: the next round's aging (`$50:$6ABC`) of [`ST_AIRBORNE`].
 pub const ST_LANDING: u32 = 1 << 22;
-pub const ST_ALL: u32 = (1 << 23) - 1;
+/// `$DB07` bit 4: LifeSong's second turn, aged from [`ST_SINGING`].
+pub const ST_SONG_TURN: u32 = 1 << 23;
+pub const ST_ALL: u32 = (1 << 24) - 1;
 impl Wards {
     pub fn has(self, state: u32) -> bool {
         self.states & state != 0
@@ -223,17 +225,28 @@ impl Wards {
     /// `$DB08 & $C0` (dropping SuckAll, Beserker, Imitate, Cover and Dodge,
     /// bits 1-5; `$DB00/$DB01` lose SuckAll's side bit 6) and shifts `$DB06`
     /// right under `$55`: a jump's `$0C` becomes `$04` and then 0. `$DB07`
-    /// is rewritten only while LifeSong's bits 4-5 are set, so SideStep and
-    /// Ironize stay. ChargeUP, SuckAir, Focus and LifeSong age as well in the
-    /// ROM; the port still holds them until used.
+    /// is rewritten only while LifeSong's bits 4-5 are set (`$6B06`): bit 5
+    /// moves to bit 4 and an old bit 4 clears, so SideStep and Ironize stay.
+    /// ChargeUP, SuckAir and Focus age as well in the ROM; the port still
+    /// holds them until used.
     pub fn age_round(&mut self) {
         self.guard = 0;
         self.cover = 0;
         let landing = self.has(ST_AIRBORNE);
-        self.states &=
-            !(ST_BESERK | ST_DODGE | ST_IMITATE | ST_SUCK_ALL | ST_AIRBORNE | ST_LANDING);
+        let singing = self.has(ST_SINGING);
+        self.states &= !(ST_BESERK
+            | ST_DODGE
+            | ST_IMITATE
+            | ST_SUCK_ALL
+            | ST_AIRBORNE
+            | ST_LANDING
+            | ST_SINGING
+            | ST_SONG_TURN);
         if landing {
             self.states |= ST_LANDING;
+        }
+        if singing {
+            self.states |= ST_SONG_TURN;
         }
     }
     pub fn values(self) -> [u8; 5] {
@@ -627,6 +640,15 @@ pub struct Game {
     pub enemy_wards: Wards,
     /// Multi-hit pass index (`$DD6E`); only pass 0 can be countered.
     pub strike_pass: usize,
+    /// The strike's step word (`$53:$5421`) was already drawn by the dodge
+    /// check (`$5091`) that runs between it and the accuracy roll.
+    pub step_drawn: bool,
+    /// Text a turn start shows before the action still goes ahead (the HP
+    /// and MP curses, `$53:$4C97`/`$4CB9`).
+    pub turn_note: String,
+    /// `$DB82`: the acting entry's index in the round order, fainted
+    /// entries included; 0 is the round's first actor.
+    pub round_turn: usize,
     /// RainSlash target index (`$DD69`) for the per-target damage cut.
     pub sweep_index: u8,
     /// MP spent by the executing skill (all MP for Farewell/MegaMagic).
@@ -719,6 +741,9 @@ impl Default for Game {
             party_round_flags: [0; 3],
             enemy_wards: Wards::default(),
             strike_pass: 0,
+            step_drawn: false,
+            turn_note: String::new(),
+            round_turn: 0,
             sweep_index: 0,
             spent_mp: 0,
             reacting: false,

@@ -354,15 +354,7 @@ impl Game {
                 result.push_str(&self.enemy_counter_text(t, hit));
                 hit
             }
-            _ => {
-                let attack = self.who_base(actor).attack;
-                let (defense, _) = self.who_defense_agility(target);
-                let word = self.rng.word();
-                PhysicalHit {
-                    damage: rules::physical_damage(attack, defense, word, false),
-                    ..PhysicalHit::default()
-                }
-            }
+            _ => self.same_side_hit(actor, target, id),
         };
         if hit.critical {
             result.push_str(&critical_line());
@@ -466,7 +458,8 @@ impl Game {
             }
             Enemy(_) => false,
         };
-        if !self.who_wards(target).has(ST_DODGE) && !counter {
+        // `$5098`: only a free dodger (`$2F76`) dodges.
+        if !self.who_wards(target).has(ST_DODGE) && !counter || !self.rom_free(target) {
             return target;
         }
         let global = |w: Who| match w {
@@ -481,23 +474,30 @@ impl Game {
             .filter(|&w| !self.who_wards(w).airborne())
             .map(global)
             .collect();
-        let (byte, rand) = (self.rng.byte(), self.rng.byte());
+        // The check runs after the strike's step word (`$5421`) and before
+        // its accuracy roll, on one `$4E33` word (`$C899`, `$C89A`). Landing
+        // back on the dodger reruns it on a fresh word (`$514C` -> `$5091`).
+        self.rng.word();
+        self.step_drawn = true;
         let name = self.who_name(target);
-        match rules::dodge_redirect(global(target), byte, rand, counter, |s| living.contains(&s)) {
-            None => {
-                result.push_str(&format!(" {}", rom_text(0x7f, "", "", &name)));
-                target
-            }
-            Some(slot) => {
-                let to = if slot < 4 {
-                    Party(usize::from(slot))
-                } else {
-                    Enemy(usize::from(slot - 4))
-                };
-                if to != target {
-                    result.push_str(&format!(" {}", rom_text(0x7e, "", "", &name)));
+        let me = global(target);
+        loop {
+            let word = self.rng.word();
+            let (byte, rand) = (word as u8, (word >> 8) as u8);
+            match rules::dodge_redirect(me, byte, rand, counter, |s| living.contains(&s)) {
+                None => {
+                    result.push_str(&format!(" {}", rom_text(0x7f, "", "", &name)));
+                    return target;
                 }
-                to
+                Some(slot) if slot == me => continue,
+                Some(slot) => {
+                    result.push_str(&format!(" {}", rom_text(0x7e, "", "", &name)));
+                    return if slot < 4 {
+                        Party(usize::from(slot))
+                    } else {
+                        Enemy(usize::from(slot - 4))
+                    };
+                }
             }
         }
     }
@@ -578,11 +578,14 @@ impl Game {
     }
     /// LifeSong's second turn (`$DB07` bit 5, group 4 `$7A80`): 50% to
     /// revive one fallen ally at half HP, else message `$CB`.
+    /// LifeSong's second turn (`$52:$4DAA`), after the turn start: the
+    /// target step, then one roll that revives below `$80` nothing.
     pub fn finish_song(&mut self, actor: Who, result: &mut String) -> bool {
-        if !self.who_wards(actor).has(ST_SINGING) {
+        if !self.who_wards(actor).has(ST_SONG_TURN) {
             return false;
         }
-        self.update_wards(actor, |w| w.states &= !ST_SINGING);
+        self.update_wards(actor, |w| w.states &= !(ST_SINGING | ST_SONG_TURN));
+        self.target_step();
         result.push_str(&rom_text(0x4f, &self.who_name(actor), "", ""));
         let fallen: Vec<_> = self
             .all_of(actor)
@@ -654,8 +657,11 @@ impl Game {
     fn debuff_lands(&mut self, target: Who, id: usize) -> bool {
         let rank = self.rank(target, SKILLS[id].status_id);
         let focus = self.acting_flags & rules::ROUND_FOCUS != 0;
-        let byte = self.rng.byte();
-        rules::special_debuff_lands(id, rank, byte, self.who_db05(target), focus)
+        let db05 = self.who_db05(target);
+        rules::lazy_roll(
+            || self.rng.byte(),
+            |byte| rules::special_debuff_lands(id, rank, byte, db05, focus),
+        )
     }
 
     // ----- the skills ---------------------------------------------------------------
@@ -693,7 +699,12 @@ impl Game {
             0x41 => self.set_state(actor, ST_CHARGE, None, result),
             0x43 => self.set_state(actor, ST_SUCK_AIR, None, result),
             0x54 => self.set_state(actor, ST_FOCUS, None, result),
-            0x77 => self.set_state(actor, ST_SIDE_STEP, None, result),
+            0x77 => {
+                // `$52:$4AA3` draws a word to pick bit 2 or 3 of `$DB07`; both
+                // dodge alike.
+                self.rng.word();
+                self.set_state(actor, ST_SIDE_STEP, None, result);
+            }
             0x7f => self.set_state(actor, ST_IMITATE, None, result),
             0x8c => self.set_state(actor, ST_DODGE, None, result),
             0x8f => self.set_state(actor, ST_SUCK_ALL, None, result),
@@ -793,8 +804,10 @@ impl Game {
                     let party = matches!(actor, Party(_));
                     result.push_str(&damage_line(&a, recoil, party));
                 } else {
-                    let byte = self.rng.byte();
-                    if rules::kamikaze_lands(rank, byte, db05) {
+                    if rules::lazy_roll(
+                        || self.rng.byte(),
+                        |byte| rules::kamikaze_lands(rank, byte, db05),
+                    ) {
                         let amount = rules::kamikaze_damage(
                             self.who_hp(t),
                             self.who_hp(actor),
@@ -802,11 +815,12 @@ impl Game {
                         );
                         result.push_str(&rom_line(0x85, &self.who_name(t)));
                         self.damage(t, amount, result);
+                        // Only a landed Kamikaze costs the actor its HP.
+                        let hp = self.who_hp(actor);
+                        self.set_who_hp(actor, if hp <= 1 { 0 } else { 1 });
                     } else {
                         result.push_str(&rom_line(0xb8, &self.who_name(t)));
                     }
-                    let hp = self.who_hp(actor);
-                    self.set_who_hp(actor, if hp <= 1 { 0 } else { 1 });
                 }
                 if self.who_hp(actor) == 0 {
                     result.push_str(&knockout_line(&a, matches!(actor, Party(_))));
@@ -935,7 +949,12 @@ impl Game {
                     return;
                 }
                 let mp = self.who_mp(t);
-                if mp == 0 || !self.debuff_lands(t, id) {
+                // A target without MP gets `$BB` before any roll.
+                if mp == 0 {
+                    result.push_str(&rom_line(0xbb, &self.who_name(t)));
+                    return;
+                }
+                if !self.debuff_lands(t, id) {
                     let party = matches!(t, Party(_));
                     result.push_str(&rom_line(
                         rules::failure_message(0xb8, id as u8, party),
@@ -999,14 +1018,40 @@ impl Game {
                     result.push_str(&rom_line(0xb8, &self.who_name(t)));
                     return;
                 }
-                let cut = rules::ultra_down_cut(self.who_base(t).defense, defense);
-                self.set_who_defense_agility(t, defense - cut, agility);
+                // `$53:$65C8`, `$661B`, `$667C`: DEF and then AGL lose half
+                // their base values (each step silent when nothing is cut),
+                // then Surround's mark (`$DB03` bit 1) engulfs the target.
+                let party = matches!(t, Party(_));
+                let base = self.who_base(t);
+                let name = self.who_name(t);
+                let cut = rules::ultra_down_cut(base.defense, defense);
+                let slow = rules::ultra_down_cut(base.agility, agility);
+                self.set_who_defense_agility(t, defense - cut, agility - slow);
                 self.update_wards(t, |w| w.states |= ST_ULTRA_DOWN);
-                let message = if matches!(t, Party(_)) { 0x87 } else { 0x86 };
-                result.push_str(&format!(
-                    " {}",
-                    rom_text(message, &self.who_name(t), &cut.to_string(), "")
-                ));
+                for (amount, message) in [(cut, 0x86), (slow, 0x95)] {
+                    if amount != 0 {
+                        let message = if party {
+                            rules::party_result_message(message)
+                        } else {
+                            message
+                        };
+                        result.push_str(&format!(
+                            " {}",
+                            rom_text(message, &name, &amount.to_string(), "")
+                        ));
+                    }
+                }
+                let marks = match t {
+                    Party(i) => &mut self.party[i].accuracy_marks,
+                    Enemy(slot) => {
+                        self.select_opponent(slot);
+                        &mut self.enemy_accuracy_marks
+                    }
+                };
+                if *marks & 1 == 0 {
+                    *marks |= 1;
+                    result.push_str(&rom_line(0x98, &name));
+                }
             }
             0x80 => {
                 if let Some(t) = single_foe(self) {

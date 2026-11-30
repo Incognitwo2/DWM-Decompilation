@@ -484,6 +484,9 @@ fn stuns_skip_the_next_turn_even_across_the_round_end() {
 fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
     let (mut g, _dir) = battle_game();
     let (mut seen, mut quiet) = ([false; 4], 0);
+    // `$4CCB`: a zero MP drain is silent and the turn goes on, so it reads
+    // like a quiet curse.
+    seen[2] = g.enemy().stats.mp / 6 == 0;
     for seed in 0..400 {
         g.rng = Rng::seeded(seed);
         g.enemy_ailments = Ailments::from_legacy(9, 0);
@@ -501,18 +504,17 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
                 g.enemy().stats.hp - g.enemy().stats.hp / 6,
                 "{text}"
             );
-        } else if text.contains(" MP!")
-            // `$4CCB`: a zero MP drain loses the turn without a message.
-            || (g.enemy().stats.mp / 6 == 0
-                && text.trim().is_empty())
-        {
-            seen[2] = true;
+            // `$D9EE` = 5: the monster still attacks after the HP curse.
+            assert!(text.contains("ATTACKS"), "{text}");
         } else if g.enemy_ailments.has(Ailments::CONFUSED) {
             assert!(
                 g.enemy_ailments.has(Ailments::CURSED),
                 "a curse that confuses stays"
             );
             seen[3] = true;
+        } else if text.contains(" MP!") {
+            seen[2] = true;
+            assert!(text.contains("ATTACKS"), "{text}");
         } else {
             quiet += 1;
             assert_eq!(g.enemy_ailments, Ailments(Ailments::CURSED), "{text}");

@@ -801,8 +801,9 @@ fn wild_monsters_ignore_orders_and_wildness_is_kept() {
         assert!(!g.battle_message.contains("BLAZE"), "{}", g.battle_message);
     }
 
-    // `$6F13`: under CHARGE, MIXED or CAUTIOUS a disobedient monster only
-    // gets `$DD03` bit 6; the AI's action stands and nothing is shown.
+    // `$6F13`: the menu leaves `$DD72` = `$81` (`$50:$48BB`/`$4EB2`), so
+    // under CHARGE, MIXED or CAUTIOUS a disobedient monster also takes
+    // `$7F5F`'s action with `$B4`; only the obedience roll differs.
     let (mut g, _dir) = battle_game();
     g.resolving_round = false;
     g.party[0].wild = 0xf0;
@@ -818,12 +819,12 @@ fn wild_monsters_ignore_orders_and_wildness_is_kept() {
     };
     g.resolve_battle_round();
     assert!(
-        !g.battle_message.contains("IS NOT LISTENING TO YOU"),
+        g.battle_message.contains("IS NOT LISTENING TO YOU"),
         "{}",
         g.battle_message
     );
     assert!(
-        !g.battle_message.contains("DAYDREAMING"),
+        g.battle_message.contains("DAYDREAMING"),
         "{}",
         g.battle_message
     );

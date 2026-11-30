@@ -52,17 +52,22 @@ fn twin_hits_doubles_attacks_and_iron_blocks_them() {
     let (mut g, _dir) = battle_game();
     g.party[0].stats.attack = 150;
     g.enemy_battle_defense = 0;
-    let hits = |g: &mut Game| -> Vec<PhysicalHit> {
+    // TwinHits skips the critical gate's word (`$53:$58AA`), so one word
+    // ahead its damage roll reads the same word as the open strike's.
+    let hits = |g: &mut Game, skip: bool| -> Vec<PhysicalHit> {
         (0..100)
             .map(|seed| {
                 g.rng = Rng::seeded(seed);
+                if skip {
+                    g.rng.word();
+                }
                 g.party_physical_hit(0, 0x3a)
             })
             .collect()
     };
-    let open = hits(&mut g);
+    let open = hits(&mut g, false);
     g.party[0].wards.twin = true;
-    let twin = hits(&mut g);
+    let twin = hits(&mut g, true);
     assert!(twin.iter().all(|h| !h.critical));
     let doubled = open
         .iter()

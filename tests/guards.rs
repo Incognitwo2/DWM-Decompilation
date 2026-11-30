@@ -81,7 +81,8 @@ fn blade_guard_counters_physical_hits_and_halves_them() {
                 assert!(hit.damage <= back / 2 + 1 || hit.critical);
                 assert!(g.enemy_counter_text(0, hit).contains("COUNTERATTACKS"));
             }
-            None => panic!("BladeD must answer a first physical hit"),
+            // `$52:$6ECF` runs after the hit lands: a miss is not answered.
+            None => assert!(hit.damage == 0 && !hit.critical, "BladeD must answer a hit"),
         }
     }
     assert!(countered && failed);
