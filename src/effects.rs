@@ -88,6 +88,9 @@ impl Game {
         self.story.set(0xc906, 30);
         self.story.set(0xc907, 0);
         self.story.set(0xc908, 0);
+        // `$06:$6BDC`: stop the music (`$3331`), request track 2 (`$1AE1`)
+        // and the wave sound `$52` (`$1B2C`).
+        self.play_music(2);
         self.play_sound(0x52);
     }
     fn tick_greattree_arrival(&mut self) -> bool {

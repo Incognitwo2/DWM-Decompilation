@@ -35,7 +35,7 @@ all jump targets (including those of the branch ops listed here).
 | `$0C`/`$47`–`$4A` | `$58D0`, `$6822`… | face actor | verified (translation) |
 | `$0D` | `$5968` | write actor field | approximated: type, sprite, cell X/Y, flags (+5: bit 0 walking, bit 6 special pose, bit 7 frozen animation, `$06:$4AA1`), patrol leg/pause (+8/+9), facing and pixel X/Y. GreatLog also writes +$10 (map 4 `$0C:$70E3`) and +$14 (`$0C:$6BF3`), which no bank `$06` NPC routine reads by that offset; the port ignores them |
 | `$0E` | `$59D2` | jump if on screen `arg0` | verified (translation) |
-| `$0F`/`$3B` | `$5A02`/`$65AB` | warp (fade / GreatTree arrival) | approximated |
+| `$0F`/`$3B` | `$5A02`/`$65AB` | warp (fade / GreatTree arrival) | **verified** (translation; `tests/story_events.rs`): both store map and pixel X/Y in `C96D…`, end the script (`D8D7` = 0, stopping all moves) and drop the window at once. `$0F` fades with speed 3, which is too fast to fade the music. Every `$3B` (map 47 to 8 and the 37 returns to map 0) takes the wave transition `$06:$6BDC` (`C8EB` bit 5), which requests music 2 and sound `$52`. The wave's timing is the port's existing GreatTree arrival |
 | `$10`/`$11` | `$5A6F`/`$5AC5` | walk actor to X / Y | **verified** (translation): the delta is the pixel target minus `FF92`/`FF95` or record +$18/+$1A, run by the waited mover `$41E0` like `$0A`/`$0B` |
 | `$12`/`$13`/`$2F` | `$5B1B`/`$5B49`/`$623A` | store byte / word, increment byte | verified (translation) |
 | `$14`/`$15` | `$5B79`/`$5B8F` | jump / jump if byte equals | verified (translation): `$15` reads live game state through `Game::event_ram` for the party count `CA8D` and Terry's pixel position `FF92`/`FF95` |
@@ -50,7 +50,7 @@ all jump targets (including those of the branch ops listed here).
 | `$23` | `$5E8F` | jump if party slot knows a fire skill (0–5, `$44`, `$5C`–`$5F`); `D8E1`/`C180` = slot/name | **verified** (`test_rom_story_events.py`) |
 | `$24` | `$5F13` → `$0C:$402F` | BG tile patch | verified |
 | `$25` | `$5F36` | empty the roster slot of party member `D8E1` | verified (translation; `tests/story_events.rs`) |
-| `$26`/`$3E` | `$5F52`/`$6628` | fade and reload | approximated |
+| `$26`/`$3E` | `$5F52`/`$6628` | fade and reload | approximated: `$26` fades with speed 3 and raises `C88F` (field reload, `$01:$42E4`); `$3E` fades with speed 4 and raises `C88E`, which after the fade-out restarts the mode in `C88A` (ROM0 `$02E2`→`$030F`). The port picks a cinema or a field refresh from `C88A`/`C88B` |
 | `$27`/`$35` | `$5F5C`/`$63BB` | restore all roster HP/MP/status | verified |
 | `$28`/`$2C` | `$5F67`/`$6064` | jump if roster / bag full | verified (translation) |
 | `$29` | `$5F9A` | gift enemy `arg` to the farm | verified (`test_rom_creation.py`) |

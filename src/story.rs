@@ -1042,7 +1042,23 @@ impl Game {
                 let map = (a[0] & 255) as usize;
                 let gate = a[0] >> 8;
                 let (x, y) = (i32::from(a[1] / 16), i32::from(a[2] / 16));
-                if op == 0x3b && self.story.map == 47 && map == 8 {
+                // `$5A5D`/`$660A`: the script ends (`D8D7` = 0, so queued
+                // and waited moves stop) and the text window is dropped at
+                // once (`C8EB` bit 0) rather than closed over frames.
+                self.story.set(0xd8d7, 0);
+                self.story.moves.clear();
+                self.story.moving = false;
+                self.story.set(0xf500, 0);
+                if self.text_window_open() {
+                    self.story.set(
+                        crate::text_window::WINDOW_FLAGS,
+                        self.story.get(crate::text_window::WINDOW_FLAGS) & !1,
+                    );
+                    self.story.set(crate::text_window::WINDOW_STATE, 0);
+                }
+                if op == 0x3b {
+                    // `$65AB` sets `C8EB` bit 5: every `$3B` takes the
+                    // wave transition (`$06:$6BDC`), not a fade.
                     self.queue_greattree_arrival(map, x, y);
                 } else {
                     self.queue_rom_warp(map, x, y, gate as u8);

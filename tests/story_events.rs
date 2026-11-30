@@ -1000,3 +1000,37 @@ fn record_flags_pick_walking_and_frozen_npc_animations() {
     assert!(frames(&mut g, 1) > 1);
     assert_eq!(frames(&mut g, 0x81), 1);
 }
+
+#[test]
+fn every_wave_warp_takes_the_wave_transition_and_ends_the_script() {
+    use dwm_port::audio::AudioEvent;
+    use dwm_port::text_window::WINDOW_FLAGS;
+    let (mut g, _dir) = new_game();
+    g.story.enabled = true;
+    // Map 48 `$0E:$4F04`: `$3B 0 $E8 $58` returns Terry to map 0.
+    g.visit_rom_room(48, 5, 5);
+    g.story.set(0xc850, 0);
+    g.story.active = true;
+    g.story.bank = 0x0e;
+    g.story.pc = 0x4f04;
+    g.story.set(WINDOW_FLAGS, 1);
+    g.story.set(0xd8d7, 0x18);
+    g.audio_events.clear();
+    g.run_story_word().unwrap();
+    // `$65AB` sets `C8EB` bit 5 for `$06:$6BDC`: no palette fade, the
+    // window is dropped and the movers stop.
+    assert_eq!(g.story.get(0xc905), 1);
+    assert_eq!(g.story.get(0xc850), 0);
+    assert_eq!(g.story.get(WINDOW_FLAGS) & 1, 0);
+    assert_eq!(g.story.get(0xd8d7), 0);
+    assert!(g.audio_events.contains(&AudioEvent::Music(2)));
+    assert!(g.audio_events.contains(&AudioEvent::Sound(0x52)));
+    for _ in 0..2000 {
+        g.tick_story();
+        if g.rom_room == Some(0) && g.story.get(0xc905) == 0 {
+            break;
+        }
+    }
+    assert_eq!(g.rom_room, Some(0));
+    assert_eq!((g.player_x, g.player_y), (0xe8 / 16, 0x58 / 16));
+}
