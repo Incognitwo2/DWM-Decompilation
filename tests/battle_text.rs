@@ -536,7 +536,9 @@ fn staffs_strike_through_the_spell_ladder() {
         text.contains("USES BOLTSTAFF! THE BOLT BURSTS OUT OF THE STAFF!"),
         "{text}"
     );
+    // The hero's item turn comes first (key `$0200`); turns end with a space.
     let staff = &text[text.find("USES BOLTSTAFF").unwrap()..];
+    let staff = &staff[..staff.find("  ").unwrap_or(staff.len())];
     assert_eq!(staff.matches("TAKES").count(), 3, "{text}");
     let hurt: Vec<i32> = (0..3)
         .map(|slot| {
@@ -798,6 +800,33 @@ fn wild_monsters_ignore_orders_and_wildness_is_kept() {
         assert!(g.battle_message.contains(expect), "{}", g.battle_message);
         assert!(!g.battle_message.contains("BLAZE"), "{}", g.battle_message);
     }
+
+    // `$6F13`: under CHARGE, MIXED or CAUTIOUS a disobedient monster only
+    // gets `$DD03` bit 6; the AI's action stands and nothing is shown.
+    let (mut g, _dir) = battle_game();
+    g.resolving_round = false;
+    g.party[0].wild = 0xf0;
+    g.party[0].tendencies = [0; 4];
+    g.party[0].hp = 999;
+    g.party[0].stats.hp = 999;
+    g.enemy_hp = 999;
+    g.scene = Scene::Battle;
+    g.planned_actions[0] = PlannedAction {
+        kind: ActionKind::Tactic,
+        id: 0,
+        target: 0,
+    };
+    g.resolve_battle_round();
+    assert!(
+        !g.battle_message.contains("IS NOT LISTENING TO YOU"),
+        "{}",
+        g.battle_message
+    );
+    assert!(
+        !g.battle_message.contains("DAYDREAMING"),
+        "{}",
+        g.battle_message
+    );
 
     // A tame monster always obeys, and WLD survives a save.
     let (mut g, _dir) = battle_game();

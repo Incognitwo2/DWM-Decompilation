@@ -268,6 +268,8 @@ pub fn turn_order_key(agility: u16, action: usize, word: u16) -> u16 {
 /// past the cleared table: key `tail` at `$DB71` (no other code uses it) with
 /// actor `$DB54` = `$FF`.
 /// The order is copied to `$DB79` up to the first `$FF`.
+/// The order's actor byte for the hero's item turn (`$58:$55B1`).
+pub const HERO_ACTOR: u8 = 0x10;
 pub fn round_order(keys: &[(u16, u8)], tail: u16) -> Vec<u8> {
     assert!(keys.len() <= 8);
     let mut key = [0u16; 9];

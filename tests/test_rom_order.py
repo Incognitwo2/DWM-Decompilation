@@ -52,8 +52,9 @@ class RomOrderChecks(unittest.TestCase):
         for n in range(9):
             for _ in range(300):
                 # Small key ranges force ties; the tail is usually the cleared 0.
+                # Actor $10 is the hero's item turn ($58:$5599).
                 top = rng.choice((3, 8, 0x700))
-                keys = [(rng.randrange(top), actor) for actor in rng.sample(range(8), n)]
+                keys = [(rng.randrange(top), actor) for actor in rng.sample([0, 1, 2, 3, 4, 5, 6, 0x10], n)]
                 tail = rng.choice((0, 0, 0, rng.randrange(0x700)))
                 cases.append((tail, keys))
         expected = [original_order(rom, tail, keys) for tail, keys in cases]

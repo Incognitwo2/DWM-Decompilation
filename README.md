@@ -154,11 +154,11 @@ intro dialogue choices before they are considered walking input.
 Choose commands for each living party member, then the round resolves using
 ROM-derived agility keys. Enemies can act before slower party members. Commands,
 items, and skills are checked again when their action arrives. ITEM is the
-hero's own action (battle slot 3, `$50:$4FBB`): choosing it marks every monster
-still to be ordered as ordered (`$5697`), so CHARGE/MIXED/CAUTIOUS monsters act
-on their own and COMMAND monsters attack (`$57:$6F9E`). The hero has no AGL
-(`$DC09` stays 0, raised to 1 by `$58:$5662`) and no item is a priority action,
-so its key is 2 and it acts after every monster with an equal key. Opponents fix
+hero's own action (`$50:$4FBB`): choosing it marks every monster still to be
+ordered as ordered (`$5697`), so CHARGE/MIXED/CAUTIOUS monsters act on their own
+and COMMAND monsters attack (`$57:$6F9E`). The item order (`$DB77`/`$DB78`) joins
+the round as actor `$10` with the fixed key `$0200` (`$58:$5599`), so the hero
+acts before every agility key and after only priority actions. Opponents fix
 their target with their action (`$DCED`, `$58:$441B`) by INT class (`$DD0B`):
 class 0 takes a random living monster, class 1 favours the first (1/2, then
 1/3 and 1/6), and class 2 applies that bias after moving the monster with
@@ -531,8 +531,11 @@ and steps it once per frame, standing in for the ROM's idle stepping
 (`$00:$02DB`). Rolls with no ROM counterpart (native ranges and shuffles) use
 the same state. At the start of a round, draws come slot by slot as in
 `$58:$53CF`: the obedience byte, the action AI, the target and the tendency
-bytes. The turn keys follow, and the order comes from the ROM's bubble sort
-(`$58:$55C2`), which swaps equal keys on every comparison.
+bytes. The turn keys follow, then the hero's item turn with the fixed key
+`$0200`, so the hero usually acts first. The order comes from the ROM's
+bubble sort (`$58:$55C2`), which swaps equal keys on every comparison. Only
+monsters given orders (COMMAND) can ignore them; under CHARGE, MIXED or
+CAUTIOUS the AI's choice stands.
 
 **Running.** Any scripted fight (`$DA09` ≠ 0: bosses, masters and scripted
 battles) cannot be fled (`$51:$43C9`, `$50:$571E`, message `$F5`). Elsewhere

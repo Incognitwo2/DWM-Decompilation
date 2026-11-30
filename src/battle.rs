@@ -2452,7 +2452,12 @@ impl Game {
         // (`$7129`), the target (`$5498`, skipped for an incapacitated
         // actor, which attacks) and, for party slots, the two tendency
         // passes (`$5A40`/`$5BA1`).
-        let mut obey_bytes = [None; 3];
+        // An ordered monster that disobeys (`$6EF1`, under COMMAND: `$DD72` =
+        // `$81`, `$DD03` = 3) takes `$7F5F`'s own action there, so that
+        // action rolls the tendencies and keys the turn. Under CHARGE, MIXED
+        // or CAUTIOUS, disobeying only sets `$DD03` bit 6 (`$6F11`) and the
+        // AI's action stands.
+        let mut own_actions: [Option<usize>; 3] = [None; 3];
         let mut round_flags = [0u8; 3];
         for i in 0..self.party.len().min(3) {
             if !party_acts || self.party[i].hp == 0 {
@@ -2461,11 +2466,27 @@ impl Game {
                 }
                 continue;
             }
+            let ordered = self.planned_actions[i].kind != ActionKind::Tactic;
+            // `$50:$4EC9`: under COMMAND an airborne monster skips the menu
+            // with `$DD13` = 2, so it never enters the command phase.
+            if ordered && self.party[i].wards.airborne() {
+                continue;
+            }
             let free = self.rom_free(Who::Party(i));
             if free && !self.party[i].ailments.has(Ailments::CONFUSED) {
-                obey_bytes[i] = Some(self.rng.byte());
+                let byte = self.rng.byte();
+                let m = &self.party[i];
+                if ordered
+                    && matches!(
+                        self.planned_actions[i].kind,
+                        ActionKind::Fight | ActionKind::Skill
+                    )
+                    && rules::disobeys(m.wild, m.tendencies, rules::TACTIC_COMMAND, byte)
+                {
+                    own_actions[i] = Some(rules::disobedient_action(m.tendencies));
+                }
             }
-            if self.planned_actions[i].kind == ActionKind::Tactic {
+            if !ordered {
                 self.planned_actions[i] = self.choose_party_tactic_action(i);
             }
             let action = self.planned_actions[i];
@@ -2483,11 +2504,11 @@ impl Game {
             if self.party[i].wards.airborne() {
                 continue;
             }
-            let id = if action.kind == ActionKind::Skill {
+            let id = own_actions[i].unwrap_or(if action.kind == ActionKind::Skill {
                 action.id
             } else {
                 0x3a
-            };
+            });
             round_flags[i] = rules::round_tendency_flags(
                 id,
                 self.party[i].tendencies,
@@ -2533,6 +2554,8 @@ impl Game {
             }
             let id = if self.party[i].wards.airborne() {
                 0x42
+            } else if let Some(own) = own_actions[i] {
+                own
             } else if action.kind == ActionKind::Skill {
                 action.id
             } else {
@@ -2544,15 +2567,6 @@ impl Game {
                 i as u8,
             ));
         }
-        // The hero (slot 3) has no AGL (`$DC09` stays 0, clamped to 1 by
-        // `$5662`), so its item keys at 2.
-        if party_acts && self.hero_action.kind == ActionKind::Item {
-            let word = self.rng.word();
-            keys.push((
-                rules::turn_order_key(0, 0xaf + self.hero_action.id, word),
-                3,
-            ));
-        }
         for &slot in &acting_opponents {
             self.select_opponent(slot);
             let skill = enemy_skills[slot];
@@ -2561,6 +2575,13 @@ impl Game {
                 rules::turn_order_key(self.enemy_agility() as u16, skill.unwrap_or(0x3a), word),
                 4 + slot as u8,
             ));
+        }
+        // `$58:$558C`: the hero's item order (`$DB77` ≠ `$FF`, set by
+        // `$50:$5123`) joins after every slot with the fixed key `$0200` and
+        // actor `$10`, which the executor (`$53:$453C`) runs as the hero's
+        // turn. It draws no word.
+        if party_acts && self.hero_action.kind == ActionKind::Item {
+            keys.push((0x200, rules::HERO_ACTOR));
         }
         self.first_round = 2;
         // `$DB71` past the key table is never written while it holds 0.
@@ -2571,7 +2592,13 @@ impl Game {
         let mut ended = false;
         self.battle_anim.clear();
         self.age_battle_round();
-        for actor in order.into_iter().map(usize::from) {
+        for actor in order.into_iter().map(|a| {
+            if a == rules::HERO_ACTOR {
+                3
+            } else {
+                usize::from(a)
+            }
+        }) {
             if actor < 3 && self.party[actor].hp == 0 {
                 continue;
             }
@@ -2677,36 +2704,31 @@ impl Game {
                 {
                     self.battle_message = result;
                 } else {
-                    // `$57:$6EDE-$6EF1`: a monster's own order (not the
-                    // hero's item or run) can be ignored. It shows `$B4` and
-                    // takes `$7F5F`'s action: Attack, Defence or Daze.
+                    // `$57:$6EDE-$6EF1`: an ignored order (decided in the
+                    // command phase) shows `$B4` and takes `$7F5F`'s action:
+                    // Attack, Defence or Daze.
                     let mut action = action;
                     let mut ignored = String::new();
-                    if let Some(byte) = obey_bytes[actor].filter(|_| {
-                        !airborne && matches!(action.kind, ActionKind::Fight | ActionKind::Skill)
-                    }) {
-                        let m = &self.party[actor];
-                        if rules::disobeys(m.wild, m.tendencies, usize::from(m.tactic), byte) {
-                            let name = upper(m.display_name());
-                            ignored = rom_text(0xb4, &name, "", "");
-                            action = match rules::disobedient_action(m.tendencies) {
-                                0x3a => PlannedAction {
-                                    kind: ActionKind::Fight,
-                                    id: 255,
-                                    target: self.current_opponent(),
-                                },
-                                0x8d => PlannedAction {
-                                    kind: ActionKind::Skill,
-                                    id: 0x8d,
-                                    target: actor,
-                                },
-                                _ => {
-                                    ignored.push(' ');
-                                    ignored.push_str(&rom_text(ANNOUNCEMENTS[0x98], &name, "", ""));
-                                    PlannedAction::default()
-                                }
-                            };
-                        }
+                    if let Some(own) = own_actions[actor].filter(|_| !airborne) {
+                        let name = upper(self.party[actor].display_name());
+                        ignored = rom_text(0xb4, &name, "", "");
+                        action = match own {
+                            0x3a => PlannedAction {
+                                kind: ActionKind::Fight,
+                                id: 255,
+                                target: self.current_opponent(),
+                            },
+                            0x8d => PlannedAction {
+                                kind: ActionKind::Skill,
+                                id: 0x8d,
+                                target: actor,
+                            },
+                            _ => {
+                                ignored.push(' ');
+                                ignored.push_str(&rom_text(ANNOUNCEMENTS[0x98], &name, "", ""));
+                                PlannedAction::default()
+                            }
+                        };
                     }
                     let animation_skill = if ignored.is_empty() {
                         animation_skill

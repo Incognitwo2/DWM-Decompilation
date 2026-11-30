@@ -240,8 +240,8 @@ The monster offered after a win is the last opponent to fall: `DD61` is set
 when a hit knocks an opponent out (`$51:$540F`-`$543C`) and when its own
 end-of-turn HP loss, such as poison, takes it to 0 (`$50:$6C59`-`$6C97`).
 `$50:$63EA` then loads `DA03 + 2 * (DD61 - 4)`. The port keeps that opponent
-selected. The hero's items take battle slot 3
-(key 2 after `$5662`'s AGL clamp; see README).
+selected. The hero's item turn is actor `$10` with the fixed key `$0200`
+(see the turn order notes).
 Normal stat updates do not automatically imply a join-score change: the calls
 to `$52:$5BD1` must be traced in context (HP healing, MP healing, and cures).
 
@@ -269,8 +269,30 @@ come slot by slot, in this order:
 
 `$50:$68FC` sets the surprised side's `$DD13` to 0 or 3, so that side draws
 nothing in the opening round. The key builder `$54D1` then draws one word per
-slot with `$DD13` = 2, in slot order, and appends `$0200`/actor `$10` while
-`$DB77` ≠ `$FF` outside link play (not ported).
+slot with `$DD13` = 2, in slot order. Outside link play it then appends
+key `$0200` with actor `$10` while `$DB77` ≠ `$FF` (`$558C`-`$55B1`). That is
+the hero's item order: `$50:$4751` clears `$DB77`/`$DB78` to `$FF` each
+round, and `$50:$5123` stores the item's target code and id there. The
+executor (`$53:$453C`) runs actor `$10` as the hero's turn (`$D9ED` = 9).
+The hero's slot 3 never gets `$DD13` = 1 (`$50:$4764` and `$5697` mark only
+the monsters), so it draws no obedience byte and no key word. Its fixed key
+beats every agility key (at most AGL ≤ 511), so the hero acts first unless a
+priority action (`$55`, or `+$600`) outranks it.
+
+**Who enters the command phase.** The menu (`$50:$45A9`-`$4F5F`) sets
+`$DD13` = 1 for monsters under a tactic and for ordered monsters
+(`$4F45`, `$DD03` = 3). Under COMMAND, an airborne monster or one in
+LifeSong (`$DB06` bit 2, `$DB07` bit 4) skips the menu with `$DD13` = 2
+(`$4EC9`), so it draws nothing in the command phase.
+
+**Disobedience by tactic.** `$6EF1` → `$6EF4` marks a disobedient monster
+with `$DD03` bit 6 (`$6F11`). Only under COMMAND (`$DD72` = `$81`) does it then
+take `$7F5F`'s own action in the command phase, so that action also rolls
+the tendencies and keys the turn: Defence gets `+$600`. Under CHARGE, MIXED
+or CAUTIOUS it jumps to `$7129` and the AI's action stands. Bit 6 only
+matters if `$53:$47A8` re-enters the AI mid-round: `$6E97` → `$6F64` then
+gives the own action without a message. `$50:$5FD5` clears it with the
+other high bits of `$DD03`.
 
 **Sorter** (`$55C2`-`$565B`). Keys sit at `$DB61` and actors at `$DB4C`. It is
 a bubble sort: pass `d` = 8 down to 1 compares the pairs `(e, e+1)` for
@@ -289,12 +311,13 @@ sorter with `$DB71` = 0. The obedience result is still applied at the
 monster's turn. Conditions and resources are rechecked on execution, and
 victory, escape or defeat cancels the remaining actions. Status timers tick
 once at round end. Item plans store item IDs, so prior consumption cannot
-invalidate bag indices. Still native:
-- the hero's item slot (3) draws only its key. Whether `$6E0E` draws an
-  obedience byte for it is untraced.
+invalidate bag indices. The port decides disobedience in the command phase
+and prints `$B4` at the monster's turn; the ROM prints it during the command
+phase. Still native:
 - the draws inside each executed turn.
-- how a monster under CHARGE/MIXED/CAUTIOUS that disobeys continues
-  (`$6F11` sets `$DD03` bit 6, then `$7129`).
+- the party has no mid-round AI re-entry, so `$DD03` bit 6 has no effect.
+- LifeSong's `$DB07` bit 4 has no native state, so a singing monster under
+  COMMAND still enters the command phase.
 
 DEF movers `$52:$5DFC/$5E3E` and AGL movers `$5EB4/$5F08` operate on current
 values using half the base stat, not percentage stages. DEF can reach zero; AGL
@@ -422,8 +445,8 @@ The status screen shows it (`$07:$458C`) and battle setup copies it to `$DC23`
 
 The roll and the own-action pick match 7,608 + 432 original-byte cases
 (`tests/test_rom_obedience.py`). The port draws the byte in the command phase,
-as the ROM does, and applies it at the monster's turn to its own orders (Fight
-and skills, not the hero's items or Run). The roll uses the monster's tactic. Saves keep WLD in an
+as the ROM does. Only ordered monsters (COMMAND, `$DD03` = 3) can lose their
+order to the own action; see the turn order notes. Saves keep WLD in an
 optional `WILD` trailer; older saves load 0.
 
 Not ported: the CHARGE/MIXED/CAUTIOUS tactics themselves, BadMeat's roster

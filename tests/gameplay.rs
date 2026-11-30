@@ -593,7 +593,7 @@ fn queued_rounds_resume_and_order_by_agility() {
     );
 }
 #[test]
-fn the_hero_item_takes_its_own_turn_after_the_monsters() {
+fn the_hero_item_takes_its_own_turn_before_the_monsters() {
     let (mut g, _dir) = new_game();
     g.party.push(g.party[0].clone());
     for m in &mut g.party {
@@ -611,8 +611,9 @@ fn the_hero_item_takes_its_own_turn_after_the_monsters() {
     g.bag = vec![1, 2];
     g.return_scene = Scene::Battle;
     g.use_field_item(0, 1);
-    // `$50:$5697`: both monsters were ordered too (COMMAND attacks), and
-    // the hero (slot 3, key 2) acts after them.
+    // `$50:$5697`: both monsters were ordered too (COMMAND attacks). The
+    // hero's item (`$DB77`) keys at `$0200` (`$58:$5599`), above any
+    // agility key, so it acts first.
     assert_eq!(g.bag, vec![2]);
     assert!(g.party[1].hp > 1);
     let party: Vec<usize> = g
@@ -622,7 +623,7 @@ fn the_hero_item_takes_its_own_turn_after_the_monsters() {
         .filter(|&a| a < 4)
         .collect();
     assert_eq!(party.len(), 3, "{:?}", g.last_round_order);
-    assert_eq!(party[2], 3, "{:?}", g.last_round_order);
+    assert_eq!(party[0], 3, "{:?}", g.last_round_order);
     assert_eq!(g.hero_action.kind, ActionKind::None);
 }
 #[test]
