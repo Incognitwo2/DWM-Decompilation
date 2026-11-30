@@ -38,7 +38,7 @@ fn text_voice_blips_once_per_character() {
 fn fading_out_the_screen_fades_the_music_to_silence() {
     let (mut g, _dir) = new_game();
     g.story.enabled = true;
-    g.start_rom_fade(4);
+    g.start_rom_fade(8);
     g.audio_events.clear();
     for _ in 0..40 {
         g.tick_music_fade();
@@ -51,15 +51,19 @@ fn fading_out_the_screen_fades_the_music_to_silence() {
             _ => None,
         })
         .collect();
-    // `$1C18`: one step every interval + 1 frames, 7 steps from `$77` to 0.
+    // `$1BD5` halves interval 2 on a Game Boy Color; `$1C18` then steps
+    // every interval + 1 frames, 7 steps from `$77` to 0.
     assert_eq!(volumes, vec![0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x00]);
     assert_eq!(g.audio_events.last(), Some(&AudioEvent::Music(0)));
-    // A fade with interval 0 (speed 3) leaves the music alone (`$1BE2`).
-    let (mut g, _dir) = new_game();
-    g.start_rom_fade(3);
-    g.audio_events.clear();
-    for _ in 0..40 {
-        g.tick_music_fade();
+    // Interval 0 (speed 3) leaves the music alone (`$1BE2`), and so does
+    // interval 1 (speed 4), which halving turns into 0 (`$1C25`).
+    for speed in [3, 4] {
+        let (mut g, _dir) = new_game();
+        g.start_rom_fade(speed);
+        g.audio_events.clear();
+        for _ in 0..40 {
+            g.tick_music_fade();
+        }
+        assert!(g.audio_events.is_empty(), "{speed}");
     }
-    assert!(g.audio_events.is_empty());
 }

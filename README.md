@@ -623,7 +623,10 @@ cutscene frame clocks, blink/arc motion, CGB fades, and defeat/recovery across
 save/load. SDL checks use
 both dummy video and audio drivers. As in ROM0 `$1B2C`/`$1BC4`, one sound
 request starts per frame and a later one replaces it. Screen fade-outs fade the
-music through NR50 (`$1BD5`/`$1C18`, applied to the mixed PCM). Text voices
+music through NR50 (`$1BD5`/`$1C18`, applied to the mixed PCM). `$1BD5` halves
+the fade interval unless `$C81C`, the Super Game Boy flag, is set; on a Game Boy
+Color it is clear, so speed 4-7 fade-outs (interval 1) leave the music playing.
+`tests/test_rom_music_fade.py` runs both routines against the port. Text voices
 (`$EA`/`$EB`) blip per character, and opening sounds (`$E9`) play. Matching the
 isolated decoder samples does not establish identical live sound timing across
 the whole game.

@@ -166,10 +166,6 @@ impl Game {
     /// `$15:$4009` and `$5F:$441C`.
     fn load_front_end_screen(&mut self) {
         self.start_rom_fade(0xfc);
-        // The port drops a music fade that outlived the screen fade, so it
-        // cannot silence the next screen's music.
-        self.story.set(0xc894, 0);
-        self.story.set(0xc896, 0);
         let f = &mut self.front_end;
         if f.menu {
             // `$15:$40A0`: menu state 0, cursor row 0, music `$24`.

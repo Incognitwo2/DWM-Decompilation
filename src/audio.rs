@@ -47,7 +47,10 @@ impl Game {
         if volume == 0 || volume & 0x88 != 0 {
             return;
         }
-        // On CGB `$C81C` is 1 (`$01A7`), so the interval is not halved.
+        // `$C81C` is the Super Game Boy flag (`$01A7`/`$1024`), 0 on a Game
+        // Boy Color, so the interval is halved. Interval 1 becomes 0 and the
+        // fade never steps (`$1C25`).
+        let interval = interval >> 1;
         self.story.set(FADE_SPEED, interval);
         self.story.set(FADE_WAIT, interval);
         self.story.set(FADE_STEPS, 8);

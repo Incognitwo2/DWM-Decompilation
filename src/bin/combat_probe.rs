@@ -317,6 +317,24 @@ fn main() {
                 }
                 println!("{}", trace.join(";"));
             }
+            "--music-fade" => {
+                use dwm_port::audio::AudioEvent;
+                let mut game = dwm_port::game::Game::default();
+                game.start_music_fade(v[0] as u8);
+                let mut volume = 0x77;
+                let mut trace = vec![];
+                for _ in 0..v[1] {
+                    game.audio_events.clear();
+                    game.tick_music_fade();
+                    for event in &game.audio_events {
+                        if let AudioEvent::Volume(v) = event {
+                            volume = *v;
+                        }
+                    }
+                    trace.push(format!("{volume} {}", game.story.get(0xc894)));
+                }
+                println!("{}", trace.join(";"));
+            }
             "--npc-animation" => {
                 use dwm_port::{
                     game::{Game, Scene},
