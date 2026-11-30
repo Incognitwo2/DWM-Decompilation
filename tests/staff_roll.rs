@@ -34,10 +34,12 @@ fn staff_roll_holds_each_page_between_rom_fades() {
         pages.windows(2).skip(1).map(|w| w[1].0 - w[0].0).collect();
     assert_eq!(gaps.len(), 1, "every page lasts the same: {gaps:?}");
     let gap = *gaps.iter().next().unwrap();
-    // 300 + the fade out (14) + three one-frame states + the fade in (7).
-    assert_eq!(gap, 324);
+    // 300 + the fade out (14) + three one-frame states + the fade in (7),
+    // plus the lag frame after each of the 14 fade steps. The cartridge
+    // takes 348-352 VBlanks (`tools/sm83.py`): its page loads overrun too.
+    assert_eq!(gap, 338);
     // The first page starts faded in; the last holds 300, then fades out.
-    assert_eq!(pages[1].0, 315);
-    assert_eq!(end, 8739);
+    assert_eq!(pages[1].0, 322);
+    assert_eq!(end, 9110);
     assert_eq!(g.rom_room, Some(47));
 }

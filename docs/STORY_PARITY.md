@@ -152,5 +152,55 @@ random battles suppressed, and battles are won by setting enemy HP to 0
 Optional gates outside the main route, link play (map 112) and the
 Vault, Library and egg-blessing menus are not covered by the playthrough.
 
-Frame-by-frame comparison of movement timing, fades and music cues per scene
-is not yet done.
+## Frame timing
+
+`tools/sm83.py` runs the cartridge headless: a cycle-counted SM83 with MBC5,
+both VRAM banks, WRAM banks, CGB palette RAM, OAM DMA, the joypad and the
+VBlank interrupt, and no picture or sound output. LY and STAT follow the
+cycle count, so the HBlank waits (`$1AA6`) take their real time. The main
+loop's idle pass (`$02DB`) is skipped to the next VBlank, with the same
+number of `$12D0` steps. `tests/test_rom_story_timing.py` boots it, picks NEW
+GAME and compares every VBlank of the opening with the port's
+`--story-trace`. It covers the fade-in, the dance, the sisters' moves and
+the sounds, through frame 425 when the first text window opens, and they
+match exactly. What the comparison established:
+
+- **Lag frames.** The game never uses double speed. A CGB fade step
+  (`$17EC` → `$1705` → bank `$17`) waits for HBlank before each palette
+  write and takes about 95,000 dots, more than a frame (70,224). The next
+  VBlank finds `C8A2` bit 0 still set and only steps the music (`$045C`):
+  no input, no mode routine, no `C8A4`. Every fade step therefore costs two
+  VBlanks, so a `$FC`/`$FD` fade takes 14 and a speed-4 fade-out 21. The
+  port marks the step (`effects::VBLANK_BUSY`) and its next tick does only
+  the driver step.
+- **`C8A4` is read before it advances.** ROM0 `$03C9` advances `C8A4` after
+  the frame's work, so the movers' phase-1 skip (`$42EC`, `$447C`), the
+  eighth-frame waits (`$41C8`) and the other readers see the count of
+  earlier frames. The port now advances `story.frame` after the frame.
+- **Scripts start in the starting frame.** `$04:$55EC` clears `D8D5` and
+  dispatches at once (`$5605`) for map arrival (`$01:$4C44`), spots and talks
+  (`$06:$4658`, `$61C2`, `$66E0`). The bedroom's script has run 46 words, its
+  facings included, before the fade-in. The port runs a started script's first
+  chain at the next field frame (`story::SCRIPT_STARTING`), ahead of the fade
+  check. That way a room entered behind a battle message runs its script
+  after the field and its music are back.
+- **Moves end one update late.** The waited mover (`$41E0`) and the queue
+  pass (`$43EC` over `$443D`/`$4584`) clear a slot only on an unskipped update
+  that finds nothing left to walk. A frame where `$41E0` ends the move
+  fetches no word. `$43EC` ORs each slot's mode before updating it, so
+  `D8D7` bit 4 (and 6) clear one pass later, and `$19` chains on in the frame
+  they clear. Under `$22` that is the second pass of the same frame.
+- The new game fades in with `$FC` (`$01:$404E`), not the warp's `$FD`.
+
+Still different, found by the same oracle:
+
+- **Text windows and pages.** Drawing the window (the state-10/11 frame takes
+  about 56,000 dots in a far-called routine) lags about three VBlanks per
+  opening. Every new page lags two, and finishing a page with a button lags
+  more. The cartridge also splits and pauses the opening's text differently
+  from the port's pages, with line scrolls and page waits. None of this is
+  modelled yet, so the comparison stops at the first window.
+- **Staff roll.** The cartridge's pages take 348-352 VBlanks (page loads
+  overrun too); the port's take 338.
+- **Load time.** Mode loads run with interrupts off (29 VBlanks from the title
+  to the bedroom); the port's loads are instant.

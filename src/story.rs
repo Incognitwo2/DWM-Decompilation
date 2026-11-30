@@ -163,7 +163,9 @@ impl Game {
         // Start the dance on the carpet just north of Terry's bed.
         self.visit_rom_room(47, 4, 11);
         self.story.hero.sprite = 0x5e;
-        self.start_rom_script(0);
+        // The room's arrival started script 0 (`$01:$4C44`); field mode's
+        // own entry (`$01:$404E`) fades in with `$FC`.
+        self.start_rom_fade(0xfc);
         self.save_game();
     }
     pub fn selected_rom_screen(&self, index: usize) -> Option<&'static RomScreen> {
@@ -240,6 +242,9 @@ impl Game {
             self.story.pc = script.pc;
             self.story.error = None;
             self.story.wait = 0;
+            // `$04:$55EC` clears `D8D5` and dispatches the first word at
+            // once (`$5605`); the port runs it at the next field frame.
+            self.story.set(SCRIPT_STARTING, 1);
         }
     }
     pub fn story_say(&mut self, id: usize) {
@@ -427,16 +432,33 @@ impl Game {
     /// One VBlank: the game's frame, then the field text window (`$06:$6034`
     /// runs after the script runner in the field loop, `$01:$4E0B`).
     pub fn tick_story(&mut self) {
-        self.tick_story_frame();
+        // ROM0 `$045C`: the previous frame's handler still runs a fade step,
+        // so this VBlank only steps the music (`$3473`). Nothing reads the
+        // joypad (`$12EE`), so a press waits for the next frame.
+        if self.story.get(crate::effects::VBLANK_BUSY) != 0 {
+            self.story.set(crate::effects::VBLANK_BUSY, 0);
+            if self.story.enabled {
+                self.step_sound_driver();
+            }
+            return;
+        }
+        let counted = self.tick_story_frame();
         self.tick_text_window();
+        // ROM0 `$03C9` advances `C8A4` after the frame's work, so the
+        // movers, waits and animations read the count of earlier frames.
+        if counted && self.story.enabled {
+            self.story.frame = self.story.frame.wrapping_add(1);
+        }
         // The presses belong to this frame only.
         self.story.set(0xc846, 0);
     }
-    fn tick_story_frame(&mut self) {
+    /// Whether the frame counter advances (the field, battle and cinema
+    /// frames; the front end and the encounter wipe keep their own).
+    fn tick_story_frame(&mut self) -> bool {
         self.tick_music_fade();
         if self.scene == Scene::Title {
             self.tick_front_end();
-            return;
+            return false;
         }
         // Battle mode skips the clock while a fade runs (`$50:$5E3E`).
         if self.story.enabled
@@ -446,25 +468,33 @@ impl Game {
             self.tick_play_clock();
         }
         if self.tick_encounter_wipe() {
-            return;
+            return false;
         }
         if self.story.get(BATTLE_SCREEN) == 2 && self.story.get(0xc850) == 0 {
             // `$01:$404E`: field mode fades the room in from white.
             self.close_message();
             self.start_rom_fade(0xfc);
         }
+        // A script started on arriving or talking runs its first words
+        // before the field frame (the map load's `$01:$4C44` or the field
+        // handlers ahead of `$04:$4167`), fade or not.
+        if self.story.get(SCRIPT_STARTING) != 0 && self.scene == Scene::Farm {
+            self.story.set(SCRIPT_STARTING, 0);
+            if self.story.enabled && self.story.active {
+                self.run_story_chain(true);
+            }
+        }
         self.tick_battle_animation();
         self.tick_camera();
         self.tick_actor_animations();
         if self.story.enabled {
-            self.story.frame = self.story.frame.wrapping_add(1);
             self.tick_sound_driver();
         }
         if self.story.enabled && self.scene == Scene::StoryCinema {
             self.tick_recorded_cinema();
         }
         if self.story.enabled && self.tick_rom_fade() {
-            return;
+            return true;
         }
         // ROM0 $07DB–$07F0 uses a two-VBlank character delay by default.
         if self.story.enabled
@@ -480,11 +510,11 @@ impl Game {
         }
         if self.story.enabled && self.scene == Scene::StoryCinema {
             self.tick_story_cinema();
-            return;
+            return true;
         }
         if self.story.enabled && self.scene == Scene::Shop {
             self.tick_shop();
-            return;
+            return true;
         }
         if !self.story.enabled
             || !matches!(self.scene, Scene::Farm)
@@ -492,7 +522,7 @@ impl Game {
             || self.story.get(LIBRARY_PAGE) != 0
             || self.story.get(GATE_LIST_PAGE) != 0
         {
-            return;
+            return true;
         }
         // $01:$4DFC: the field loop calls the per-map palette routine ($60E7)
         // and the frame counter ($4EAA) every frame, also while a script's
@@ -505,7 +535,7 @@ impl Game {
         self.story.set(0xc8a7, counter[1]);
         self.tick_field_palette();
         if !self.story.pages.is_empty() || self.story.get(PICKER) != 0 {
-            return;
+            return true;
         }
         self.story.set(0xfff1, 0);
         let mut animating = false;
@@ -672,90 +702,66 @@ impl Game {
                 self.story.set(0xf000 + id as u16, 0);
             }
         }
-        if !self.story.moves.is_empty() {
-            // ROM $04:$42EC/$463F: skip phase 1 of each four VBlanks.
-            if self.story.frame & 3 != 1 {
-                let flags = self.story.get(0xd8d7);
-                let keep_facing = flags & 0x20 != 0;
-                // $04:$41A0–$41AD calls the queued-motion update twice
-                // when $22 sets bit 6 alongside the queue's bit 4.
-                // The waited move (`$0A`/`$0B`/`$10`/`$11`, `$41E0`) runs
-                // once a frame either way.
-                let waited = usize::from(self.story.get(0xf500)).checked_sub(1);
-                let moves = self.story.moves.clone();
-                for (id, tx, ty) in moves {
-                    if self.story.get(0xf000 + id as u16) != 0 {
-                        continue;
-                    }
-                    let updates = if flags & 0x40 != 0 && Some(id) != waited {
-                        2
-                    } else {
-                        1
-                    };
-                    if let Some(a) = self.story.actor_mut(id) {
-                        for _ in 0..updates {
-                            let (dx, dy) = ((tx - a.x).signum(), (ty - a.y).signum());
-                            if dx != 0 {
-                                a.x += dx;
-                                if !keep_facing {
-                                    a.facing = if dx < 0 { 1 } else { 3 };
-                                }
-                            } else if dy != 0 {
-                                a.y += dy;
-                                if !keep_facing {
-                                    a.facing = if dy < 0 { 2 } else { 0 };
-                                }
-                            }
-                        }
-                    }
-                }
-                let (moving, done): (Vec<_>, Vec<_>) =
-                    self.story.moves.iter().copied().partition(|&(id, x, y)| {
-                        self.story.actor(id).is_some_and(|a| a.x != x || a.y != y)
-                    });
-                self.story.moves = moving;
-                // `$04:$43C9`: an arrived actor stops walking.
-                for (id, _, _) in done {
-                    if id > 0 {
-                        let slot = ACTOR_FLAGS + id as u16;
-                        self.story.set(slot, self.story.get(slot) & !1);
-                    }
-                }
-                if self.story.moves.is_empty() {
-                    self.story.set(0xd8d7, flags & !0x40);
-                }
-                self.player_x = self.story.hero.x.div_euclid(16);
-                self.player_y = self.story.hero.y.div_euclid(16);
-                self.walk_frame = !(self.story.frame / 8).is_multiple_of(2);
-            }
-        }
-        if self.story.moving {
-            let actor = self.story.get(0xf500);
-            let pending = if actor != 0 {
-                self.story
+        let waited = usize::from(self.story.get(0xf500)).checked_sub(1);
+        // `$04:$41A0`-`$41AD`: the queue pass `$43EC` runs while `D8D7`
+        // bit 4 is set, twice when `$22` set bit 6. Each pass ORs every
+        // slot's mode before updating it, so bit 4 (and 6) clear only on a
+        // pass that finds every slot already free.
+        if self.story.get(0xd8d7) & 0x10 != 0
+            || self.story.moves.iter().any(|m| Some(m.0) != waited)
+        {
+            let passes = if self.story.get(0xd8d7) & 0x40 != 0 {
+                2
+            } else {
+                1
+            };
+            for _ in 0..passes {
+                let busy = self.story.moves.iter().any(|m| Some(m.0) != waited);
+                let queued: Vec<_> = self
+                    .story
                     .moves
                     .iter()
-                    .any(|m| m.0 == usize::from(actor - 1))
-            } else {
-                !self.story.moves.is_empty() || animating
-            };
-            if pending {
-                return;
+                    .map(|m| m.0)
+                    .filter(|&id| Some(id) != waited)
+                    .collect();
+                for id in queued {
+                    self.update_story_move(id);
+                }
+                let flags = self.story.get(0xd8d7);
+                self.story
+                    .set(0xd8d7, if busy { flags | 0x10 } else { flags & !0x50 });
+            }
+        }
+        // `$41E0`: the waited move (`$0A`/`$0B`/`$10`/`$11`), once a frame.
+        // The frame it ends (`D8D7` bit 3) fetches no word.
+        if self.story.moving
+            && let Some(actor) = waited
+        {
+            self.update_story_move(actor);
+            if !self.story.moves.iter().any(|m| m.0 == actor) {
+                self.story.moving = false;
+                self.story.set(0xf500, 0);
+            }
+            return true;
+        }
+        if self.story.moving {
+            // `$5C6D` (`$19`) repeats until the queue pass clears bit 4,
+            // then chains on in the same frame.
+            if self.story.get(0xd8d7) & 0x10 != 0 || animating {
+                return true;
             }
             self.story.moving = false;
-            self.story.set(0xf500, 0);
-            return;
         }
         if self.story.wait > 0 {
             // $09 counts eighth-frame ticks; $4D counts every VBlank.
             if self.story.get(0xfff2) != 0 || self.story.frame & 7 == 0 {
                 self.story.wait -= 1;
             }
-            return;
+            return true;
         }
         if !self.story.active {
             if self.tick_shrine_birth() {
-                return;
+                return true;
             }
             if !self.walking_in_progress()
                 && self
@@ -763,15 +769,22 @@ impl Game {
                     .is_some_and(|s| s.state != self.story.get(0xf7e0))
             {
                 self.refresh_story_actors();
-                return;
+                return true;
             }
             self.tick_field_npcs();
-            return;
+            return true;
         }
         // `$04:$4170`: while the text window opens or closes, the script waits.
         if !self.text_window_idle() {
-            return;
+            return true;
         }
+        self.run_story_chain(false);
+        true
+    }
+    /// One frame's words: the word at `pc` and every word its handler
+    /// chains to, up to the first handler that yields. Only the start
+    /// (`$55EC`) runs while a fade does.
+    fn run_story_chain(&mut self, starting: bool) {
         for _ in 0..128 {
             // `$04:$41C4` runs one word a frame; chaining handlers go on to
             // the next word at once (`$55F5`/`$5605`).
@@ -792,12 +805,51 @@ impl Game {
                 || !self.story.pages.is_empty()
                 || self.story.naming
                 || self.scene != Scene::Farm
-                || self.story.get(0xc850) != 0
+                || !starting && self.story.get(0xc850) != 0
                 || self.story.get(0xc905) != 0
             {
                 break;
             }
         }
+    }
+    /// One update of an actor's move (`$41E0`, `$4453`, `$4584`): skipped
+    /// on phase 1 of every four frames (`C8A4`), else one pixel along X,
+    /// then Y. The update that finds nothing left ends the move and stops
+    /// the actor walking (`$43C9`, `$457A`).
+    fn update_story_move(&mut self, id: usize) {
+        // A slot running an animation code (`$1C`) does not walk.
+        if self.story.frame & 3 == 1 || self.story.get(0xf000 + id as u16) != 0 {
+            return;
+        }
+        let Some(&(_, tx, ty)) = self.story.moves.iter().find(|m| m.0 == id) else {
+            return;
+        };
+        let keep_facing = self.story.get(0xd8d7) & 0x20 != 0;
+        if let Some(a) = self.story.actor_mut(id) {
+            let (dx, dy) = ((tx - a.x).signum(), (ty - a.y).signum());
+            if dx != 0 {
+                a.x += dx;
+                if !keep_facing {
+                    a.facing = if dx < 0 { 1 } else { 3 };
+                }
+            } else if dy != 0 {
+                a.y += dy;
+                if !keep_facing {
+                    a.facing = if dy < 0 { 2 } else { 0 };
+                }
+            } else {
+                self.story.moves.retain(|m| m.0 != id);
+                if id > 0 {
+                    let slot = ACTOR_FLAGS + id as u16;
+                    self.story.set(slot, self.story.get(slot) & !1);
+                }
+            }
+        } else {
+            self.story.moves.retain(|m| m.0 != id);
+        }
+        self.player_x = self.story.hero.x.div_euclid(16);
+        self.player_y = self.story.hero.y.div_euclid(16);
+        self.walk_frame = !(self.story.frame / 8).is_multiple_of(2);
     }
     /// `$04:$42E8`: a scripted move sets the actor's walking bit and drops
     /// its special pose.
@@ -1073,6 +1125,8 @@ impl Game {
                     if matches!(op, 0x0a | 0x0b) {
                         self.story.moving = true;
                         self.story.set(0xf500, actor as u8 + 1);
+                    } else {
+                        self.story.set(0xd8d7, self.story.get(0xd8d7) | 0x10);
                     }
                     self.set_actor_walking(actor);
                 }
@@ -1142,7 +1196,8 @@ impl Game {
             0x18 => {}
             0x19 => {
                 self.story.set(0xf500, 0);
-                self.story.moving = !self.story.moves.is_empty()
+                self.story.moving = self.story.get(0xd8d7) & 0x10 != 0
+                    || !self.story.moves.is_empty()
                     || (0..=self.story.actors.len())
                         .any(|id| self.story.get(0xf000 + id as u16) != 0);
             }
@@ -2646,6 +2701,10 @@ pub const MUSIC_WAIT: u16 = 0xf33e;
 /// Native: 1 from a battle's start until its last message closes, 2 while
 /// that close waits for the `$50:$6418` fade to white.
 pub const BATTLE_SCREEN: u16 = 0xf340;
+/// Native: a started script's first words (`$04:$55EC`) wait for the next
+/// field frame, so a room entered behind a battle message runs them after
+/// the field (and its music) is back.
+pub const SCRIPT_STARTING: u16 = 0xf346;
 /// The gate names of the `$04` menu 13 list, drawn from tiles `$56:$0F`
 /// onwards (`$09:$5FE4`).
 pub const GATE_LIST_NAMES: [&str; 16] = [

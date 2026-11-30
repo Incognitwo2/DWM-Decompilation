@@ -17,6 +17,9 @@ pub fn fade_color(color: Color, amount: u8, additive: bool) -> Color {
         channel(color.2, amount, additive),
     )
 }
+/// ROM0 `$036E` sets `C8A2` bit 0 while the VBlank handler runs; a VBlank
+/// that finds it still set is a lag frame.
+pub const VBLANK_BUSY: u16 = 0xc8a2;
 impl Game {
     pub fn start_rom_fade(&mut self, speed: u8) {
         let entering = speed & 128 != 0;
@@ -172,6 +175,10 @@ impl Game {
         };
         self.story.set(0xc856, amount);
         self.story.set(0xc858, self.story.get(0xc857));
+        // On a Game Boy Color the step (`$1705` → bank `$17`) waits for
+        // HBlank (`$1AA6`) before each palette write and runs past the next
+        // VBlank, which then only steps the sound driver (`$045C`).
+        self.story.set(VBLANK_BUSY, 1);
         if entering && amount == 0 || !entering && amount == 31 {
             self.story.set(0xc850, 0);
         }

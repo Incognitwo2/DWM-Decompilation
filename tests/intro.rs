@@ -223,6 +223,9 @@ fn battle_fades_hold_the_play_clock() {
         "`$50:$5E3E` returns while fading"
     );
     g.story.set(0xc850, 0);
+    // The fade step ran past the next VBlank, which only steps the music.
+    g.tick_story();
+    assert_eq!(g.story.get(0xcab5), frames);
     g.tick_story();
     assert_eq!(g.story.get(0xcab5), frames.wrapping_add(1));
 }

@@ -119,7 +119,9 @@ animations/cues, several optional services and some audio behavior still
 differ. The spirit birth follows the ROM's scene timeline, sparkle sprites and
 hall lighting (`$02:$5FD6`), and the staff roll uses original credits,
 portraits and page timing with its fades (`$5F:$40F7`).
-Later side content remains unfinished. Full frame-by-frame equivalence has not been established.
+Later side content remains unfinished. The opening matches the cartridge frame for frame up to its first text window
+(`tests/test_rom_story_timing.py`); text windows, page loads and mode loads still lag less than on the cartridge
+(see `docs/STORY_PARITY.md`, Frame timing).
 Maze floors, stairs, arrival, wandering-NPC slots and floor objects come from a
 port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
 produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate
@@ -222,6 +224,7 @@ resume or press X to return to the menu.
   from its `OUT_DIR`, rather than loading JSON at runtime.
 - `tests/*.rs`: gameplay, save compatibility, and SDL rendering tests.
 - `tests/test_*.py` / `tests/sm83_leaf.py`: independent original-byte oracles.
+- `tools/sm83.py`: a headless, cycle-counted GBC CPU that boots the cartridge for frame-timing oracles.
 
 The previous C++ runtime, header emitter, and C++ test executables have been
 replaced. Python remains build/research tooling, and SDL2, FreeType and libgme are system

@@ -29,9 +29,12 @@ fn bedroom_sleep_wake_and_kidnapping_use_scripted_poses_and_positions() {
         let dance_step = g.story.bedroom_event_at(0x43a4)
             && g.story.moves.len() == 2
             && (34..64).contains(&before.0);
+        // The movers read `C8A4` before the frame advances it; a lag
+        // frame moves nobody.
+        let still = g.story.frame & 3 == 1 || g.story.get(dwm_port::effects::VBLANK_BUSY) != 0;
         g.tick_story();
         if dance_step {
-            let distance = if g.story.frame & 3 == 1 { 0 } else { 2 };
+            let distance = if still { 0 } else { 2 };
             assert_eq!(g.story.hero.x, before.0 - distance);
             assert_eq!(g.story.actors[0].x, before.1 - distance);
             dance_step_checked |= distance == 2;

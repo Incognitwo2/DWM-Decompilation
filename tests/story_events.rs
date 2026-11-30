@@ -722,7 +722,8 @@ fn shrine_field_answering(
         if rooms.last() != Some(&g.rom_room) {
             rooms.push(g.rom_room);
         }
-        if g.scene != Scene::Farm || g.story.naming {
+        // Input waits for the fade-in the naming may open behind.
+        if g.scene != Scene::Farm || g.story.naming && g.story.get(0xc850) == 0 {
             return;
         }
         if !g.story.pages.is_empty() {
@@ -1045,15 +1046,20 @@ fn run_queued_code(g: &mut Game, bank: u8, pc: u16) -> usize {
     g.story.active = true;
     g.story.bank = bank.into();
     g.story.pc = pc;
+    // The words run here, not as the room's started script.
+    g.story.set(dwm_port::story::SCRIPT_STARTING, 0);
     g.run_story_word().unwrap();
     g.run_story_word().unwrap();
+    let at = g.story.pc;
     for frame in 0..600 {
         if !g.story.moving {
             return frame;
         }
-        let at = g.story.pc;
         g.tick_story();
-        assert_eq!(g.story.pc, at, "the script waited on the queue");
+        // `$19` chains on in the frame its pass clears `D8D7` bit 4.
+        if g.story.pc != at {
+            return frame + 1;
+        }
     }
     panic!("the queued code never ended");
 }

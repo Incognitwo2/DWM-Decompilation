@@ -317,6 +317,56 @@ fn main() {
                 }
                 println!("{}", trace.join(";"));
             }
+            "--story-trace" => {
+                // A new game's field frames from the script's first word,
+                // pressing A once every `period` frames
+                // (`tests/test_rom_story_timing.py`).
+                use dwm_port::{audio::AudioEvent, game::Game};
+                let mut game = Game::default();
+                game.start_new_game();
+                let period = v.get(1).copied().unwrap_or(2).max(1);
+                let mut started = false;
+                let mut frame = 0;
+                while frame < v[0] {
+                    if started && frame % period == 0 {
+                        game.handle_key(13);
+                    }
+                    game.audio_events.clear();
+                    game.tick_story();
+                    started |= game.story.active;
+                    if !started {
+                        continue;
+                    }
+                    let s = &game.story;
+                    let mut fields = vec![
+                        i32::from(s.pc),
+                        i32::from(s.get(0xc850)),
+                        i32::from(s.get(0xc915)),
+                        s.hero.x + 8,
+                        s.hero.y + 8,
+                        s.hero.facing as i32,
+                    ];
+                    for actor in s.actors.iter().take(3) {
+                        fields.extend([actor.x + 8, actor.y + 8]);
+                    }
+                    for event in &game.audio_events {
+                        match event {
+                            AudioEvent::Sound(id) => fields.extend([1, i32::from(*id)]),
+                            AudioEvent::Music(id) => fields.extend([2, i32::from(*id)]),
+                            AudioEvent::Volume(_) => {}
+                        }
+                    }
+                    println!(
+                        "{}",
+                        fields
+                            .iter()
+                            .map(i32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    );
+                    frame += 1;
+                }
+            }
             "--music-fade" => {
                 use dwm_port::audio::AudioEvent;
                 let mut game = dwm_port::game::Game::default();

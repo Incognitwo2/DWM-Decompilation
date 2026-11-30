@@ -143,10 +143,12 @@ fn cutscene_waits_and_walking_use_the_original_frame_clocks() {
         g.tick_story();
         assert_eq!(g.story.wait, u32::from(count));
         g.story.active = false;
+        // `$41C8` reads `C8A4` before `$03C9` advances it: the wait set on
+        // frame 0 drops on frames 8 and 16.
         for _ in 0..if fast {
             usize::from(count)
         } else {
-            usize::from(count) * 8 - 1
+            usize::from(count) * 8
         } {
             g.tick_story();
         }
@@ -291,16 +293,20 @@ fn cgb_fade_uses_five_level_steps_and_warps_only_after_fading() {
     let (mut g, _dir) = merchant();
     g.scene = Scene::Farm;
     g.queue_rom_warp(4, 17, 13, 0);
-    for _ in 0..7 {
+    // Seven steps, each followed by the lag frame it causes.
+    for _ in 0..13 {
         g.tick_story();
     }
     assert_eq!(g.rom_room, Some(2));
     assert_eq!(g.story.get(0xc856), 31);
     g.save_game();
     g = resume(&g);
+    // The last step's lag frame, then the warp.
+    g.tick_story();
+    assert_eq!(g.rom_room, Some(2));
     g.tick_story();
     assert_eq!(g.rom_room, Some(4));
-    for _ in 0..7 {
+    for _ in 0..13 {
         g.tick_story();
     }
     assert_eq!(g.story.get(0xc850), 0);
@@ -472,6 +478,8 @@ fn bedroom_blocking_moves_walk_instead_of_teleporting_and_wait_for_each_axis() {
     g.story.bank = 14;
     g.story.pc = 0x44ee;
     g.story.active = true;
+    // The script is placed mid-way, not started on arrival.
+    g.story.set(dwm_port::story::SCRIPT_STARTING, 0);
     let start = (g.story.actors[0].x, g.story.actors[0].y);
     g.tick_story();
     assert_eq!((g.story.actors[0].x, g.story.actors[0].y), start);

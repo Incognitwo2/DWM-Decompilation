@@ -32,11 +32,7 @@ impl Game {
     /// `$1BB1` starts the frame's request (`$1AE5`, after `$3331` frees every
     /// slot).
     pub(crate) fn tick_sound_driver(&mut self) {
-        let steps = u16::from_le_bytes([
-            self.story.get(DRIVER_STEPS),
-            self.story.get(DRIVER_STEPS + 1),
-        ])
-        .saturating_add(1);
+        let steps = self.driver_steps().saturating_add(1);
         let request = self.story.get(MUSIC_REQUEST);
         let (music, steps) = if request != 0 {
             (request - 1, 0)
@@ -46,6 +42,18 @@ impl Game {
         self.story.set(MUSIC_REQUEST, 0);
         self.story.set(DRIVER_MUSIC, music);
         let [lo, hi] = steps.to_le_bytes();
+        self.story.set(DRIVER_STEPS, lo);
+        self.story.set(DRIVER_STEPS + 1, hi);
+    }
+    fn driver_steps(&self) -> u16 {
+        u16::from_le_bytes([
+            self.story.get(DRIVER_STEPS),
+            self.story.get(DRIVER_STEPS + 1),
+        ])
+    }
+    /// A lag frame's `$3473` alone: the music steps, a request waits.
+    pub(crate) fn step_sound_driver(&mut self) {
+        let [lo, hi] = self.driver_steps().saturating_add(1).to_le_bytes();
         self.story.set(DRIVER_STEPS, lo);
         self.story.set(DRIVER_STEPS + 1, hi);
     }
