@@ -363,7 +363,11 @@ port.
   A, B or Start skips (`$463F`): Eidos to Enix, anything later to the title,
   the title to the menu. `$C88B` 1 is the title menu (`$15:$42F1`): windows
   `$15:$6454`/`$647D`, a blinking `$E8` cursor (16 frames on, 16 off) that turns
-  `$E9` when chosen, and the CONTINUE summary `$15:$673B`. VS MODE and
+  `$E9` when chosen, and the CONTINUE summary `$15:$673B`. Its names take
+  four tiles each (`$15:$5E2E` copies at most four characters through
+  `$0C80`). The master's name `$CA42` is always `$D3`–`$D6`, a squeezed
+  "TERRY" in the text font, which field entry (`$01:$427D`) writes over the
+  Japanese default `$6E $86 $9C`. VS MODE and
   BREEDING show bank `$41` text `$021B` when no partner answers.
   `tests/test_rom_intro.py` runs the cartridge's handler alongside the port and
   compares every object, timer and sound.

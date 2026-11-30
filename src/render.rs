@@ -1114,9 +1114,15 @@ impl Canvas<'_> {
             self.window(0, 72, 19, 6);
             // MASTER: name  hh:mm
             self.title_menu_tiles(8, 80, &[0x30, 0x24, 0x36, 0x37, 0x28, 0x35, 0xe4]);
-            // `$15:$5E2E` sets the name in four tiles; a fifth letter here
-            // takes the blank column before the hours.
-            self.ui_text(64, 80, truncate(&save.name, 5));
+            // `$15:$5E2E` sets the name `$CA42` in four tiles. Field entry
+            // (`$01:$427D`) stores `$D3`-`$D6`, the font's squeezed "TERRY".
+            if save.name.eq_ignore_ascii_case("Terry") {
+                for i in 0..4 {
+                    self.ui_tile(64 + i * 8, 80, ROM_TEXT_FONT, 0xd3 + i as usize);
+                }
+            } else {
+                self.ui_text(64, 80, truncate(&save.name, 4));
+            }
             let digits = |n: u8| [0xf0 + n / 10 % 10, 0xf0 + n % 10];
             self.title_menu_tiles(104, 80, &digits(save.hours));
             self.title_menu_tiles(120, 80, &[0xe4]);

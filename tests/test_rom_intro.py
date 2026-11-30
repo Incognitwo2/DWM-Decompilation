@@ -83,6 +83,20 @@ class RomIntroChecks(unittest.TestCase):
         self.assertFalse(loops)
         self.assertEqual(sum(frames for _, frames in steps), 70)
 
+    def test_the_master_name_is_the_squeezed_terry_tiles(self):
+        # `$01:$427D`: ld a,$D3 / ld [$CA42],a ... through $D6 at `$CA45`.
+        at = 0x4000 + 0x027d
+        self.assertEqual(self.rom[at:at + 20], bytes([
+            0x3e, 0xd3, 0xea, 0x42, 0xca, 0x3e, 0xd4, 0xea, 0x43, 0xca,
+            0x3e, 0xd5, 0xea, 0x44, 0xca, 0x3e, 0xd6, 0xea, 0x45, 0xca]))
+        # The CONTINUE window draws `$CA42` from `$15:$44F6`.
+        at = 0x15 * 0x4000 + 0x04f6
+        self.assertEqual(self.rom[at:at + 9], bytes([0x11, 0x42, 0xca, 0x21, 0x00, 0x90, 0xcd, 0x2e, 0x5e]))
+        # Tiles `$D3`-`$D6` of the text font are drawn, not blank.
+        font = self.rom[0x4f * 0x4000 + 16:0x4f * 0x4000 + 16 + 4096]
+        for tile in range(0xd3, 0xd7):
+            self.assertTrue(any(font[tile * 16:tile * 16 + 16]), hex(tile))
+
 
 if __name__ == '__main__':
     unittest.main()
