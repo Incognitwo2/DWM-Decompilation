@@ -3576,6 +3576,12 @@ impl Game {
         }
     }
     fn retreat(&mut self, result: &mut String) {
+        let start = result.len();
+        self.lose_battle(result);
+        let text = result[start..].to_string();
+        self.cue_battle_end(crate::battle_anim::WIPED_OUT_JINGLE, &text);
+    }
+    fn lose_battle(&mut self, result: &mut String) {
         self.dismiss_guest();
         if self.finish_master_battle_loss(result) {
             return;

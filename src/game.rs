@@ -1149,6 +1149,14 @@ impl Game {
         }
     }
     pub fn complete_win(&mut self, result: &mut String) {
+        let start = result.len();
+        self.finish_win(result);
+        if self.return_scene != Scene::Battle {
+            let text = result[start..].to_string();
+            self.cue_battle_end(crate::battle_anim::VICTORY_JINGLE, &text);
+        }
+    }
+    fn finish_win(&mut self, result: &mut String) {
         if self.opponent_count() > 1
             && let Some(next) = self.living_opponents().first().copied()
         {

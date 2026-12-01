@@ -178,7 +178,15 @@ pub struct BattleAnimation {
     pub effect: Option<SpellEffect>,
     /// Frames before the queue goes on after an effect starts.
     pub hold: u8,
+    /// The battle-end jingle and the line whose page plays it.
+    pub end_cue: Option<(u8, String)>,
 }
+
+/// `$52:$7743`: music 2, then sound `$69` when every opponent has dropped
+/// out (`$7727`, `DB55` = 0) or `$4F` when the party is wiped out (`$76F6`,
+/// line `$EB`).
+pub const VICTORY_JINGLE: u8 = 0x69;
+pub const WIPED_OUT_JINGLE: u8 = 0x4f;
 
 /// `$52:$7C8C` sets `DB54` to `$80` after starting a hit animation, and
 /// entry 5 (`$4B2E`) spends its next run playing sound `$6C`.
@@ -401,13 +409,46 @@ impl Game {
     }
     /// Called once per frame. Starts queued animations when their message
     /// page is visible and advances the active one.
+    /// Queues the battle-end jingle on the first sentence of `text`, the
+    /// line the port shows where the cartridge plays it.
+    pub(crate) fn cue_battle_end(&mut self, jingle: u8, text: &str) {
+        let text = text.trim();
+        let end = text.find(['!', '.']).map_or(text.len(), |i| i + 1);
+        if end > 0 {
+            self.battle_anim.end_cue = Some((jingle, text[..end].to_string()));
+        }
+    }
+    /// The jingle plays once its line's page is shown; it outlives the
+    /// battle scene, as the result pages follow it.
+    fn tick_battle_end_cue(&mut self) {
+        let Some((jingle, text)) = self.battle_anim.end_cue.clone() else {
+            return;
+        };
+        if self.scene != Scene::Message {
+            self.battle_anim.end_cue = None;
+            return;
+        }
+        self.sync_message_page();
+        let shown = self
+            .battle_message
+            .find(&text)
+            .is_none_or(|at| self.message_page_of(at) <= self.message_page);
+        if shown {
+            self.play_music(2);
+            self.play_sound(jingle);
+            self.battle_anim.end_cue = None;
+        }
+    }
     pub fn tick_battle_animation(&mut self) {
+        self.tick_battle_end_cue();
         if self.scene != Scene::Message || self.return_scene != Scene::Battle {
             if !self.battle_anim.queue.is_empty()
                 || self.battle_anim.busy()
                 || self.battle_anim.effect.is_some()
             {
+                let cue = self.battle_anim.end_cue.take();
                 self.battle_anim.clear();
+                self.battle_anim.end_cue = cue;
             }
             return;
         }
