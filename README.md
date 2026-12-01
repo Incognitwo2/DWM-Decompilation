@@ -263,8 +263,8 @@ the generated maze is a connected 4×4 room graph spanning 40×32 tiles.
 Crossing a screen edge moves the view to the next room. Encounters draw from the
 active gate's ROM depth pool and terrain step counter. The stair tile advances floors;
 OPTN → FARM returns to the farm in legacy journeys; opening journeys use WarpWings.
-In the opening, talk to Pulio to manage monsters. Confirm the reserve Slime to
-pick up Slib, then press X/Esc to leave. Dialogue uses Enter/Space/Z; choices
+In the opening, talk to Pulio to manage monsters. Choose PICK UP, pick Slib and
+confirm OK, then press X/Esc to leave. Dialogue uses Enter/Space/Z; choices
 use Up/Down and confirm. The name window accepts up to four typed letters, or
 Enter to keep Terry.
 
@@ -489,7 +489,11 @@ zero; actual inventory items continue to start at one.
 ## Farm roster and recruitment
 
 The farm holds up to 20 monsters in total, with at most three in the active
-party. Talk to Pulio to open storage in the story; legacy journeys also allow R. Enter stores a party monster, withdraws a
+party. In the story, Pulio runs the cartridge's farm menu (`$12:$442D`, see
+`src/farm.rs`): DROP OFF, PICK UP (with replacing when the party is full),
+CHECK (counts and INFO pages), SEPARATE (release to the wild) and SLEEP, which
+swaps the farm with a second 20-monster sleeping box and saves. Legacy journeys
+keep the native R storage list: Enter stores a party monster, withdraws a
 farm monster into an empty party slot, or swaps with the active monster when all
 three slots are occupied. At least one monster remains in the party.
 

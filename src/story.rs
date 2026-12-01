@@ -366,6 +366,9 @@ impl Game {
             self.gate_list_input(key);
             return true;
         }
+        if self.story.pages.is_empty() && self.farm_input(key) {
+            return true;
+        }
         if self.story.pages.is_empty() && self.story.get(PICKER) != 0 {
             self.picker_input(key);
             return true;
@@ -432,6 +435,7 @@ impl Game {
     /// One VBlank: the game's frame, then the field text window (`$06:$6034`
     /// runs after the script runner in the field loop, `$01:$4E0B`).
     pub fn tick_story(&mut self) {
+        self.normalize_roster();
         // Any way out of a battle leaves the called monster behind.
         if self.called_guest && !self.in_battle() {
             self.dismiss_guest();
@@ -989,13 +993,11 @@ impl Game {
                     }
                 }
                 4 => self.open_arena(),
+                // `$12:$442D`: Pulio's farm (src/farm.rs).
                 3 => {
-                    if self.party.is_empty() && self.reserve.is_empty() {
-                        self.give_story_starter();
+                    if !self.farm_step(a[1]) {
+                        self.story.pc = address;
                     }
-                    self.story.set(0xfff1, 3);
-                    self.scene = Scene::Storage;
-                    self.return_scene = Scene::Farm;
                 }
                 // `$12:$6AFE`: the Medal Man, one state per text; the
                 // command repeats until the menu closes.
@@ -2618,9 +2620,6 @@ impl Game {
         self.start_formation(&team);
         self.open_encounter(false);
         self.story.services = true;
-    }
-    fn give_story_starter(&mut self) {
-        self.give_story_monster(1);
     }
     /// $04:$5F9A gives an enemy-table monster to the first free farm slot.
     /// `$14:$4469` gives some ids a fixed nickname and `$4586` makes id

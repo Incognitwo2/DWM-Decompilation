@@ -64,6 +64,17 @@ impl Game {
             copy.round_acted &= (1 << copy.party.len()) - 1;
             return copy.encode_save();
         }
+        // The sleeping box rides at the end of the roster, so every roster
+        // trailer covers it, and `SLEEP n` marks how many entries it holds.
+        if !self.sleeping.is_empty() {
+            let mut copy = self.clone();
+            let asleep = copy.sleeping.len();
+            let sleeping = std::mem::take(&mut copy.sleeping);
+            copy.reserve.extend(sleeping);
+            let mut s = copy.encode_save();
+            writeln!(s, "SLEEP {asleep}").unwrap();
+            return s;
+        }
         let battle = self.in_battle();
         let roster: Vec<_> = self.party.iter().chain(&self.reserve).collect();
         let extended_legacy =
@@ -389,6 +400,19 @@ impl Game {
             }
             s.push('\n');
         }
+        // `255` keeps a record the next frame assigns (`normalize_roster`).
+        // Saves whose records follow the roster order leave it out.
+        if roster
+            .iter()
+            .enumerate()
+            .any(|(i, m)| usize::from(m.slot) != i % crate::farm::ROSTER_SLOTS)
+        {
+            s.push_str("SLOTS");
+            for m in &roster {
+                write!(s, " {}", m.slot).unwrap();
+            }
+            s.push('\n');
+        }
         s
     }
     pub fn save_game(&self) {
@@ -437,7 +461,8 @@ impl Game {
         self.dungeon_depth = r.bounded(1, 999)?;
         let count = r.bounded(if version >= 14 { 0 } else { 1 }, 3)? as usize;
         let total = if version >= 8 {
-            r.bounded(count as i32, 20)? as usize
+            // Up to 20 roster records and 20 sleeping ones (`SLEEP`).
+            r.bounded(count as i32, 2 * crate::farm::ROSTER_SLOTS as i32)? as usize
         } else {
             count
         };
@@ -875,6 +900,43 @@ impl Game {
                 monster.last_plan = 0;
             }
         }
+        // Optional roster-record trailer (`$CAC1` record indices), then the
+        // sleeping box: its count of trailing roster entries (`$B124`).
+        // Saves without them assign the records in roster order.
+        if r.0.clone().next() == Some("SLOTS") {
+            r.get::<String>()?;
+            for monster in &mut roster {
+                let slot = r.bounded(0, 255)? as u8;
+                if usize::from(slot) >= crate::farm::ROSTER_SLOTS && slot != crate::farm::NO_SLOT {
+                    return Err("Invalid roster record".into());
+                }
+                monster.slot = slot;
+            }
+        } else {
+            for (i, monster) in roster.iter_mut().enumerate() {
+                monster.slot = (i % crate::farm::ROSTER_SLOTS) as u8;
+            }
+        }
+        self.sleeping.clear();
+        if r.0.clone().next() == Some("SLEEP") {
+            r.get::<String>()?;
+            let asleep = r.bounded(1, crate::farm::ROSTER_SLOTS as i32)? as usize;
+            if asleep > roster.len() - count {
+                return Err("Invalid sleeping box".into());
+            }
+            self.sleeping = roster.split_off(roster.len() - asleep);
+        }
+        if roster.len() > crate::farm::ROSTER_SLOTS {
+            return Err("Too many monsters".into());
+        }
+        for (list, name) in [(&roster, "roster"), (&self.sleeping, "sleeping box")] {
+            let mut used = [false; crate::farm::ROSTER_SLOTS];
+            for m in list.iter().filter(|m| m.slot != crate::farm::NO_SLOT) {
+                if std::mem::replace(&mut used[usize::from(m.slot)], true) {
+                    return Err(format!("Duplicate {name} record"));
+                }
+            }
+        }
         if self.story.get(0xf7f2) == 0
             && self
                 .planned_actions
@@ -933,6 +995,9 @@ impl Game {
             }
         }
         for m in &roster {
+            self.caught_species[m.species] = true;
+        }
+        for m in &self.sleeping {
             self.caught_species[m.species] = true;
         }
         if roster.iter().take(count).any(|m| m.egg) {
@@ -1023,9 +1088,10 @@ impl Game {
             self.scene = Scene::Arena;
             self.return_scene = Scene::Farm;
         } else if self.story.enabled && self.story.get(0xfff1) == 3 {
-            self.scene = Scene::Storage;
-            self.return_scene = Scene::Farm;
-            self.storage_choice = 0;
+            // Saves from the port's old native storage screen resume on the
+            // field after the farm menu (`$04` menu 3 now runs src/farm.rs).
+            self.story.set(0xfff1, 0);
+            self.scene = Scene::Farm;
         }
         // A join exchange saved mid-answer asks its question again.
         if saved_scene != 2 && self.pending_join.is_some() {

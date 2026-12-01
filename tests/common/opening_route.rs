@@ -7,12 +7,22 @@ use std::collections::{HashSet, VecDeque};
 pub fn settle(g: &mut Game) {
     for _ in 0..30000 {
         assert!(g.story.error.is_none(), "{:?}", g.story.error);
-        if g.scene == Scene::Storage {
-            if g.party.is_empty() {
-                g.storage_choice = 0;
-                g.handle_key(13);
-            }
-            g.handle_key(27);
+        // Pulio's farm (`$12:$442D`): PICK UP the starter while the party is
+        // empty, then leave.
+        if g.story.pages.is_empty()
+            && let Some(f) = &g.farm
+            && let Some(c) = f.active
+        {
+            use dwm_port::farm::Cursor;
+            let key = match c {
+                Cursor::Main if g.party.is_empty() && f.main & 0x7f != 1 => DOWN,
+                Cursor::Main if g.party.is_empty() => 13,
+                Cursor::Grid => 13,
+                Cursor::Confirm if f.confirm & 0x7f != 1 => DOWN,
+                Cursor::Confirm => 13,
+                _ => 27,
+            };
+            g.handle_key(key);
         }
         if !g.story.pages.is_empty() || g.story.naming {
             g.handle_key(13);

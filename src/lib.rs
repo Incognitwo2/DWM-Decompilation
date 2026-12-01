@@ -7,6 +7,7 @@ pub mod data {
 }
 pub mod battle;
 pub mod battle_anim;
+pub mod farm;
 pub mod field;
 pub mod game;
 pub mod input;

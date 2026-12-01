@@ -335,6 +335,10 @@ pub struct PartyMonster {
     /// Record byte 2 bits 6-7 (`$C876`): the last tactic other than COMMAND
     /// (`$50:$473D`).
     pub last_plan: u8,
+    /// The `$CAC1` roster record (0-19), or the sleeping box's record;
+    /// [`crate::farm::NO_SLOT`] until [`Game::normalize_roster`] assigns
+    /// the first free one.
+    pub slot: u8,
 }
 impl Default for PartyMonster {
     fn default() -> Self {
@@ -375,6 +379,7 @@ impl Default for PartyMonster {
             // under CHARGE; saves from before tactics load COMMAND.
             tactic: 0,
             last_plan: 0,
+            slot: crate::farm::NO_SLOT,
         }
     }
 }
@@ -573,6 +578,11 @@ pub struct Game {
     pub save_path: PathBuf,
     pub party: Vec<PartyMonster>,
     pub reserve: Vec<PartyMonster>,
+    /// The sleeping box in cartridge RAM (`$B124`, 20 records), filled by
+    /// Pulio's SLEEP (`$12:$5F4F`).
+    pub sleeping: Vec<PartyMonster>,
+    /// Pulio's farm menu (`$04` menu 3) while it runs.
+    pub farm: Option<crate::farm::FarmMenu>,
     pub storage_choice: usize,
     pub bag: Vec<usize>,
     pub floor_items: Vec<GroundItem>,
@@ -695,6 +705,8 @@ impl Default for Game {
             save_path: "dwm-save.dat".into(),
             party: vec![],
             reserve: vec![],
+            sleeping: vec![],
+            farm: None,
             storage_choice: 0,
             bag: vec![],
             floor_items: vec![],

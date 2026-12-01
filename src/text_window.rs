@@ -48,7 +48,8 @@ impl Game {
     }
     /// A field script's text opens the window if it is closed.
     pub(crate) fn open_text_window(&mut self) {
-        if !self.field_window_scene() || self.text_window_open() {
+        // The farm menu prints into its own bottom window (`$2E07`).
+        if !self.field_window_scene() || self.text_window_open() || self.farm.is_some() {
             return;
         }
         self.story
@@ -109,6 +110,7 @@ impl Game {
                     || self.story.get(crate::story::PICKER) != 0
                     || self.library_page().is_some()
                     || self.gate_list_page().is_some()
+                    || self.farm.is_some()
                 {
                     self.shut_text_window();
                     return;

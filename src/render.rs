@@ -15,6 +15,8 @@ struct Canvas<'a>(&'a mut Platform, u8, bool, u8, u8);
 enum LetterSheet {
     Field,
     Shop,
+    /// `$2E:$10` at `$8800` (the farm menu, `$12:$442D`).
+    Farm,
 }
 impl Canvas<'_> {
     fn ui_color(&self, index: u8) -> Color {
@@ -118,10 +120,16 @@ impl Canvas<'_> {
                 LetterSheet::Field => (ROM_FIELD_MENU_LETTERS, "ACDFHIKMNORTUWJX!B"),
                 // Shop sheet tiles `$A4`–`$AB`.
                 LetterSheet::Shop => (ROM_SHOP_LETTERS, ""),
+                LetterSheet::Farm => (ROM_FARM_LETTERS, ""),
             };
             let own = match sheet {
                 LetterSheet::Field => letters.find(ch),
                 LetterSheet::Shop => "BILONTUX".find(ch).map(|i| 0x24 + i),
+                // `$90`-`$9D`, then X at `$A2`.
+                LetterSheet::Farm => "ACDFHIKLRTUWON"
+                    .find(ch)
+                    .map(|i| 0x10 + i)
+                    .or((ch == 'X').then_some(0x22)),
             };
             if let Some(tile) = own {
                 self.ui_tile(x, y, tiles, tile);
@@ -162,6 +170,9 @@ impl Canvas<'_> {
                 (LetterSheet::Field, 0..=0x16) => self.ui_tile(tx, ty, ROM_FIELD_MENU_LETTERS, t),
                 (LetterSheet::Shop, 0xa4..=0xab) => {
                     self.ui_tile(tx, ty, ROM_SHOP_LETTERS, t - 0x80)
+                }
+                (LetterSheet::Farm, 0x90..=0xaf) => {
+                    self.ui_tile(tx, ty, ROM_FARM_LETTERS, t - 0x80)
                 }
                 _ => {}
             }
@@ -309,6 +320,11 @@ impl Canvas<'_> {
             self.ui_text(8, 128, "Enter to confirm");
             return;
         }
+        if let Some(f) = &g.farm
+            && self.farm_menu(g, f)
+        {
+            return;
+        }
         if g.story.pages.is_empty()
             && let Some(id) = g.library_page()
         {
@@ -428,7 +444,11 @@ impl Canvas<'_> {
             }
         }
         if let Some(page) = g.story.pages.get(g.story.page) {
-            let y = if g.text_window_open() {
+            let y = if g.farm.is_some() {
+                // `$12:$44CB` keeps the `$2E07` window at rows 13-17.
+                self.window(0, 104, 20, 5);
+                104
+            } else if g.text_window_open() {
                 g.text_window_y()
             } else {
                 let top = g.story.forced_window_top().unwrap_or(g.player_y % 8 >= 5);
@@ -1531,26 +1551,168 @@ impl Canvas<'_> {
             None => self.ui_text(144, 128, ">"),
         }
     }
-    fn party(&mut self, g: &Game) {
-        let mut backdrop = g.clone();
-        backdrop.scene = g.return_scene;
-        self.map(&backdrop);
-        // `$07:$70AD`: INFO and up to three 4-tile names in column 2 of
-        // rows 3, 5 and 7, the cursor in column 1.
-        self.rom_window(7, 0x70ad, LetterSheet::Field);
-        for (i, m) in g.party.iter().take(3).enumerate() {
-            let y = 24 + i as i32 * 16;
-            self.ui_text(16, y, truncate(&upper(m.display_name()), 4));
-            if i == g.party_choice {
-                self.menu_text(8, y, LetterSheet::Field, ">");
+    /// Pulio's farm windows (`$12:$442D`, src/farm.rs) in drawing order;
+    /// true when the INFO screen covers everything.
+    fn farm_menu(&mut self, g: &Game, f: &crate::farm::FarmMenu) -> bool {
+        use crate::farm::{Cursor, FarmWindow};
+        if let Some((list, index)) = &f.info {
+            // `$07:$6468` page 1 (`$64C9`: `$70F7` and `$71AF`).
+            self.fill(0, 0, 160, 144, PAPER);
+            if let Some(m) = list.get(*index).and_then(|&s| g.farm_monster(s)) {
+                if m.egg {
+                    self.window(56, 0, 13, 5);
+                    self.ui_text(64, 8, "EGG");
+                } else {
+                    self.info_page(m);
+                }
+            }
+            return true;
+        }
+        // `$4328`/`$43E2`: the moving cursor blinks `$E8` for 16 frames and
+        // hides for 16; a chosen row (bit 7) shows `$E9`.
+        let cursor = |c: Cursor, v: u8| -> Option<u8> {
+            if v & 0x80 != 0 {
+                Some(0xe9)
+            } else if f.active == Some(c) && f.blink & 0x10 != 0 {
+                None
+            } else {
+                Some(0xe8)
+            }
+        };
+        let mark = |s: &mut Self, col: i32, row: i32, tile: Option<u8>| {
+            if let Some(t) = tile {
+                s.ui_tile(col * 8, row * 8, ROM_WINDOW_TILES, usize::from(t - 0xd0));
+            }
+        };
+        let name = |s: u8| {
+            g.farm_monster(s)
+                .map(|m| upper(m.display_name()))
+                .unwrap_or_default()
+        };
+        for w in &f.windows {
+            match *w {
+                FarmWindow::Main => {
+                    // `$44CB`: the menu and the text window `$2E07` (ROM0,
+                    // column 0, row 13, 20×5).
+                    self.window(0, 104, 20, 5);
+                    self.rom_window(0x12, 0x710c, LetterSheet::Farm);
+                    let t = cursor(Cursor::Main, f.main);
+                    mark(self, 1, 1 + 2 * i32::from(f.main & 0x7f), t);
+                }
+                FarmWindow::Who(c) => {
+                    // `$4643`: four name tiles in columns 15-18 of rows 3-7.
+                    self.rom_window(0x12, 0x71aa, LetterSheet::Farm);
+                    for (i, m) in g.party.iter().take(3).enumerate() {
+                        self.ui_text(
+                            120,
+                            24 + i as i32 * 16,
+                            truncate(&upper(m.display_name()), 4),
+                        );
+                    }
+                    let v = f.cursor(c);
+                    mark(self, 14, 3 + 2 * i32::from(v & 0x7f), cursor(c, v));
+                }
+                FarmWindow::NameBox(c) => {
+                    let slot = g.farm_name_slot(c).unwrap_or(crate::farm::NO_SLOT);
+                    // `$4682`/`$46FD`: L (`$DE`) in column 10 and the level
+                    // after it, the name in columns 13-16 (tiles `$65`-`$68`)
+                    // with its gender in 17, and `P` (`$E3`) in column 18
+                    // for a party member.
+                    self.rom_window(0x12, 0x759a, LetterSheet::Farm);
+                    if let Some(m) = g.farm_monster(slot) {
+                        self.menu_text(80, 88, LetterSheet::Farm, format!("L{:<2}", m.level));
+                        self.ui_text(104, 88, truncate(&upper(m.display_name()), 4));
+                        self.ui_text(136, 88, if m.female { "♀" } else { "♂" });
+                        if g.party.iter().any(|p| p.slot == slot) {
+                            self.menu_text(144, 88, LetterSheet::Farm, "P");
+                        }
+                    }
+                }
+                FarmWindow::Grid | FarmWindow::EggGrid => {
+                    let egg = *w == FarmWindow::EggGrid;
+                    let (col, top) = if egg { (8, 5) } else { (15, 3) };
+                    self.rom_window(0x12, if egg { 0x77cd } else { 0x71f4 }, LetterSheet::Farm);
+                    let first = usize::from(f.page) * 4;
+                    for (i, &s) in f.list.iter().skip(first).take(4).enumerate() {
+                        let y = (top + 2 * i as i32) * 8;
+                        if egg {
+                            // Native: the ROM draws the egg's `$41` mode-5
+                            // string (record +9) as nine tiles.
+                            if let Some(m) = g.farm_monster(s) {
+                                self.ui_text(col * 8 + 8, y, truncate(species(m.species).name, 8));
+                                self.ui_text(144, y, if m.female { "♀" } else { "♂" });
+                            }
+                        } else {
+                            self.ui_text(col * 8, y, truncate(&name(s), 4));
+                        }
+                    }
+                    // `$43C0`: past four entries, the page number and `$E7`
+                    // replace the bottom border at the table's first spot.
+                    if f.list.len() > 4 {
+                        let (mc, mr) = if egg { (18, 12) } else { (18, 10) };
+                        self.ui_tile(mc * 8, mr * 8, ROM_WINDOW_TILES, 0xe7 - 0xd0);
+                        self.ui_tile(
+                            mc * 8 - 8,
+                            mr * 8,
+                            ROM_WINDOW_TILES,
+                            0xf1 - 0xd0 + usize::from(f.page),
+                        );
+                    }
+                    let t = cursor(Cursor::Grid, f.grid);
+                    let (cc, cr) = if egg { (8, 5) } else { (14, 3) };
+                    mark(self, cc, cr + 2 * i32::from(f.grid & 0x7f), t);
+                }
+                FarmWindow::Counts => {
+                    // `$5504`: counts from column 6 of rows 5, 7 (farm) and
+                    // 9, 11 (asleep, once the box exists; tile `$63` marks
+                    // them).
+                    self.rom_window(0x12, 0x7768, LetterSheet::Farm);
+                    let counts = g.farm_counts();
+                    for (i, n) in counts.iter().enumerate() {
+                        let y = 40 + i as i32 * 16;
+                        if i >= 2 {
+                            self.ui_text(8, y, "z");
+                        }
+                        self.menu_text(48, y, LetterSheet::Farm, format!("{n:>2}"));
+                    }
+                    if matches!(f.main & 0x7f, 2 | 3) {
+                        let v = f.party;
+                        mark(
+                            self,
+                            1,
+                            5 + 2 * i32::from(v & 0x7f),
+                            cursor(Cursor::Party, v),
+                        );
+                    }
+                }
+                FarmWindow::InfoOk(c, egg) => {
+                    self.rom_window(0x12, if egg { 0x7b6c } else { 0x7b42 }, LetterSheet::Farm);
+                    let v = f.cursor(c);
+                    mark(self, 1, 9 + 2 * i32::from(v & 0x7f), cursor(c, v));
+                }
+                FarmWindow::YesNo => {
+                    self.rom_window(0x12, 0x6f54, LetterSheet::Farm);
+                    let v = f.yes;
+                    if f.active == Some(Cursor::Yes) || v & 0x80 != 0 {
+                        mark(self, 1, 9 + 2 * i32::from(v & 0x7f), cursor(Cursor::Yes, v));
+                    }
+                }
+                FarmWindow::SleepYesNo => {
+                    self.rom_window(0x12, 0x78ab, LetterSheet::Farm);
+                    let v = f.yes;
+                    mark(
+                        self,
+                        15,
+                        9 + 2 * i32::from(v & 0x7f),
+                        cursor(Cursor::Yes, v),
+                    );
+                }
             }
         }
-        let Some(m) = g.party.get(g.party_choice) else {
-            return;
-        };
-        // `$70F7` (column 7): the name, then the level after the `$12`
-        // "Lv" tile and ATK/DEF/AGL/INT/WLD after the colons of column 14.
-        // Native: the plus value fills the two runtime tiles of column 13.
+        false
+    }
+    /// `$07:$70F7` and `$71AF`: one monster's INFO page.
+    fn info_page(&mut self, m: &crate::game::PartyMonster) {
         self.rom_window(7, 0x70f7, LetterSheet::Field);
         self.ui_text(64, 8, truncate(&upper(m.display_name()), 4));
         if m.plus > 0 {
@@ -1572,13 +1734,35 @@ impl Canvas<'_> {
                 format!("{value:>4}"),
             );
         }
-        // `$71AF` (column 7, row 13): HP and MP as current/maximum.
         self.rom_window(7, 0x71af, LetterSheet::Field);
         for (row, (now, max)) in [(m.hp, m.stats.hp), (m.mp, m.stats.mp)].iter().enumerate() {
             let y = 112 + row as i32 * 16;
             self.menu_text(96, y, LetterSheet::Field, format!("{now:>3}"));
             self.menu_text(128, y, LetterSheet::Field, format!("{max:>3}"));
         }
+    }
+    fn party(&mut self, g: &Game) {
+        let mut backdrop = g.clone();
+        backdrop.scene = g.return_scene;
+        self.map(&backdrop);
+        // `$07:$70AD`: INFO and up to three 4-tile names in column 2 of
+        // rows 3, 5 and 7, the cursor in column 1.
+        self.rom_window(7, 0x70ad, LetterSheet::Field);
+        for (i, m) in g.party.iter().take(3).enumerate() {
+            let y = 24 + i as i32 * 16;
+            self.ui_text(16, y, truncate(&upper(m.display_name()), 4));
+            if i == g.party_choice {
+                self.menu_text(8, y, LetterSheet::Field, ">");
+            }
+        }
+        let Some(m) = g.party.get(g.party_choice) else {
+            return;
+        };
+        // `$70F7` (column 7): the name, then the level after the `$12`
+        // "Lv" tile and ATK/DEF/AGL/INT/WLD after the colons of column 14.
+        // Native: the plus value fills the two runtime tiles of column 13.
+        // `$71AF` (column 7, row 13): HP and MP as current/maximum.
+        self.info_page(m);
     }
     fn arena_registration(&mut self, g: &Game) {
         self.menu_background("ARENA");
@@ -1805,7 +1989,7 @@ impl Canvas<'_> {
                                 "L{} +{} {}",
                                 m.level,
                                 m.plus,
-                                if m.female { "F" } else { "M" }
+                                if m.female { "♀" } else { "♂" }
                             )
                         },
                     );
