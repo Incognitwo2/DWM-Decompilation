@@ -470,7 +470,7 @@ Still unverified or approximate:
   0 from `$CAC1`), which the oracle checks on random records. Saves older than
   the tendency trailer load neutral bytes.
 - Story gifts, including the starter, now take the creation roll (see Joined-monster creation).
-- Round-start RNG order follows the ROM (see the turn order notes). The draws inside executed turns are still native.
+- Round-start RNG order follows the ROM (see the turn order notes), and so do the draws inside executed turns (`tests/test_rom_battle_round.py` plays whole rounds on the cartridge CPU).
 
 ## Wildness and disobedience
 
@@ -1511,9 +1511,8 @@ from bases at `$6A22` and depth bands at `$6A42`. Normal terrain selection follo
 and palette sets are emitted. `tests/test_rom_gate_progression.py` verifies all
 32 gates over 99 depths and all 16 terrain rows over 200 input words. Native
 route checks cover the second portal, authored boss entrances, and the Dragon's
-princess dialogue, fight, recruitment and Watabou return event. This does not
-establish a complete main-story playthrough: tournaments, special floor variants,
-several optional services and wild encounter formations remain unfinished.
+princess dialogue, fight, recruitment and Watabou return event. The special
+floors, wild formations and tournaments have their own sections below.
 
 Event `$29` (`$04:$5F9A`) grants an enemy-table monster to a free farm roster
 slot, leaving active party selection to the farm service. The opening test now
@@ -1598,9 +1597,9 @@ the counter and clears the NPC. Chest scripts (bank `$0F`) test `D9CF+n` for
 stores the item in the first free bag slot and copies its name to the `C180`
 buffer printed by text code `$F9`. Exits flagged `$80` continue the dive. The
 oracle runs `$5C1C` with its handlers on 640 seeds; coliseum team creation
-(`$5E38`, far call `$14:$01`) is stubbed. Natively the forest (it needs rooms
-97-100), coliseum and conveyor belts fall back to a maze floor after the
-ROM's rolls, and the three plain mazes have no random battles.
+(`$5E38`, far call `$14:$01`) is stubbed. Natively every kind opens its
+room: the forest, coliseum and conveyor belts are described below, and the
+authored rooms drain the encounter counter (see Gate step passes).
 
 The wandering NPC uses kind `C92B` to pick a `$0B:$42C8` record ([type 15,
 sprite, 1, 1, script], at `$42D8`). `$0B:$4737` places it at `C927`-`C92A` in actor
