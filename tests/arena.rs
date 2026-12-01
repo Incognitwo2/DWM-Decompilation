@@ -784,3 +784,45 @@ fn arena_matches_open_behind_the_encounter_wipe() {
     assert!(wiped);
     assert!(g.arena_battle());
 }
+
+/// Arena FIGHT gives every member command 3 (`$50:$4620`), so the tactic AI
+/// (`$57:$6F9A`) acts for them: under COMMAND it attacks (`$6F9E`), under
+/// another tactic it may cast.
+#[test]
+fn arena_members_act_by_their_own_tactics() {
+    let blaze = skill("Blaze");
+    let spent = |tactic: u8| {
+        let (mut g, _dir) = registered_class(0);
+        for m in &mut g.party {
+            m.tactic = tactic;
+            m.hp = 999;
+            m.stats.hp = 999;
+            m.mp = 999;
+            m.stats.mp = 999;
+            m.learned_skills = [blaze, 255, 255, 255, 255, 255, 255, 255];
+        }
+        for slot in 0..g.opponent_count() {
+            g.select_opponent(slot);
+            g.enemy_hp = 999;
+        }
+        for _ in 0..6 {
+            g.menu_choice = 0;
+            g.handle_key(13);
+            for _ in 0..4000 {
+                if g.scene != Scene::Message {
+                    break;
+                }
+                g.tick_story();
+                if !g.battle_anim.busy() {
+                    g.handle_key(13);
+                }
+            }
+            if g.scene != Scene::Battle {
+                break;
+            }
+        }
+        g.party.iter().any(|m| m.mp < 999)
+    };
+    assert!(!spent(dwm_port::combat_rules::TACTIC_COMMAND as u8));
+    assert!(spent(0));
+}

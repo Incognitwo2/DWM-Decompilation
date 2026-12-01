@@ -2921,9 +2921,7 @@ impl Game {
                 };
                 let living = self.living_opponents();
                 if !living.is_empty() {
-                    let slot = if self.arena_battle() {
-                        living[self.rng.index(living.len())]
-                    } else if self.story.get(0xf7f2) != 0
+                    let slot = if self.story.get(0xf7f2) != 0
                         && matches!(action.kind, ActionKind::Fight | ActionKind::Skill)
                         && living.contains(&action.target)
                     {

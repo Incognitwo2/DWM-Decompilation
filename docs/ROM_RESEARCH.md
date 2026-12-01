@@ -1534,8 +1534,14 @@ script increments `D9CD` before battle; `D9CE` retains the registered class.
 Outside the arena, `$20` instead uses `DA02` and `DA03/05/07` for authored teams;
 this distinction is required for Reflection's two Servants. Arena victory and
 withdrawal return to the original room events, which award rank flags/unlock
-counters. Arena matches give no experience or recruitment. Automatic tactics
-are a native approximation; original AI decision parity is not established.
+counters. Arena matches give no experience or recruitment. In the arena
+(`DB73` = 2) the battle offers only the tactic window: `$50:$4550` redraws
+its COMMAND row, and choosing it (`$471F`) gives each member command 3 in
+`DD03` (`$4620`), which the action AI turns into an attack (`$57:$6F9A`); the
+other rows store the tactic (`$473D`) and let the AI choose. The port's arena
+FIGHT plans every member as tactic-driven, so the same AI acts under each
+member's current tactic (COMMAND attacks); picking a tactic in the arena
+window itself is not ported.
 
 `tests/test_rom_arena.py` compares all 30 arena/finals team selections against
 unmodified `$04:$5D5B`. Native route tests cover all eight rank event chains,

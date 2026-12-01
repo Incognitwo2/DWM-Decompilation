@@ -129,41 +129,20 @@ impl Game {
         self.return_scene = Scene::Farm;
         self.save_game();
     }
+    /// FIGHT in the arena (`$50:$471F`, `DB73` = 2): `$4620` gives each
+    /// member command 3 in turn (`DD03`), so the tactic AI (`$57:$7129`)
+    /// picks every action and target under the member's own tactic.
     pub fn arena_auto_round(&mut self) {
-        for i in 0..self.party.len() {
+        for i in 0..self.party.len().min(3) {
             if self.party[i].hp == 0 {
                 continue;
             }
-            self.active_index = i;
-            let skill = self.choose_auto_skill(i);
             self.planned_actions[i] = PlannedAction {
-                kind: if skill.is_some() {
-                    ActionKind::Skill
-                } else {
-                    ActionKind::Fight
-                },
-                id: skill.unwrap_or(255),
-                target: i,
+                kind: ActionKind::Tactic,
+                id: 255,
+                target: 0,
             };
         }
         self.resolve_battle_round();
-    }
-    fn choose_auto_skill(&mut self, actor: usize) -> Option<usize> {
-        let choices: Vec<_> = crate::battle::available_skills(&self.party[actor])
-            .into_iter()
-            .filter(|&id| {
-                let s = SKILLS[id];
-                self.party[actor].mp >= s.mp_cost
-                    && (s.category >> 4 == 1
-                        || s.category >> 4 == 2
-                        || s.category >> 4 == 3
-                            && self.party[actor].hp < self.party[actor].stats.hp / 2)
-            })
-            .collect();
-        if choices.is_empty() || self.rng.range(0, 3) == 0 {
-            None
-        } else {
-            Some(choices[self.rng.index(choices.len())])
-        }
     }
 }
