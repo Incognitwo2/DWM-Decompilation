@@ -1405,6 +1405,47 @@ impl Canvas<'_> {
                 self.monster_portrait(column * 8, 48 + dy, ENEMIES[foe.id].species_id);
             }
         }
+        self.spell_effect(g);
+    }
+    /// The recorded spell effect's 8x8 sprites (LCDC `$83`), as the CGB
+    /// draws them: OBJ palette 0 through OBP0, flips from bits 5-6, earlier
+    /// entries in front. Sprites ignore the shake's SCY.
+    fn spell_effect(&mut self, g: &Game) {
+        let Some(effect) = g.battle_anim.effect else {
+            return;
+        };
+        let (tiles, palette) = (effect.tiles(), effect.palette());
+        for entry in effect.sprites().chunks(4).rev() {
+            let (top, left) = (i32::from(entry[0]) - 16, i32::from(entry[1]) - 8);
+            let (tile, attributes) = (usize::from(entry[2]), entry[3]);
+            let Some(pattern) = tiles.get(tile * 16..tile * 16 + 16) else {
+                continue;
+            };
+            for row in 0..8_usize {
+                for column in 0..8_usize {
+                    let r = if attributes & 64 != 0 { 7 - row } else { row };
+                    let c = if attributes & 32 != 0 {
+                        7 - column
+                    } else {
+                        column
+                    };
+                    let (lo, hi) = (pattern[r * 2], pattern[r * 2 + 1]);
+                    let color = (lo >> (7 - c)) & 1 | ((hi >> (7 - c)) & 1) << 1;
+                    if color == 0 {
+                        continue;
+                    }
+                    let shade = crate::effects::palette_index(self.4, color);
+                    let [red, green, blue] = cgb_color(palette, shade);
+                    self.fill(
+                        left + column as i32,
+                        top + row as i32,
+                        1,
+                        1,
+                        Color(red, green, blue),
+                    );
+                }
+            }
+        }
     }
     fn battle(&mut self, g: &Game) {
         self.battle_background(g);

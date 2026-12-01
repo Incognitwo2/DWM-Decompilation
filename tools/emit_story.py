@@ -162,11 +162,13 @@ def emit(rom,destination,maps):
             frames.append('&['+','.join(pieces)+']')
         out.append('&['+','.join(frames)+'],')
     out.append('];')
-    # $5F:$5433: per-skill battle effect commands for a party ($59C3) and an
-    # enemy ($58DD) caster; $58BD maps commands 4-12, 14 and 15 to animation
-    # types 4-13, 3 and 13 ($55CD-$5627), 0-3 to effect graphics, 13 to none.
+    # $5F:$5433: per-skill battle effect commands for a party ($58DD: $53E9
+    # takes it for DB88 < 4 while C863 bit 1, set only in link play, is clear)
+    # and an enemy ($59C3) caster; $58BD maps commands 4-12, 14 and 15 to
+    # animation types 4-13, 3 and 13 ($55CD-$5627), 0-3 to effect sprites
+    # (tools/effect_recorder.py), 13 to none.
     out.append('pub static ROM_BATTLE_EFFECTS: [[u8; 230]; 2] = [')
-    for table in (0x59c3,0x58dd):
+    for table in (0x58dd,0x59c3):
         at=0x5f*0x4000+table-0x4000
         out.append(f'{list(rom[at:at+230])},')
     out.append('];')

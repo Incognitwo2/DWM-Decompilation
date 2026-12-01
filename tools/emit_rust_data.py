@@ -9,6 +9,7 @@ from pathlib import Path
 from rom_lz import decode_stream
 from emit_graphics import emit as emit_graphics
 from extract_intro import emit as emit_intro
+from emit_effects import emit as emit_effects
 
 ROOT = Path(__file__).resolve().parents[1]
 STATS = ('hp', 'mp', 'attack', 'defense', 'agility', 'intelligence')
@@ -144,6 +145,8 @@ def main():
     out.append('include!(concat!(env!("OUT_DIR"),"/graphics.rs"));')
     emit_intro(portrait_rom, args.output.parent)
     out.append('include!(concat!(env!("OUT_DIR"),"/intro.rs"));')
+    emit_effects(portrait_rom, args.output.parent)
+    out.append('include!(concat!(env!("OUT_DIR"),"/effects.rs"));')
     args.output.write_text('\n'.join(out)+'\n')
 
 if __name__=='__main__':

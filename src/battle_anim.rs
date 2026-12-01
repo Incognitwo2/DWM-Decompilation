@@ -10,11 +10,12 @@
 //!
 //! Entry 6 (`$52F0`) runs as a skill starts and picks a command from the
 //! caster side's table (`$5433`): types 4 (flash), 5 (darken), 6 (invert)
-//! and, for an enemy's TwinSlash, Ramming or Kamikaze, 3 (shake). The port
-//! plays it once per action, before the hits; `$52F0` filters repeat calls
-//! by the action state (`$D9EC`-`$D9EF`), which is not modelled. Commands
-//! 0-3 (spell effect sprites through `$02` entry 0) and types 7-13 (the
-//! `$5AA9` table and mirrored battles) are not translated.
+//! and, for a party member's TwinSlash, Ramming or Kamikaze, 3 (shake). The
+//! port plays it once per action, before the hits; `$52F0` filters repeat
+//! calls by the action state (`$D9EC`-`$D9EF`), which is not modelled.
+//! Commands 0-3 start the sprite effects, played from recordings of the
+//! cartridge ([`SpellEffect`]). Types 7-13 (the `$5AA9` table and mirrored
+//! battles) are not translated.
 #![forbid(unsafe_code)]
 
 use crate::game::{Game, Scene, upper};
@@ -32,6 +33,126 @@ pub enum HitAnimation {
     Darken,
     /// Type 6 (`$4CD8`): the palette registers inverted twelve times.
     Invert,
+    /// Commands 0-3 (`$5591`-`$55B1`): a recorded sprite effect
+    /// ([`SpellEffect`]); it runs beside the animations queued after it.
+    Effect(u16),
+}
+
+/// The battle spell effects as the cartridge draws them, recorded by
+/// `tools/effect_recorder.py`: OBJ palette 0, the effect's bank-0 tiles and
+/// the shadow OAM and sound requests of each frame from the effect's start
+/// (`DA80` = 1, whose frame loads the tiles) until its sprite script ends
+/// (`DD62` = 0). The battle does not wait for it (`$53:$536E` only waits for
+/// the load), and the target's hit animation starts two frames after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpellEffect {
+    pub recording: usize,
+    /// The frame shown.
+    pub frame: usize,
+    /// Byte offset of that frame in the recording.
+    at: usize,
+}
+
+/// Effect classes (`effect_recorder.py`): a party caster on an opponent, an
+/// opponent on its own side, and an opponent on the party.
+const PARTY_ON_ENEMY: usize = 0;
+const ENEMY_ON_ENEMY: usize = 1;
+const ENEMY_ON_PARTY: usize = 2;
+
+/// The recording for `skill` cast by a party member (`enemy` false) or by
+/// opponent `caster`, landing on opponent `target` among `count`. Party
+/// casts on the party and opponents' casts on the party (other than the
+/// `$5630` special skills) draw nothing.
+pub fn effect_recording(
+    skill: usize,
+    enemy: bool,
+    on_party: bool,
+    count: usize,
+    caster: usize,
+    target: usize,
+) -> Option<u16> {
+    let class = match (enemy, on_party) {
+        (false, false) => PARTY_ON_ENEMY,
+        (true, false) => ENEMY_ON_ENEMY,
+        (true, true) => ENEMY_ON_PARTY,
+        (false, true) => return None,
+    };
+    let key = *crate::data::ROM_EFFECT_KEY[class].get(skill)?;
+    let n = count.clamp(1, 3);
+    let (caster, target) = (caster.min(n - 1), target.min(n - 1));
+    // `effect_recorder.placements`: by count, then caster, then target.
+    let place = match class {
+        PARTY_ON_ENEMY => [0, 1, 3][n - 1] + target,
+        ENEMY_ON_PARTY => [0, 1, 3][n - 1] + caster,
+        _ => [0, 1, 5][n - 1] + caster * n + target,
+    };
+    crate::data::ROM_EFFECT_PLACES
+        .get(usize::from(key))?
+        .get(place)
+        .copied()
+}
+
+fn effect_bytes(recording: usize) -> &'static [u8] {
+    let offsets = &crate::data::ROM_EFFECT_OFFSETS;
+    let (start, end) = (offsets[recording] as usize, offsets[recording + 1] as usize);
+    &crate::data::ROM_EFFECTS[start..end]
+}
+
+/// Where the frames start: after the palette, the tile count and the tiles.
+fn first_frame(data: &[u8]) -> usize {
+    8 + 1 + usize::from(data[8]) * 16 + 2
+}
+
+/// The sounds and OAM entries of the frame at `at`, and the next frame's offset.
+fn frame_at(data: &[u8], at: usize) -> (&[u8], &[u8], usize) {
+    let sounds = usize::from(data[at]);
+    let entries_at = at + 1 + sounds;
+    let entries = usize::from(data[entries_at]) * 4;
+    (
+        &data[at + 1..entries_at],
+        &data[entries_at + 1..entries_at + 1 + entries],
+        entries_at + 1 + entries,
+    )
+}
+
+impl SpellEffect {
+    fn start(recording: usize) -> Self {
+        Self {
+            recording,
+            frame: 0,
+            at: first_frame(effect_bytes(recording)),
+        }
+    }
+    fn frames(self) -> usize {
+        let data = effect_bytes(self.recording);
+        let at = first_frame(data) - 2;
+        usize::from(u16::from_le_bytes([data[at], data[at + 1]]))
+    }
+    /// OBJ palette 0 as CGB colour words.
+    pub fn palette(self) -> &'static [u8] {
+        &effect_bytes(self.recording)[..8]
+    }
+    /// The effect's tiles from OBJ tile 0, 16 bytes each.
+    pub fn tiles(self) -> &'static [u8] {
+        let data = effect_bytes(self.recording);
+        &data[9..9 + usize::from(data[8]) * 16]
+    }
+    /// The shown frame's OAM entries (Y, X, tile, attributes).
+    pub fn sprites(self) -> &'static [u8] {
+        frame_at(effect_bytes(self.recording), self.at).1
+    }
+    /// The shown frame's sound requests.
+    fn sounds(self) -> &'static [u8] {
+        frame_at(effect_bytes(self.recording), self.at).0
+    }
+    /// Moves to the next frame, or `None` after the last.
+    fn advance(self) -> Option<Self> {
+        (self.frame + 1 < self.frames()).then(|| Self {
+            frame: self.frame + 1,
+            at: frame_at(effect_bytes(self.recording), self.at).2,
+            ..self
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +174,10 @@ pub struct BattleAnimation {
     pub hit_sound: bool,
     /// Sounds tied to battle lines: (action offset, sound, line text).
     pub cues: Vec<(usize, u8, String)>,
+    /// The sprite effect on screen; a new one replaces it.
+    pub effect: Option<SpellEffect>,
+    /// Frames before the queue goes on after an effect starts.
+    pub hold: u8,
 }
 
 /// `$52:$7C8C` sets `DB54` to `$80` after starting a hit animation, and
@@ -183,8 +308,9 @@ impl BattleAnimation {
             _ => None,
         }
     }
+    /// An animation runs, or an effect has just started and the queue waits.
     pub fn busy(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.hold > 0
     }
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -219,6 +345,7 @@ impl BattleAnimation {
             HitAnimation::Flash => 7,
             HitAnimation::Darken => 16,
             HitAnimation::Invert => 13,
+            HitAnimation::Effect(_) => 1,
         };
         if self.phase >= steps {
             self.active = None;
@@ -261,11 +388,25 @@ impl Game {
         let line = starts.iter().rposition(|&s| s <= offset).unwrap_or(0);
         line / 3
     }
+    /// Whether the shown page still has animations to play: one runs, or
+    /// one queued for the page has yet to start (on the next tick).
+    pub fn battle_animation_pending(&self) -> bool {
+        let page = self.message_page;
+        self.battle_anim.busy()
+            || self
+                .battle_anim
+                .queue
+                .iter()
+                .any(|hit| self.message_page_of(hit.offset) == page)
+    }
     /// Called once per frame. Starts queued animations when their message
     /// page is visible and advances the active one.
     pub fn tick_battle_animation(&mut self) {
         if self.scene != Scene::Message || self.return_scene != Scene::Battle {
-            if !self.battle_anim.queue.is_empty() || self.battle_anim.busy() {
+            if !self.battle_anim.queue.is_empty()
+                || self.battle_anim.busy()
+                || self.battle_anim.effect.is_some()
+            {
                 self.battle_anim.clear();
             }
             return;
@@ -296,6 +437,19 @@ impl Game {
             }
         }
         self.battle_anim.cues = rest;
+        // The sprite effect runs beside everything else, one frame a call.
+        if let Some(effect) = self.battle_anim.effect {
+            self.battle_anim.effect = effect.advance();
+            if let Some(next) = self.battle_anim.effect {
+                for &sound in next.sounds() {
+                    self.play_sound(sound);
+                }
+            }
+        }
+        if self.battle_anim.hold > 0 {
+            self.battle_anim.hold -= 1;
+            return;
+        }
         if self.battle_anim.busy() {
             if let Some(sound) = self.battle_anim.tick() {
                 self.play_sound(sound);
@@ -317,12 +471,25 @@ impl Game {
             }
         }
         self.battle_anim.queue = rest;
-        if let Some(kind) = next {
-            self.battle_anim.start(kind);
+        match next {
+            Some(HitAnimation::Effect(recording)) => {
+                let effect = SpellEffect::start(usize::from(recording));
+                for &sound in effect.sounds() {
+                    self.play_sound(sound);
+                }
+                self.battle_anim.effect = Some(effect);
+                // Blaze's blink, for one, starts two frames after the effect
+                // (frames 21 and 23 of the cartridge's round): one held frame,
+                // then the next queued animation.
+                self.battle_anim.hold = 1;
+            }
+            Some(kind) => self.battle_anim.start(kind),
+            None => {}
         }
     }
-    /// Queues one action's cast animation (entry 6) and the animations for
-    /// the HP it took (`$52:$5AD4` runs per damaged target).
+    /// Queues one action's cast animation (entry 6): its sprite effect
+    /// ([`Game::spell_effect`]) or palette effect, and the animations for the
+    /// HP it took (`$52:$5AD4` runs per damaged target).
     pub(crate) fn queue_hit_animations(
         &mut self,
         skill: Option<usize>,
@@ -333,6 +500,12 @@ impl Game {
     ) {
         for (sound, text) in LINES.with(|l| std::mem::take(&mut *l.borrow_mut())) {
             self.battle_anim.cues.push((offset, sound, text));
+        }
+        if let Some(recording) = skill.and_then(|id| self.spell_effect(id, enemy, foes_before)) {
+            self.battle_anim.queue.push(QueuedHit {
+                offset,
+                kind: HitAnimation::Effect(recording),
+            });
         }
         if let Some(kind) = skill.and_then(|id| cast_animation(id, enemy)) {
             self.battle_anim.queue.push(QueuedHit { offset, kind });
@@ -360,6 +533,34 @@ impl Game {
                 });
             }
         }
+    }
+    /// The recorded effect for the action just taken. A party caster's
+    /// `DB89` is the opponent it ended on; an opponent's own-side skill lands
+    /// on the first opponent it healed, or on itself.
+    fn spell_effect(&self, skill: usize, enemy: bool, foes_before: &[i32]) -> Option<u16> {
+        let on_opponents = crate::data::SKILLS
+            .get(skill)
+            .is_some_and(|s| s.target_mode >> 4 == 1);
+        let count = self.opponent_count();
+        if !enemy {
+            return effect_recording(
+                skill,
+                false,
+                !on_opponents,
+                count,
+                0,
+                self.current_opponent(),
+            );
+        }
+        let caster = self.current_opponent();
+        let target = (0..count)
+            .find(|&slot| {
+                foes_before
+                    .get(slot)
+                    .is_some_and(|&hp| self.opponent(slot).hp > hp)
+            })
+            .unwrap_or(caster);
+        effect_recording(skill, true, on_opponents, count, caster, target)
     }
     pub(crate) fn battle_hp_snapshot(&self) -> (Vec<i32>, Vec<i32>) {
         (
@@ -416,7 +617,7 @@ mod tests {
         use HitAnimation::*;
         for (skill, party, enemy) in [
             (0x39, Some(Invert), Some(Invert)), // Chance
-            (0x3b, None, Some(Shake)),          // TwinSlash: type 13 / 3
+            (0x3b, Some(Shake), None),          // TwinSlash: type 3 / 13
             (0x73, Some(Flash), Some(Flash)),   // Radiant
             (0x81, Some(Flash), Some(Flash)),   // Surge
             (0x82, Some(Darken), Some(Darken)), // UltraDown
