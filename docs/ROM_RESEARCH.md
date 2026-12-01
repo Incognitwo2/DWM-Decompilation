@@ -182,8 +182,9 @@ Native field menus preserve the underlying exploration scene and route into
 existing party/item/skill screens. SAVE from the menu retains dungeon location;
 Escape returns through windows instead of immediately leaving the dungeon or
 quitting from the farm. Battle arrows follow the visible two-column geometry.
-Story dialogue reveals characters at the ROM's default two-VBlank cadence
-(`$00:$07DB`). Confirm during the reveal fills the current native page.
+Story dialogue reveals characters on the ROM's letter delay (`$00:$07DB`,
+see Typewriter text), with the cartridge's scrolls; a press during the
+reveal prints the rest of the page from the next frame.
 The original screen-specific menu font and complete window tile maps remain
 partially translated. Table leads came from the upstream
 [text-system reference](https://github.com/banner88/dwm1_disassembly/blob/master/documentation/TEXT_SYSTEM.md);
@@ -1882,8 +1883,10 @@ Ported in `src/field_items.rs` (`use_field_item` hands non-battle use to it); te
 
 ## Typewriter text (ROM0 `$07B0`–`$0853`, codes bank `$56`)
 
-- One character per `$C839` count of 2 frames (`$07DB`), or `$C833` frames when `$C825` bit 3 is set; `$C825` bit 1 prints instantly.
-- Any pressed or held button but Start (`$C846 | $C84A`, `and $F7`, `$07CA`) sets `$C826` bit 7; `$0618` then runs the text in instant mode until a wait code (`$EC`, `$56:$4574`) clears it. Native: A, B or the d-pad finishes the page; held buttons are not tracked across pages.
+- The field calls the routine once per completed frame while `C825` is set (`$03:$441B`; ROM0 `$03BF` elsewhere). Each call takes one byte. A code (`$E0` and up, `$8D`/`$8E`) runs at once. A letter waits until `C839` reaches 2 (`$07DB`), or `C833` when `C825` bit 3 is set; `C825` bit 1 prints instantly. `C839` counts every call (`$0853`), waits included, and is zeroed by the text's start (`$05F2`) and each letter (`$07F1`). So letters come every other frame, and the first one comes two calls after the start.
+- Any pressed or held button but Start (`$C846 | $C84A`, `and $F7`, `$07CA`) sets `$C826` bit 7 as that frame's letter is typed. From the next frame `$0618` loops the routine until a wait code clears it, so the rest of the page prints in one main-loop pass, which overruns VBlanks (the opening's 25 letters overrun one). Native: held buttons are not tracked across pages.
+- Every newline is `$EF $EE` (`$56:$4640`, `$45AD`). On the window's first line `$EF` moves down and skips the `$EE` (`$0954`). On the second it scrolls the window: that pass overruns a VBlank and sets `C825` bit 7 with `C836` = 4 (`$0794` counts it down). Then `$EE` clears the bottom line in a pass that overruns another VBlank, so the next byte runs 8 frames after the `$EF`. `extract_story.text_tail` keeps the count of a text's trailing newlines, which still scroll before the text ends.
+- Contractions are single tiles (`$66`-`$71`: `'l 't 's 'r 'm 'y 'v 'd 'e 'c 'n 'T`, 1,867 uses against 3 plain apostrophes between letters), so the port types a letter, an apostrophe and one of those letters as one tile. `...` is mostly three `.` tiles; the 22 `$A4` tiles are typed as three.
 - Control codes dispatch through `$56:$44C7` (table `$44CE`, from `$E0`): `$E9 n` plays sound n inline, `$EA`/`$EB` set `$C826` bit 0 with voice sound `$5B`/`$5A` (`$C840`), which `$0815` plays per character except tiles `$90`/`$9A`; `$FD`/`$FE` turn the voice on/off and opening a text (`$05EE`) clears it. All 2343 voice codes and the 7 `$E9 $60` sounds but one sit before the first character, so `extract_story.text_sounds` gives each `RomText` one `voice` and one `sound`; the one mid-text `$EA` is treated as starting the voice early.
 
 ## Sound requests and music fades (ROM0 `$1AE5`–`$1C88`, driver `$3331`–`$3473`)

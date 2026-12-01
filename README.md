@@ -119,9 +119,9 @@ animations/cues, several optional services and some audio behavior still
 differ. The spirit birth follows the ROM's scene timeline, sparkle sprites and
 hall lighting (`$02:$5FD6`), and the staff roll uses original credits,
 portraits and page timing with its fades (`$5F:$40F7`).
-Later side content remains unfinished. The opening matches the cartridge frame for frame up to its first text window
-(`tests/test_rom_story_timing.py`); text windows, page loads and mode loads still lag less than on the cartridge
-(see `docs/STORY_PARITY.md`, Frame timing).
+Later side content remains unfinished. The opening matches the cartridge frame for frame through Milayou's
+dialogue and walk (`tests/test_rom_story_timing.py`), text window lag, letter timing and scrolls included. Mode
+loads still lag less than on the cartridge (see `docs/STORY_PARITY.md`, Frame timing).
 Maze floors, stairs, arrival, wandering-NPC slots and floor objects come from a
 port of the bank `$16` generator on the cartridge RNG. For the same RNG state it
 produces the ROM's exact floor (oracle-checked). The RNG is seeded once per gate

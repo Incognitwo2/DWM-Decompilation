@@ -350,13 +350,17 @@ fn main() {
                 let period = v.get(1).copied().unwrap_or(2).max(1);
                 let mut started = false;
                 let mut frame = 0;
+                let mut first = 0;
                 while frame < v[0] {
                     if started && frame % period == 0 {
                         game.handle_key(13);
                     }
                     game.audio_events.clear();
                     game.tick_story();
-                    started |= game.story.active;
+                    if !started && game.story.active {
+                        started = true;
+                        first = game.story.frame;
+                    }
                     if !started {
                         continue;
                     }
@@ -368,6 +372,8 @@ fn main() {
                         s.hero.x + 8,
                         s.hero.y + 8,
                         s.hero.facing as i32,
+                        // `C8A4` counts the frames whose work completes.
+                        (s.frame.wrapping_sub(first) & 0xff) as i32,
                     ];
                     for actor in s.actors.iter().take(3) {
                         fields.extend([actor.x + 8, actor.y + 8]);

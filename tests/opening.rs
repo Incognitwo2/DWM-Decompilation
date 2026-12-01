@@ -264,7 +264,10 @@ fn opening_assets_dialogue_and_empty_party_menus_render() {
     for _ in 0..32 {
         g.tick_story();
     }
-    assert_eq!(g.story.dialogue_visible(), 16);
+    // The start overruns a VBlank, then a letter every other frame
+    // (`C839`): "Milayou:Terry!", the free newline, then "W", as on the
+    // cartridge (`tests/test_rom_story_timing.py`).
+    assert_eq!(g.story.dialogue_visible(), 15);
     render::draw(&mut g, &mut platform);
     let animated = platform.pixels().unwrap();
     let fireplace_changed = (24 * 4..32 * 4).any(|y| {
@@ -274,7 +277,7 @@ fn opening_assets_dialogue_and_empty_party_menus_render() {
     assert!(fireplace_changed);
     g.save_game();
     g = resume(&g);
-    assert_eq!(g.story.dialogue_visible(), 16);
+    assert_eq!(g.story.dialogue_visible(), 15);
     for _ in 0..10_000 {
         if g.story.bedroom_event_at(0x4556) && g.story.hero.x == 56 {
             break;

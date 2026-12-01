@@ -161,9 +161,11 @@ cycle count, so the HBlank waits (`$1AA6`) take their real time. The main
 loop's idle pass (`$02DB`) is skipped to the next VBlank, with the same
 number of `$12D0` steps. `tests/test_rom_story_timing.py` boots it, picks NEW
 GAME and compares every VBlank of the opening with the port's
-`--story-trace`. It covers the fade-in, the dance, the sisters' moves and
-the sounds, through frame 425 when the first text window opens, and they
-match exactly. What the comparison established:
+`--story-trace`. It covers the fade-in, the dance, the sisters' moves, the
+first text window, Milayou's whole dialogue (typed, rushed by a press,
+scrolled and closed), her walk after it, the sounds and the frame counter
+`C8A4`, through frame 1600 (6000 were checked once), and they match exactly.
+What the comparison established:
 
 - **Lag frames.** The game never uses double speed. A CGB fade step
   (`$17EC` → `$1705` → bank `$17`) waits for HBlank before each palette
@@ -201,12 +203,26 @@ match exactly. What the comparison established:
 
 Still different, found by the same oracle:
 
-- **Text windows and pages.** Drawing the window (the state-10/11 frame takes
-  about 56,000 dots in a far-called routine) lags about three VBlanks per
-  opening. Every new page lags two, and finishing a page with a button lags
-  more. The cartridge also splits and pauses the opening's text differently
-  from the port's pages, with line scrolls and page waits. None of this is
-  modelled yet, so the comparison stops at the first window.
+- **Text, past what the oracle checks.** How far a rushed page overruns
+  depends on its letters (the port assumes one VBlank per 13, measured on
+  the opening's first page). The port assumes every text start overruns one
+  VBlank, as the opening's does. The port's window still swaps whole pages
+  rather than scrolling line by line; only the timing follows the
+  cartridge. The 22 `...` tiles (`$A4`) type as three letters.
+
+- **Text windows and pages** (`src/text_window.rs`). The window's state-1
+  row save overruns one VBlank and the step into state 11 two. The script's
+  pass that starts a text (`$56FA` → `$05B6`) overruns one and makes the
+  routine's first call. The routine then takes one byte a call: a letter
+  once `C839` reaches 2, so every other frame; a code at once. Every text
+  newline is `$EF $EE`. On the window's first line `$EF` moves down and
+  skips the `$EE`. On the second it scrolls: that pass overruns one VBlank,
+  `C836` waits 4 frames, and the `$EE` pass clears the bottom line and
+  overruns another. A text's trailing newlines scroll too
+  (`RomText::tail`). A press while a page types prints the rest of it in
+  one pass (`$0618` with `C826` bit 7) from the next frame. The press on the
+  last page lets the routine take the `$F0` on the next frame, and the
+  script closes the window on the one after.
 - **Staff roll** (`tests/test_rom_staff_roll.py`). Each page is the
   300-frame hold, the speed-4 fade out (21 VBlanks), the frame that draws the
   next page (`$5F:$4140`), the lag VBlanks that drawing overruns, and the

@@ -924,10 +924,10 @@ fn script_texts_share_one_window_that_opens_and_closes_over_frames() {
         assert_eq!(g.story.last_text, 0x531);
     }
     assert_eq!(rows.len(), 10);
-    // States 1-10: nothing (the rows are being saved), the middle row
-    // (2-5), rows 1-3 (6-8), then the borders (9-10).
-    assert_eq!(rows[0], WindowRows::None);
-    assert_eq!(&rows[1..5], [WindowRows::Middle; 4]);
+    // State 1 saves the rows underneath and runs past the next VBlank, so
+    // the window shows state 2's middle row for two frames (2-5), then
+    // rows 1-3 (6-8), then the borders (9-10).
+    assert_eq!(&rows[..5], [WindowRows::Middle; 5]);
     assert_eq!(&rows[5..8], [WindowRows::Inner; 3]);
     assert_eq!(&rows[8..], [WindowRows::Full; 2]);
     assert_eq!(g.story.dialogue_visible(), 0, "nothing typed while opening");
@@ -948,8 +948,18 @@ fn script_texts_share_one_window_that_opens_and_closes_over_frames() {
         g.story.set(0xf502, 200);
         g.story_input(13);
     }
-    // The frame that runs `$06` restores the borders (state 12).
-    g.tick_story();
+    // The routine takes the text's `$F0` on the next frame and the script
+    // goes on after it (the text's start left one lag frame here). The
+    // frame that runs `$06` takes the window to state 13, as the
+    // cartridge's opening shows (`tests/test_rom_story_timing.py`).
+    let before = g.story.pc;
+    let mut waited = 0;
+    while g.story.get(WINDOW_STATE) == 11 {
+        assert_eq!(g.story.pc, before, "the script waits for the text's end");
+        g.tick_story();
+        waited += 1;
+    }
+    assert_eq!(waited, 4);
     let warp = g.story.pc;
     let mut closing = vec![];
     while g.text_window_open() {

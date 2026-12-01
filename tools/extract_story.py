@@ -110,6 +110,16 @@ CHARMAP.update({0x5c:"'",0x5d:'>',0x5e:',',0x5f:'.',0x60:';',0x61:'..',0x62:' ',
 for i,c in enumerate('ltsrmyvdec nT'.replace(' ','')):CHARMAP[0x66+i]="'"+c
 
 def text(rom,text_id):
+    value,choice=raw_text(rom,text_id)
+    return value.strip(),choice
+
+def text_tail(rom,text_id):
+    """Newlines (`$EF $EE`) after the last character: the window scrolls
+    for each before the text ends, which `text` strips."""
+    value,_=raw_text(rom,text_id)
+    return value[len(value.rstrip()):].count('\n')
+
+def raw_text(rom,text_id):
     bank,pc=text_source(rom,text_id);at=offset(bank,pc);result=[];choice=False
     for _ in range(8192):
         value=rom[at];at+=1
@@ -127,7 +137,7 @@ def text(rom,text_id):
         elif value in (0xea,0xeb,0xec,0xed,0xef,0xfd,0xfe,0xf2,0xf4,0xf5,0xf7):pass
         else:result.append('{%02X}'%value)
     else:raise ValueError('Unterminated text')
-    return ''.join(result).strip(),choice
+    return ''.join(result),choice
 
 def text_sounds(rom,text_id):
     """Bank $56 text sound codes: ($EA $5B / $EB $5A voice, $E9 inline sound).

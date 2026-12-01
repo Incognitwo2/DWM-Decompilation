@@ -1,12 +1,12 @@
 """Embed original event data and resolved dialogue, without a CPU interpreter."""
 import json
-from extract_story import ARG_COUNTS,CHARMAP,handler_exits,script_bank,script_pointer,text,text_sounds,text_subject_slots
+from extract_story import ARG_COUNTS,CHARMAP,handler_exits,script_bank,script_pointer,text,text_sounds,text_subject_slots,text_tail
 from extract_graphics import word
 
 def emit(rom,destination,maps):
     out=['// Original event words and dialogue extracted from the local ROM.',
         '#[derive(Clone,Copy,Debug)] pub struct RomScript {pub map:usize,pub id:usize,pub bank:usize,pub pc:u16}',
-        '#[derive(Clone,Copy,Debug)] pub struct RomText {pub id:usize,pub text:&\'static str,pub choice:bool,pub voice:u8,pub sound:u8,pub subjects:&\'static [u8]}',
+        '#[derive(Clone,Copy,Debug)] pub struct RomText {pub id:usize,pub text:&\'static str,pub choice:bool,pub voice:u8,pub sound:u8,pub subjects:&\'static [u8],pub tail:u8}',
         'pub static ROM_SCRIPTS: &[RomScript] = &[']
     for m,_ in maps:
         bank=script_bank(m);root=word(rom,bank,0x41ba+m*2)
@@ -198,7 +198,7 @@ def emit(rom,destination,maps):
             value,choice=text(rom,i)
             literal=json.dumps(value,ensure_ascii=False).replace('\\f','\\u{c}')
             voice,sound=text_sounds(rom,i)
-            out.append(f'RomText{{id:{i},text:{literal},choice:{str(choice).lower()},voice:{voice},sound:{sound},subjects:&{text_subject_slots(rom,i)}}},')
+            out.append(f'RomText{{id:{i},text:{literal},choice:{str(choice).lower()},voice:{voice},sound:{sound},subjects:&{text_subject_slots(rom,i)},tail:{text_tail(rom,i)}}},')
         except (ValueError,StopIteration,IndexError) as e:failures.append((i,str(e)))
     out.append('];')
     (destination/'story.rs').write_text('\n'.join(out))

@@ -32,7 +32,14 @@ fn select_herbs(g: &mut Game, quantity: usize) {
     }
     g.handle_key(13);
     close_text(g);
-    g.tick_story();
+    after_text(g);
+}
+/// The script goes on two frames after a text ends (`$F0`), and its start
+/// may leave a lag frame.
+fn after_text(g: &mut Game) {
+    for _ in 0..3 {
+        g.tick_story();
+    }
 }
 #[test]
 fn original_shop_stock_quotes_buy_sell_and_insufficient_funds() {
@@ -53,7 +60,7 @@ fn original_shop_stock_quotes_buy_sell_and_insufficient_funds() {
     close_text(&mut g);
     g.handle_key(13);
     close_text(&mut g);
-    g.tick_story();
+    after_text(&mut g);
     assert_eq!(g.bag, vec![1]);
     assert_eq!(g.gold(), 90);
     close_text(&mut g);
@@ -85,7 +92,7 @@ fn shop_rejects_full_bags_and_gold_overflow_and_saves_pending_quotes() {
     close_text(&mut g);
     g.handle_key(13);
     close_text(&mut g);
-    g.tick_story();
+    after_text(&mut g);
     assert_eq!(g.story.last_text, 0x68e);
     assert_eq!(g.bag.len(), 20);
     assert_eq!(g.gold(), 99999);
@@ -108,7 +115,7 @@ fn shop_rejects_full_bags_and_gold_overflow_and_saves_pending_quotes() {
     assert_eq!(loaded.shop_quantity(), 2);
     assert_eq!(loaded.gold(), 123);
     close_text(&mut loaded);
-    loaded.tick_story();
+    after_text(&mut loaded);
     assert_eq!(loaded.bag, vec![1, 1]);
     assert_eq!(loaded.gold(), 107);
 }
@@ -248,7 +255,7 @@ fn shop_and_queued_audio_render_with_owned_native_resources() {
     g.handle_key(13);
     render::draw(&mut g, &mut p);
     close_text(&mut g);
-    g.tick_story();
+    after_text(&mut g);
     audio.pump(&mut g).unwrap();
     g.story.pages.clear();
     g.scene = Scene::Farm;

@@ -40,6 +40,10 @@ pub struct Story {
     pub services: bool,
     /// The page the text window shows while it closes (not saved).
     pub window_page: String,
+    /// Per page, how many newlines (`$EF $EE`) the cartridge runs before a
+    /// character index; at the page's length, those after its last one.
+    /// Not saved: a loaded page types without them.
+    pub breaks: Vec<Vec<(usize, u8)>>,
 }
 impl Story {
     pub fn bedroom_event_at(&self, pc: u16) -> bool {
@@ -52,9 +56,9 @@ impl Story {
     }
 
     pub fn dialogue_ready(&self) -> bool {
-        self.pages.get(self.page).is_none_or(|page| {
-            self.dialogue_visible() >= page.lines().map(|line| line.chars().count()).sum()
-        })
+        self.next_text_item() == crate::text_window::TextItem::Done
+            && self.get(crate::text_window::TEXT_WAIT) == 0
+            && !self.text_clearing()
     }
 
     /// Where the text window opens: `Some(true)` at the top, `Some(false)`
@@ -75,8 +79,9 @@ impl Story {
             self.set(WINDOW_PLACEMENT, if forced & 1 != 0 { 1 } else { 2 });
             self.set(0xd8d8, forced & !3);
         }
-        self.pages = dialogue_pages(text);
+        (self.pages, self.breaks) = dialogue_layout(text);
         self.page = 0;
+        self.restart_text();
         self.choice = choice;
         self.answer = 0;
         self.set(0xf502, 1);
@@ -256,7 +261,7 @@ impl Game {
                 .first()
                 .map(|m| species(m.species).name)
                 .unwrap_or("Slime");
-            let (choice, voice, sound) = (text.choice, text.voice, text.sound);
+            let (choice, voice, sound, tail) = (text.choice, text.voice, text.sound, text.tail);
             let text = text
                 .text
                 .replace("{hero}", &self.story.name)
@@ -278,7 +283,10 @@ impl Game {
                     }
                 })
                 .collect::<String>();
+            // The newlines after the last character still scroll the window.
+            let text = text + &"\n".repeat(usize::from(tail));
             self.story.start_dialogue(&text, choice);
+            self.begin_story_text();
             self.story.last_text = id;
             // Bank `$56` codes `$EA`/`$EB` (`$455E`/`$4569`) turn on the voice
             // blip `$5B`/`$5A` in `$C840`; `$E9 n` (`$4554`) plays sound n.
@@ -380,11 +388,11 @@ impl Game {
             }
             if !self.story.dialogue_ready() {
                 // ROM0 `$07CA`: any button but Start (`and $F7`) sets `$C826`
-                // bit 7, and `$0618` then prints the rest of the page at once.
+                // bit 7, and `$0618` then prints the rest of the page.
                 if matches!(key, 13 | 32 | 122 | 27 | 120 | 119 | 97 | 115 | 100)
                     || crate::input::movement_direction(key).is_some()
                 {
-                    self.story.set(0xf502, 0);
+                    self.story.rush_text();
                 }
                 return true;
             }
@@ -407,13 +415,12 @@ impl Game {
                     self.story.choice = false;
                     self.save_game();
                 }
-            } else if matches!(key, 13 | 32 | 122) {
-                self.story.page += 1;
-                if self.story.page >= self.story.pages.len() {
-                    self.story.pages.clear();
-                    self.story.page = 0;
+            } else if matches!(key, 13 | 32 | 122) && !self.story.text_ending() {
+                if self.story.page + 1 >= self.story.pages.len() {
+                    self.story.end_text();
                 } else {
-                    self.story.set(0xf502, 1);
+                    self.story.page += 1;
+                    self.story.next_text_page();
                 }
                 self.save_game();
             }
@@ -517,17 +524,8 @@ impl Game {
         if self.story.enabled && self.tick_rom_fade() {
             return true;
         }
-        // ROM0 $07DB–$07F0 uses a two-VBlank character delay by default.
-        if self.story.enabled
-            && self.story.frame.is_multiple_of(2)
-            && !self.story.dialogue_ready()
-            && self.text_window_ready()
-        {
-            self.story.set(0xf502, self.story.get(0xf502) + 1);
-            // ROM0 `$0805`–`$0818`: each typed character plays the voice.
-            if self.story.get(0xc826) & 1 != 0 {
-                self.play_sound(self.story.get(0xc840));
-            }
+        if self.story.enabled && !self.story.pages.is_empty() && self.text_window_ready() {
+            self.step_story_text();
         }
         if self.story.enabled && self.scene == Scene::StoryCinema {
             self.tick_story_cinema();
@@ -2971,10 +2969,23 @@ impl Story {
 /// Original text uses two 18-character lines per page. Long name substitutions
 /// can exceed that width; wrap them without dropping any dialogue.
 pub fn dialogue_pages(text: &str) -> Vec<String> {
-    let mut pages = Vec::new();
+    dialogue_layout(text).0
+}
+
+/// The pages, and where the cartridge runs each newline (see
+/// `Story::breaks`): a text's `\n` is `$EF $EE`, and a wrapped long line
+/// counts as one.
+pub fn dialogue_layout(text: &str) -> (Vec<String>, Vec<Vec<(usize, u8)>>) {
+    let newlines = |s: &str| s.matches('\n').count() as u8;
+    let (mut pages, mut breaks) = (Vec::new(), Vec::new());
+    let mut carry = 0u8;
     for page in text.split('\u{c}') {
+        let body = page.trim();
+        let start = page.len() - page.trim_start().len();
+        carry = carry.saturating_add(newlines(&page[..start]));
+        let trail = newlines(&page[start + body.len()..]);
         let mut lines = Vec::new();
-        for line in page.trim().lines() {
+        for line in body.lines() {
             let mut rest = line.trim().to_string();
             while rest.chars().count() > 18 {
                 let end = rest.char_indices().nth(18).map(|(i, _)| i).unwrap();
@@ -2984,11 +2995,34 @@ pub fn dialogue_pages(text: &str) -> Vec<String> {
             }
             lines.push(rest);
         }
-        for pair in lines.chunks(2) {
-            if pair.iter().any(|l| !l.is_empty()) {
-                pages.push(pair.join("\n"));
+        let chunks = lines.len().div_ceil(2);
+        for (i, pair) in lines.chunks(2).enumerate() {
+            if i > 0 {
+                carry = carry.saturating_add(1);
             }
+            let first = pair[0].chars().count();
+            let len = first + pair.get(1).map_or(0, |l| l.chars().count());
+            let inner = u8::from(pair.len() == 2);
+            let end = if i + 1 == chunks { trail } else { 0 };
+            if pair.iter().all(|l| l.is_empty()) {
+                carry = carry.saturating_add(inner + end);
+                continue;
+            }
+            let mut at: Vec<(usize, u8)> = Vec::new();
+            for (k, n) in [(0, carry), (first, inner), (len, end)] {
+                match at.last_mut() {
+                    Some((last, m)) if *last == k => *m += n,
+                    _ if n > 0 => at.push((k, n)),
+                    _ => {}
+                }
+            }
+            carry = 0;
+            pages.push(pair.join("\n"));
+            breaks.push(at);
+        }
+        if lines.is_empty() {
+            carry = carry.saturating_add(trail);
         }
     }
-    pages
+    (pages, breaks)
 }
