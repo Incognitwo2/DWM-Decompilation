@@ -54,7 +54,7 @@ battle meat feeding is supported. Bazaar shops now buy and sell using original
 stock lists, prices, resale rules, quantities, the 20-item bag limit, and the
 99,999G cap. Story dungeons generate gold pickups using the active floor’s
 probabilities and the ROM’s tier/depth amounts; pickups work with a full bag.
-Staves and books still lack several use effects.
+Staves strike in battle and books shift a tendency, as in the ROM.
 In the story route, defeat halves carried gold, removes unprotected bag items,
 and returns Terry to the original castle recovery event. That event restores
 the party and farm roster and offers the original consolation Herb.
@@ -257,6 +257,13 @@ See [Rust migration notes](docs/RUST_MIGRATION.md) for validation and architectu
   `dwm-save.dat` from the current directory; X backs out of its summary.
 - Escape or X: back out of a window. OPTN → FARM returns from a dungeon.
 - Escape at the title screen, or closing the window: quit.
+- F11: switch between the window and fullscreen. The picture scales by whole
+  pixels, with borders when the window is not a multiple of 160×144.
+- Game controllers work too, and can be plugged in while playing: the D-pad
+  or left stick moves, A confirms (Z), B backs out (X), Start opens the field
+  menu (Tab), Select opens the floor overview (M), and the left/right
+  shoulder buttons open the party screen (P) and the bag (I). A and B are
+  the bottom and right face buttons.
 
 In legacy journeys, talk to the King to restore the party. Enter the gate to explore;
 the generated maze is a connected 4×4 room graph spanning 40×32 tiles.

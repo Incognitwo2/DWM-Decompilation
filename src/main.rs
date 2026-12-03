@@ -65,6 +65,7 @@ fn run() -> Result<(), String> {
             match event {
                 Event::Quit => running = false,
                 Event::Key(27) if game.scene == Scene::Title => running = false,
+                Event::Key(dwm_port::platform::F11) => platform.toggle_fullscreen(),
                 Event::Key(key) => {
                     held.key_down(&mut game, key);
                 }

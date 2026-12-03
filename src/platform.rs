@@ -1,6 +1,7 @@
 //! Small Linux SDL2/FreeType boundary. All native handles are owned here.
 //! Public drawing/event APIs expose no pointers; game logic is entirely safe Rust.
 use std::{
+    collections::VecDeque,
     ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void},
     marker::PhantomData,
     ptr::{self, NonNull},
@@ -46,11 +47,46 @@ struct WindowEvent {
     data1: i32,
     data2: i32,
 }
+/// `SDL_ControllerAxisEvent`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ControllerAxisEvent {
+    kind: u32,
+    timestamp: u32,
+    which: i32,
+    axis: u8,
+    padding: [u8; 3],
+    value: i16,
+    padding4: u16,
+}
+/// `SDL_ControllerButtonEvent`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ControllerButtonEvent {
+    kind: u32,
+    timestamp: u32,
+    which: i32,
+    button: u8,
+    state: u8,
+    padding: [u8; 2],
+}
+/// `SDL_ControllerDeviceEvent`: a device index when added, an instance ID
+/// when removed.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ControllerDeviceEvent {
+    kind: u32,
+    timestamp: u32,
+    which: i32,
+}
 #[repr(C)]
 union SdlEvent {
     kind: u32,
     key: KeyboardEvent,
     window: WindowEvent,
+    caxis: ControllerAxisEvent,
+    cbutton: ControllerButtonEvent,
+    cdevice: ControllerDeviceEvent,
     padding: [u64; 7],
 }
 #[link(name = "SDL2")]
@@ -76,6 +112,14 @@ unsafe extern "C" {
     fn SDL_RenderDrawPoint(renderer: *mut c_void, x: c_int, y: c_int) -> c_int;
     fn SDL_RenderPresent(renderer: *mut c_void);
     fn SDL_PollEvent(event: *mut SdlEvent) -> c_int;
+    fn SDL_IsGameController(joystick_index: c_int) -> c_int;
+    fn SDL_GameControllerOpen(joystick_index: c_int) -> *mut c_void;
+    fn SDL_GameControllerClose(controller: *mut c_void);
+    fn SDL_GameControllerGetJoystick(controller: *mut c_void) -> *mut c_void;
+    fn SDL_JoystickInstanceID(joystick: *mut c_void) -> i32;
+    fn SDL_GetWindowFlags(window: *mut c_void) -> u32;
+    fn SDL_SetWindowFullscreen(window: *mut c_void, flags: u32) -> c_int;
+    fn SDL_RenderSetIntegerScale(renderer: *mut c_void, enable: c_int) -> c_int;
     fn SDL_Delay(ms: u32);
     fn SDL_RenderReadPixels(
         renderer: *mut c_void,
@@ -275,10 +319,68 @@ impl Drop for Session {
         SDL_ACTIVE.store(false, Ordering::Release);
     }
 }
+/// The key a game controller button stands for, so the game sees one input
+/// path. SDL names the buttons by position (A is the bottom face button):
+/// A confirms (Z), B backs out (X), Start opens the field menu (Tab, which is
+/// also the naming screen's END), Select the floor overview (M), and the
+/// shoulders the port's party (P) and bag (I) shortcuts.
+pub fn controller_button_key(button: u8) -> Option<i32> {
+    Some(match button {
+        0 => b'z' as i32,
+        1 => b'x' as i32,
+        4 => b'm' as i32,
+        6 => 9,
+        9 => b'p' as i32,
+        10 => b'i' as i32,
+        11 => crate::input::UP,
+        12 => crate::input::DOWN,
+        13 => crate::input::LEFT,
+        14 => crate::input::RIGHT,
+        _ => return None,
+    })
+}
+/// The left stick as a D-pad. `held` is the axis' current direction (-1, 0
+/// or 1); a direction presses past half travel and releases below a quarter,
+/// so a resting stick does not chatter. Returns the new direction and the
+/// key events for the change.
+pub fn stick_direction(axis: u8, held: i8, value: i16) -> (i8, Vec<Event>) {
+    let (negative, positive) = match axis {
+        0 => (crate::input::LEFT, crate::input::RIGHT),
+        1 => (crate::input::UP, crate::input::DOWN),
+        _ => return (held, vec![]),
+    };
+    let value = i32::from(value);
+    let next = if value >= 16_384 {
+        1
+    } else if value <= -16_384 {
+        -1
+    } else if value.abs() < 8_192 {
+        0
+    } else {
+        held
+    };
+    let key = |direction: i8| if direction < 0 { negative } else { positive };
+    let mut events = vec![];
+    if next != held {
+        if held != 0 {
+            events.push(Event::KeyUp(key(held)));
+        }
+        if next != 0 {
+            events.push(Event::Key(key(next)));
+        }
+    }
+    (next, events)
+}
+pub const F11: i32 = 1_073_741_892;
 pub struct Platform {
     window: NonNull<c_void>,
     renderer: NonNull<c_void>,
     glyphs: Vec<Glyph>,
+    /// Open controllers by joystick instance ID.
+    controllers: Vec<(i32, NonNull<c_void>)>,
+    /// Left stick direction per axis, see `stick_direction`.
+    stick: [i8; 2],
+    pending: VecDeque<Event>,
     _main_thread: PhantomData<Rc<()>>,
     _session: Session,
 }
@@ -327,16 +429,25 @@ impl Platform {
                 SDL_DestroyWindow(window.as_ptr());
                 return Err(e);
             }
+            // Whole-pixel scaling keeps the tiles even in any window size;
+            // failure only leaves SDL's default stretching.
+            SDL_RenderSetIntegerScale(renderer.as_ptr(), 1);
             Ok(Self {
                 window,
                 renderer,
                 glyphs,
+                controllers: vec![],
+                stick: [0; 2],
+                pending: VecDeque::new(),
                 _main_thread: PhantomData,
                 _session: session,
             })
         }
     }
     pub fn poll_event(&mut self) -> Option<Event> {
+        if let Some(event) = self.pending.pop_front() {
+            return Some(event);
+        }
         let mut event = std::mem::MaybeUninit::<SdlEvent>::uninit();
         // SAFETY: SDL writes a full active event variant into correctly sized,
         // aligned storage. Only the variant selected by its type tag is read.
@@ -351,8 +462,71 @@ impl Platform {
                 0x301 => Event::KeyUp(event.key.keysym.sym),
                 // SDL_WINDOWEVENT_FOCUS_LOST: clear held input when tabbing away.
                 0x200 if event.window.event == 13 => Event::FocusLost,
+                0x650 => {
+                    let axis = event.caxis.axis;
+                    if let Some(held) = self.stick.get_mut(usize::from(axis)) {
+                        let (next, events) = stick_direction(axis, *held, event.caxis.value);
+                        *held = next;
+                        self.pending.extend(events);
+                    }
+                    self.pending.pop_front().unwrap_or(Event::Other)
+                }
+                0x651 | 0x652 => match controller_button_key(event.cbutton.button) {
+                    Some(key) if event.kind == 0x651 => Event::Key(key),
+                    Some(key) => Event::KeyUp(key),
+                    None => Event::Other,
+                },
+                // SDL reports controllers already plugged in at start-up as
+                // added too.
+                0x653 => {
+                    self.open_controller(event.cdevice.which);
+                    Event::Other
+                }
+                0x654 => {
+                    self.close_controller(event.cdevice.which);
+                    Event::FocusLost
+                }
                 _ => Event::Other,
             })
+        }
+    }
+    fn open_controller(&mut self, index: c_int) {
+        // SAFETY: SDL validates the device index; the handle is checked for
+        // null and owned by `controllers` until closed.
+        unsafe {
+            if SDL_IsGameController(index) == 0 {
+                return;
+            }
+            let Some(controller) = NonNull::new(SDL_GameControllerOpen(index)) else {
+                return;
+            };
+            let id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller.as_ptr()));
+            if self.controllers.iter().any(|&(open, _)| open == id) {
+                // Opening twice adds a reference; drop the extra one.
+                SDL_GameControllerClose(controller.as_ptr());
+            } else {
+                self.controllers.push((id, controller));
+            }
+        }
+    }
+    fn close_controller(&mut self, id: i32) {
+        self.controllers.retain(|&(open, controller)| {
+            if open == id {
+                // SAFETY: the handle was opened by `open_controller` and is
+                // closed exactly once, here or in Drop.
+                unsafe { SDL_GameControllerClose(controller.as_ptr()) };
+            }
+            open != id
+        });
+        self.stick = [0; 2];
+    }
+    /// Switches between the window and desktop-sized fullscreen.
+    pub fn toggle_fullscreen(&mut self) {
+        // SAFETY: the window is owned and alive; SDL reports failure by
+        // return value, which leaves the current mode.
+        unsafe {
+            let fullscreen = SDL_GetWindowFlags(self.window.as_ptr()) & 0x1001 == 0x1001;
+            SDL_SetWindowFullscreen(self.window.as_ptr(), if fullscreen { 0 } else { 0x1001 });
         }
     }
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Color) {
@@ -426,6 +600,9 @@ impl Drop for Platform {
     fn drop(&mut self) {
         // SAFETY: handles are private, uniquely owned, and destroyed in dependency order.
         unsafe {
+            for &(_, controller) in &self.controllers {
+                SDL_GameControllerClose(controller.as_ptr());
+            }
             SDL_DestroyRenderer(self.renderer.as_ptr());
             SDL_DestroyWindow(self.window.as_ptr());
         }
@@ -477,10 +654,106 @@ mod tests {
         assert_eq!(next_event(&mut platform), Some(Event::Quit));
     }
     #[test]
+    #[ignore = "Requires SDL video; make check uses the dummy driver"]
+    fn native_controller_events() {
+        fn next_event(platform: &mut Platform) -> Option<Event> {
+            (0..10).find_map(|_| platform.poll_event())
+        }
+        let mut platform = Platform::new().unwrap();
+        while platform.poll_event().is_some() {}
+        let mut event = SdlEvent { padding: [0; 7] };
+        event.cbutton = ControllerButtonEvent {
+            kind: 0x651,
+            timestamp: 0,
+            which: 0,
+            button: 0,
+            state: 1,
+            padding: [0; 2],
+        };
+        // SAFETY: the complete union storage is initialized, and SDL copies it.
+        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
+        assert_eq!(next_event(&mut platform), Some(Event::Key(b'z' as i32)));
+        event.kind = 0x652;
+        // SAFETY: as above.
+        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
+        assert_eq!(next_event(&mut platform), Some(Event::KeyUp(b'z' as i32)));
+        // A stick swung from right to left releases one key and presses the
+        // other, queued over two polls.
+        for value in [i16::MAX, i16::MIN] {
+            event.caxis = ControllerAxisEvent {
+                kind: 0x650,
+                timestamp: 0,
+                which: 0,
+                axis: 0,
+                padding: [0; 3],
+                value,
+                padding4: 0,
+            };
+            // SAFETY: as above.
+            assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
+        }
+        assert_eq!(
+            next_event(&mut platform),
+            Some(Event::Key(crate::input::RIGHT))
+        );
+        assert_eq!(
+            next_event(&mut platform),
+            Some(Event::KeyUp(crate::input::RIGHT))
+        );
+        assert_eq!(
+            next_event(&mut platform),
+            Some(Event::Key(crate::input::LEFT))
+        );
+        // Removing a controller that was never opened only clears held input.
+        event.cdevice = ControllerDeviceEvent {
+            kind: 0x654,
+            timestamp: 0,
+            which: 7,
+        };
+        // SAFETY: as above.
+        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
+        assert_eq!(next_event(&mut platform), Some(Event::FocusLost));
+        platform.toggle_fullscreen();
+        platform.toggle_fullscreen();
+    }
+    #[test]
+    fn controller_buttons_map_to_keys() {
+        use crate::input::{DOWN, LEFT, RIGHT, UP};
+        let key = controller_button_key;
+        assert_eq!(key(0), Some(b'z' as i32));
+        assert_eq!(key(1), Some(b'x' as i32));
+        assert_eq!(key(6), Some(9));
+        assert_eq!(
+            [key(11), key(12), key(13), key(14)],
+            [Some(UP), Some(DOWN), Some(LEFT), Some(RIGHT)]
+        );
+        // Guide and the stick clicks do nothing.
+        assert_eq!([key(5), key(7), key(8)], [None; 3]);
+    }
+    #[test]
+    fn stick_presses_and_releases_with_hysteresis() {
+        use crate::input::{LEFT, RIGHT, UP};
+        assert_eq!(stick_direction(0, 0, 12_000), (0, vec![]));
+        assert_eq!(stick_direction(0, 0, 20_000), (1, vec![Event::Key(RIGHT)]));
+        // Between a quarter and half travel the direction holds.
+        assert_eq!(stick_direction(0, 1, 12_000), (1, vec![]));
+        assert_eq!(stick_direction(0, 1, 4_000), (0, vec![Event::KeyUp(RIGHT)]));
+        assert_eq!(
+            stick_direction(0, 1, i16::MIN),
+            (-1, vec![Event::KeyUp(RIGHT), Event::Key(LEFT)])
+        );
+        assert_eq!(stick_direction(1, 0, -30_000), (-1, vec![Event::Key(UP)]));
+        assert_eq!(stick_direction(2, 0, 30_000), (0, vec![]));
+    }
+    #[test]
     fn abi_layout() {
         assert_eq!(std::mem::size_of::<SdlEvent>(), 56);
         assert_eq!(std::mem::size_of::<KeyboardEvent>(), 32);
         assert_eq!(std::mem::offset_of!(KeyboardEvent, keysym), 16);
+        assert_eq!(std::mem::size_of::<ControllerAxisEvent>(), 20);
+        assert_eq!(std::mem::offset_of!(ControllerAxisEvent, value), 16);
+        assert_eq!(std::mem::size_of::<ControllerButtonEvent>(), 16);
+        assert_eq!(std::mem::offset_of!(ControllerButtonEvent, button), 12);
         if cfg!(target_pointer_width = "64") {
             assert_eq!(std::mem::offset_of!(FtFacePrefix, glyph), 152);
             assert_eq!(std::mem::offset_of!(FtGlyphPrefix, bitmap), 152);
