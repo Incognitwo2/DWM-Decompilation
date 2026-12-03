@@ -108,10 +108,10 @@ fn effects_do_not_hold_the_text() {
 }
 
 #[test]
-fn group_spells_start_their_effect_at_the_first_opponent_standing() {
-    // `$5F:$52F0` runs for every opponent Bang hits; only the first (in slot
-    // order, skipping the fallen) starts the effect.
-    for (fallen, first) in [(None, 0), (Some(0), 1)] {
+fn group_spells_play_their_effect_at_the_last_opponent_standing() {
+    // `$5F:$52F0` restarts Bang's effect at every opponent standing, in
+    // slot order; the last start is the one that plays.
+    for (fallen, last) in [(None, 2), (Some(2), 1)] {
         let (mut g, _dir) = new_game();
         g.enter_dungeon();
         g.start_formation(&[1, 2, 3]);
@@ -135,14 +135,14 @@ fn group_spells_start_their_effect_at_the_first_opponent_standing() {
         g.planned_actions[0] = PlannedAction {
             kind: ActionKind::Skill,
             id,
-            target: 2,
+            target: 0,
         };
         g.resolve_battle_round();
         until_effect(&mut g);
         let effect = g.battle_anim.effect.unwrap();
         assert_eq!(
             Some(effect.recording as u16),
-            effect_recording(id, false, false, 3, 0, first)
+            effect_recording(id, false, false, 3, 0, last)
         );
     }
 }

@@ -56,12 +56,12 @@ class BattleEffectChecks(unittest.TestCase):
         self.assertLess(max(xs(left)), min(xs(right)))
 
 
-    def test_a_group_spell_starts_its_effect_once_at_the_first_opponent(self):
+    def test_a_group_spell_restarts_its_effect_at_each_opponent(self):
         # A full round: party slot 0 casts Bang (`$06`, all opponents) at
-        # three opponents. `$5F:$52F0` runs for each target, yet `DA80` goes
-        # to 1 once, with `DB89` on the first opponent still standing.
+        # three opponents. `$5F:$52F0` passes for every opponent standing
+        # (`$DD1B` = 0), and `$5696` sets the effect up again each time.
         from battle_rng_trace import setup, play_round
-        for fallen, first in (((), 4), ((0,), 5), ((0, 1), 6)):
+        for fallen in ((), (0,), (1,), (2,)):
             b = setup([1], [1, 1, 1])
             g, m = b.g, b.g.mem
             for base in (0xDBA3, 0xDBB3):  # HP, max HP
@@ -69,24 +69,53 @@ class BattleEffectChecks(unittest.TestCase):
                 for k in range(3):
                     hp = 0 if k in fallen else 999
                     m[base + 8 + 2 * k], m[base + 9 + 2 * k] = hp & 255, hp >> 8
+            for k in fallen:
+                m[0xDD1B + 4 + k] = 1
             m[0xDBC3], m[0xDBC4] = 200, 0  # MP
-            calls, starts = [], []
+            starts = []
 
-            def entry(g):
+            def start(g):
                 if g.rom_bank == 0x5F and m[0xDB88] == 0:
-                    calls.append(m[0xDB89])
-            g.hooks[0x52F0] = entry
-            frame = b.call
-
-            def call(bank, addr, budget=3_000_000):
-                before = m[0xDA80]
-                frame(bank, addr, budget)
-                if m[0xDA80] and not before and m[0xDB88] == 0:
                     starts.append(m[0xDB89])
-            b.call = call
-            play_round(b, {0: (0x06, first)})
-            self.assertEqual(starts, [first], fallen)
-            self.assertEqual(sorted(set(calls)), list(range(first, 7)), fallen)
+            g.hooks[0x5696] = start
+            standing = [4 + k for k in range(3) if k not in fallen]
+            play_round(b, {0: (0x06, standing[0])})
+            self.assertEqual(starts, standing, fallen)
+
+    def test_the_last_start_is_the_effect_drawn(self):
+        # Starts at opponents 4 and 5 in one frame and 6 the next draw the
+        # sprites the start at 6 alone draws (the frame timing interleaves
+        # differently), none of the start at 4's.
+        import copy
+        b = copy.deepcopy(self.recorder.bases[3])
+        g, m = b.g, b.g.mem
+
+        def sound(g):
+            g.pc = g.pop()
+            return 1
+        g.hooks[0x1B2C] = sound
+        m[0xC850] = m[0xD9EC] = 0
+        frames = []
+
+        def frame():
+            m[0xFFCB] = m[0xC850] = 0
+            b.call(0x50, 0x5E21)
+            b.call(0, 0x1424)
+            oam = bytes(m[0xC000:0xC0A0])
+            frames.append([oam[i:i + 4] for i in range(0, 160, 4) if oam[i]])
+        for group in ((4, 5), (6,)):
+            for target in group:
+                m[0xDB8A], m[0xDB88], m[0xDB89] = 0x06, 0, target
+                b.far(0x5F, 6)
+            frame()
+        while m[0xDD62] or m[0xDA80]:
+            frame()
+        def drawn(frames):
+            return {bytes(e) for entries in frames for e in entries}
+        last = drawn(entries for _, entries in self.recorder.record(0x06, 3, 0, 6)[2])
+        first = drawn(entries for _, entries in self.recorder.record(0x06, 3, 0, 4)[2])
+        self.assertEqual(drawn(frames), last)
+        self.assertFalse(drawn(frames) & first)
 
 
 if __name__ == '__main__':
