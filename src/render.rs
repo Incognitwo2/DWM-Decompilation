@@ -86,6 +86,7 @@ impl Canvas<'_> {
                 ')' => 0xa1,
                 '♂' => 0xa7,
                 '♀' => 0xa8,
+                '★' => 0xac,
                 _ => 0x64,
             };
             if x + i as i32 * 8 + 8 <= 160 {
@@ -1822,42 +1823,53 @@ impl Canvas<'_> {
         self.info_page(m);
     }
     fn arena_registration(&mut self, g: &Game) {
-        self.menu_background("ARENA");
+        let mut backdrop = g.clone();
+        backdrop.scene = Scene::Farm;
+        self.map(&backdrop);
+        // `$09:$5C53`: gold (`$6F1F`), the class page (`$74A0`, 17×9 at
+        // row 4) and the text window (`$2E07`). `$5C97` writes each row's
+        // class letter (`$5D1B`) into column 3 and a star (`$C0D8` = `$AC`)
+        // into column 1 for a cleared class; `$5CE0` right-aligns the fees
+        // (`$5D23`) to column 15. The page turns once four are cleared.
+        self.rom_window(9, 0x6f1f, LetterSheet::Shop);
+        self.menu_text(112, 8, LetterSheet::Shop, format!("{:>5}", g.gold()));
+        // `$74A0` is a plain frame around "CLASS" on each row.
+        self.window(0, 32, 17, 9);
+        let cleared = usize::from(g.story.get(0xcab4)).min(8);
+        let page = if cleared < 4 { 0 } else { 4 };
         let selected = usize::from(g.story.get(0xf780)).min(7);
-        for (row, id) in g.arena_classes().into_iter().enumerate() {
-            let y = 32 + row as i32 * 16;
-            self.ui_text(
-                16,
-                y,
-                format!(
-                    "{} CLASS {:>5}G",
-                    crate::arena::CLASS_NAMES[id],
-                    ROM_ARENA_FEES[id]
-                ),
-            );
-            if id == selected {
-                self.ui_text(8, y, ">");
+        for row in 0..4 {
+            let (id, y) = (page + row, 40 + row as i32 * 16);
+            if id < cleared {
+                self.ui_text(8, y, "★");
             }
-        }
-        self.ui_text(8, 104, format!("GOLD {:>5}G", g.gold()));
-        if g.story.get(0xf781) != 0 {
-            self.window(0, 96, 20, 6);
-            self.ui_text(
-                8,
-                104,
-                format!("ENTER {} CLASS?", crate::arena::CLASS_NAMES[selected]),
+            if id == selected {
+                self.menu_text(16, y, LetterSheet::Shop, ">");
+            }
+            self.ui_text(24, y, crate::arena::CLASS_NAMES[id]);
+            self.ui_text(40, y, "CLASS");
+            self.menu_text(
+                88,
+                y,
+                LetterSheet::Shop,
+                format!("{:>5}", ROM_ARENA_FEES[id]),
             );
-            self.ui_text(8, 112, format!("FEE {}G", ROM_ARENA_FEES[selected]));
         }
-        self.ui_text(
-            8,
-            128,
-            if g.status.is_empty() {
-                "Z CONFIRM X BACK"
-            } else {
-                &g.status
-            },
-        );
+        self.window(0, 104, 20, 5);
+        let prompt = if g.story.get(0xf781) != 0 {
+            format!(
+                "ENTER {} CLASS?\nFEE {}G",
+                crate::arena::CLASS_NAMES[selected],
+                ROM_ARENA_FEES[selected]
+            )
+        } else if g.status.is_empty() {
+            "WHICH CLASS?".into()
+        } else {
+            g.status.clone()
+        };
+        for (row, line) in prompt.lines().take(2).enumerate() {
+            self.ui_text(8, 112 + row as i32 * 16, line);
+        }
     }
     fn storage(&mut self, g: &Game) {
         self.menu_background(&format!("FARM {}/20", g.party.len() + g.reserve.len()));
@@ -2027,6 +2039,13 @@ impl Canvas<'_> {
     }
     fn breeding(&mut self, g: &Game) {
         use crate::breeding::{MENU_ITEMS, phase};
+        if matches!(
+            g.breed_phase,
+            phase::MENU | phase::PICK_FIRST | phase::PICK_SECOND | phase::PICK_EGG
+        ) {
+            self.shrine(g);
+            return;
+        }
         self.menu_background(match g.breed_phase {
             phase::PICK_EGG | phase::HATCH_OFFER | phase::TAKE_ALONG => "EGG",
             phase::MENU => "SHRINE",
@@ -2099,6 +2118,76 @@ impl Canvas<'_> {
         if let Some(page) = g.breed_pages.get(g.breed_page) {
             for (row, line) in page.lines().take(3).enumerate() {
                 self.ui_text(8, 104 + row as i32 * 12, truncate(line, 18));
+            }
+        }
+    }
+    /// The breeding shrine (menu 6, `$0A:$4BC3`) as the cartridge draws it:
+    /// the menu (`$75AB`, 9×7, labels in column 2 of rows 1, 3 and 5) and
+    /// gold (`$6F86`, laid out as `$09:$6F1F`). Choosing BREED or HATCH
+    /// dims the menu cursor (`$E9`) and opens the list (`$75F3`, 7×11 at
+    /// row 2: "WHO", a rule, four names from column 2 of rows 5-11) with
+    /// the highlighted monster's level, name and gender (`$76A7`, 11×5 at
+    /// column 9, row 8). Checked against the screens `$4BC3` draws on
+    /// `tools/sm83.py`; the info window's second row stayed blank there.
+    fn shrine(&mut self, g: &Game) {
+        use crate::breeding::{MENU_ITEMS, phase};
+        let mut backdrop = g.clone();
+        backdrop.scene = Scene::Farm;
+        self.map(&backdrop);
+        self.window(0, 0, 9, 7);
+        for (row, label) in MENU_ITEMS.iter().enumerate() {
+            self.ui_text(16, 8 + row as i32 * 16, *label);
+        }
+        self.rom_window(9, 0x6f1f, LetterSheet::Shop);
+        self.menu_text(112, 8, LetterSheet::Shop, format!("{:>5}", g.gold()));
+        if g.breed_phase == phase::MENU {
+            if g.breed_page + 1 >= g.breed_pages.len() {
+                self.ui_tile(8, 8 + g.breed_cursor as i32 * 16, ROM_WINDOW_TILES, 0x18);
+            }
+        } else {
+            let item = usize::from(g.breed_phase == phase::PICK_EGG);
+            self.ui_tile(8, 8 + item as i32 * 16, ROM_WINDOW_TILES, 0x19);
+            self.window(0, 16, 7, 11);
+            self.ui_text(16, 24, "WHO");
+            // Row 4: `$EC`, `$EB` and `$ED` join the rule to the frame.
+            for col in 0..7 {
+                let tile = match col {
+                    0 => 0x1c,
+                    6 => 0x1d,
+                    _ => 0x1b,
+                };
+                self.ui_tile(col * 8, 32, ROM_WINDOW_TILES, tile);
+            }
+            let choices = g.breed_choices();
+            let first = g.breed_cursor / 4 * 4;
+            for (row, &i) in choices.iter().enumerate().skip(first).take(4) {
+                let y = 40 + (row - first) as i32 * 16;
+                if let Some(m) = g.roster_get(i) {
+                    self.ui_text(16, y, truncate(m.display_name(), 4));
+                }
+                if row == g.breed_cursor {
+                    self.ui_tile(8, y, ROM_WINDOW_TILES, 0x18);
+                }
+            }
+            self.window(72, 64, 11, 5);
+            if let Some(m) = choices.get(g.breed_cursor).and_then(|&i| g.roster_get(i)) {
+                if !m.egg {
+                    // `$DE`: the "L" tile, then the level from column 11.
+                    self.ui_tile(80, 72, ROM_WINDOW_TILES, 0x0e);
+                    self.ui_text(88, 72, m.level.to_string());
+                }
+                let sign = match (m.egg, m.female) {
+                    (true, _) => "",
+                    (false, true) => "♀",
+                    (false, false) => "♂",
+                };
+                self.ui_text(104, 72, format!("{}{sign}", truncate(m.display_name(), 4)));
+            }
+        }
+        self.window(0, 104, 20, 5);
+        if let Some(page) = g.breed_pages.get(g.breed_page) {
+            for (row, line) in page.lines().take(2).enumerate() {
+                self.ui_text(8, 112 + row as i32 * 16, truncate(line, 18));
             }
         }
     }

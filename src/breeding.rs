@@ -42,7 +42,8 @@ pub mod phase {
 /// Native: the farm slot + 1 of the egg the shrine scenes lay or hatch
 /// (the cartridge's `CA40`/`CAC0`).
 pub const BREED_EGG_SLOT: u16 = 0xf341;
-pub const MENU_ITEMS: [&str; 3] = ["BREED", "HATCH EGG", "QUIT"];
+/// `$0A:$75AB`: the shrine menu's labels.
+pub const MENU_ITEMS: [&str; 3] = ["BREED", "HATCH", "EXIT"];
 
 /// `$04:$6FFB` (event `$60`): hatching costs (plus + 1) × 10 gold.
 pub fn hatch_fee(plus: i32) -> u32 {

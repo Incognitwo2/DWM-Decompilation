@@ -185,7 +185,9 @@ tactic. PLAN (`$441B`) walks the monsters in slot order through the
 CHARGE/MIXED/CAUTIOUS/COMMAND list (`$6F60`), passing over any that cannot
 take orders (`$5B07`), and COMMAND opens that monster's ATK/SKIL/DEF menu
 (`$4794`, `$70C9`). Field exploration uses the full 128-pixel map with a 16-pixel party
-HUD; INFO, SKIL, ITEM and OPTN open over it. Options provide SAVE, MAP, FARM and
+HUD; INFO, SKIL, ITEM and OPTN open over it. The shop, the arena reception
+(classes with a star once cleared) and the breeding shrine's menu and parent
+lists use the cartridge's window layouts. Options provide SAVE, MAP, FARM and
 BACK. Party, bag, storage, field skills and breeding use matching ROM-font
 windows. Pickup and unavailable-action notices appear in message boxes.
 
