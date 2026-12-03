@@ -129,20 +129,41 @@ impl Game {
         self.return_scene = Scene::Farm;
         self.save_game();
     }
-    /// FIGHT in the arena (`$50:$471F`, `DB73` = 2): `$4620` gives each
-    /// member command 3 in turn (`DD03`), so the tactic AI (`$57:$7129`)
-    /// picks every action and target under the member's own tactic.
-    pub fn arena_auto_round(&mut self) {
-        for i in 0..self.party.len().min(3) {
-            if self.party[i].hp == 0 {
-                continue;
-            }
-            self.planned_actions[i] = PlannedAction {
-                kind: ActionKind::Tactic,
-                id: 255,
-                target: 0,
-            };
+    /// ITEM and RUN in an arena match (`$DB73` = 2). `$50:$4FE2` refuses
+    /// items (`$F4`). `$571E` asks "Give up the battle?" (page 2 line 5,
+    /// YES/NO window `$7213` with the cursor on NO) in the arena hall,
+    /// room `$5D`, and anywhere else refuses with `$F5`. Returns whether
+    /// the command was handled here.
+    pub fn arena_command(&mut self) -> bool {
+        if !self.arena_battle() || self.resolving_round {
+            return false;
         }
-        self.resolve_battle_round();
+        let refusal = match self.menu_choice {
+            2 => 0xf4,
+            3 if self.rom_room == Some(0x5d) => {
+                self.give_up = Some(false);
+                return true;
+            }
+            3 => 0xf5,
+            _ => return false,
+        };
+        self.battle_message = crate::battle::rom_text(refusal, "", "", "");
+        self.scene = Scene::Message;
+        self.return_scene = Scene::Battle;
+        true
+    }
+    /// `$50:$583B`: YES prints page 2 line 6 with the master's name
+    /// (`$CA42`), plays `$6D` and ends the match as a withdrawal; NO or B
+    /// return to the grid on FIGHT (`$5895`).
+    pub fn answer_give_up(&mut self, yes: bool) {
+        self.give_up = None;
+        if !yes {
+            self.menu_choice = 0;
+            return;
+        }
+        self.play_sound(0x6d);
+        let text = crate::battle::fill_text(BATTLE_TEXT_2[6], &self.hero_text("{HERO}"), "", "");
+        self.finish_arena_match(false, &mut String::new());
+        self.battle_message = text;
     }
 }

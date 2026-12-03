@@ -1449,12 +1449,19 @@ impl Canvas<'_> {
     }
     fn battle(&mut self, g: &Game) {
         self.battle_background(g);
-        if g.arena_battle() {
+        // `$50:$5772`: the question in window `$2E07` and YES/NO (`$7213`,
+        // column 14, row 8; cursor in column 15).
+        if let Some(yes) = g.give_up {
             self.window(0, 104, 20, 5);
-            self.ui_text(16, 112, "FIGHT");
-            self.ui_text(88, 112, "GIVE UP");
-            self.ui_text(if g.menu_choice == 3 { 80 } else { 8 }, 112, ">");
-            self.ui_text(8, 128, "ACT ON THEIR OWN");
+            self.ui_text(
+                8,
+                112,
+                crate::battle::fill_text(crate::data::BATTLE_TEXT_2[5], "", "", ""),
+            );
+            self.window(112, 64, 6, 5);
+            self.ui_text(128, 72, "YES");
+            self.ui_text(128, 88, "NO");
+            self.ui_text(120, if yes { 72 } else { 88 }, ">");
             return;
         }
         self.window(0, 104, 14, 5);
@@ -1524,10 +1531,13 @@ impl Canvas<'_> {
                 // `$50:$6F60`: 11x9 at tile row 9, from text `$0B00`, with
                 // the monster's name beside it.
                 self.window(0, 72, 11, 9);
-                for (row, label) in ["CHARGE", "MIXED", "CAUTIOUS", "COMMAND"]
-                    .iter()
-                    .enumerate()
-                {
+                // In an arena match `$4550` redraws COMMAND as NO SP SK.
+                let last = if g.arena_battle() {
+                    "NO SP SK"
+                } else {
+                    "COMMAND"
+                };
+                for (row, label) in ["CHARGE", "MIXED", "CAUTIOUS", last].iter().enumerate() {
                     let y = 80 + row as i32 * 16;
                     self.ui_text(16, y, *label);
                     if menu.cursor == row {

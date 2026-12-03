@@ -17,11 +17,13 @@ A, B = 0x01, 0x02
 
 
 class Menu:
-    def __init__(self):
+    def __init__(self, arena=False):
         sys.path.insert(0, str(ROOT / 'tools'))
         from battle_rng_trace import setup
         self.b = setup([1, 2, 3], [5])
         self.m = self.b.g.mem
+        # `$DB73` = 2: an arena match.
+        self.m[0xDB73] = 2 if arena else 0
         self.m[0xD9EC] = 3
         self.b.call(0x50, 0x5F2F)
         for _ in range(40):
@@ -113,6 +115,15 @@ class BattleMenuTests(unittest.TestCase):
         menu.press(A)
         s = menu.state()
         self.assertEqual((s['action'], s['ready'][0], s['slot']), (0x8D, 1, 1))
+
+    def test_the_arena_keeps_the_grid_and_relabels_command(self):
+        for arena, row in ((False, '96908b8b918f95e0'), (True, '8f90e0d6e3e0d698')):
+            menu = Menu(arena)
+            menu.m[0xC8DA] = 1
+            menu.press(A)
+            self.assertEqual(menu.state()['plan'], 4, 'PLAN opens the tactic list')
+            # Tile row 16 of the list: COMMAND, or `$4567` (NO SP SK).
+            self.assertEqual(bytes(menu.m[0xC702:0xC70A]).hex(), row)
 
 
 if __name__ == '__main__':

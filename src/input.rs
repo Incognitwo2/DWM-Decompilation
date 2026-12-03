@@ -501,19 +501,13 @@ impl Game {
                 return;
             }
             Scene::Battle => {
-                if self.arena_battle() {
-                    if key == 27 || key == 120 {
-                        self.menu_choice = 3;
-                    } else if up(key) || down(key) || matches!(key, LEFT | RIGHT | 97 | 100) {
-                        self.menu_choice ^= 3;
+                if let Some(yes) = self.give_up {
+                    if up(key) || down(key) {
+                        self.give_up = Some(!yes);
                     } else if confirm(key) {
-                        if self.menu_choice == 3 {
-                            let mut text = String::new();
-                            self.finish_arena_match(false, &mut text);
-                            self.battle_message = text;
-                        } else {
-                            self.arena_auto_round();
-                        }
+                        self.answer_give_up(yes);
+                    } else if cancel(key) {
+                        self.answer_give_up(false);
                     }
                     return;
                 }
@@ -549,6 +543,7 @@ impl Game {
                 }
                 if key == b'i' as i32
                     && self.tactic_menu.is_none()
+                    && !self.arena_battle()
                     && !self.in_skill_menu
                     && !self.in_target_menu
                 {
@@ -645,7 +640,11 @@ impl Game {
                     match self.menu_choice {
                         0 if !self.resolving_round => self.fight_round(),
                         1 if !self.resolving_round => self.open_plan(),
-                        _ => self.choose_battle(),
+                        _ => {
+                            if !self.arena_command() {
+                                self.choose_battle();
+                            }
+                        }
                     }
                 }
                 return;

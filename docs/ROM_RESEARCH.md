@@ -1566,13 +1566,19 @@ Outside the arena, `$20` instead uses `DA02` and `DA03/05/07` for authored teams
 this distinction is required for Reflection's two Servants. Arena victory and
 withdrawal return to the original room events, which award rank flags/unlock
 counters. Arena matches give no experience or recruitment. In the arena
-(`DB73` = 2) the battle offers only the tactic window: `$50:$4550` redraws
-its COMMAND row, and choosing it (`$471F`) gives each member command 3 in
-`DD03` (`$4620`), which the action AI turns into an attack (`$57:$6F9A`); the
-other rows store the tactic (`$473D`) and let the AI choose. The port's arena
-FIGHT plans every member as tactic-driven, so the same AI acts under each
-member's current tactic (COMMAND attacks); picking a tactic in the arena
-window itself is not ported.
+(`DB73` = 2) the battle keeps the whole command grid (checked by driving
+`$50:$5F2F` with `DB73` = 2; `$C86C` in the grid code is the link flag, not
+the arena). FIGHT and PLAN behave as elsewhere, except that `$4550` redraws
+the tactic list's COMMAND row as NO SP SK and `$5C2F` sends it to `$4620`:
+the member is stored with tactic 3 (`DD03`), which the action AI turns into
+an attack (`$57:$6F9A`), and no order menu opens. ITEM prints `$F4` "Can't
+use items in this battle!" (`$4FE2`). RUN (`$571E`) prints `$F5` unless the
+room (`$D8D3`) is the arena hall `$5D`, where `$5772` asks page 2 line 5,
+"Give up the battle?", in window `$2E07` with YES/NO (`$7213`, the cursor
+`$C1D5` on NO). YES (`$583B`) prints line 6, "{0}s gives up the battle!"
+with the master's name (`$CA42`), plays `$6D` and ends the battle as an
+escape (`$5808`); NO or B return to the grid on FIGHT (`$5895`). The port
+follows all of this (`src/arena.rs`: `arena_command`, `answer_give_up`).
 
 `tests/test_rom_arena.py` compares all 30 arena/finals team selections against
 unmodified `$04:$5D5B`. Native route tests cover all eight rank event chains,

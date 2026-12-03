@@ -151,8 +151,23 @@ fn give_up_keeps_gold_and_items_and_returns_to_reception() {
     let (mut g, _dir) = registered_class(0);
     g.set_gold(123);
     g.bag = vec![1, 2, 19];
-    g.handle_key(27);
+    // RUN asks first, on NO (`$50:$5772`); NO returns to FIGHT.
+    assert_eq!(g.rom_room, Some(0x5d));
+    g.menu_choice = 3;
     g.handle_key(13);
+    assert_eq!(g.give_up, Some(false));
+    g.handle_key(13);
+    assert_eq!((g.give_up, g.menu_choice), (None, 0));
+    assert!(g.arena_battle());
+    g.menu_choice = 3;
+    g.handle_key(13);
+    g.handle_key(dwm_port::input::UP);
+    g.handle_key(13);
+    assert!(
+        g.battle_message.ends_with("S GIVES UP THE BATTLE!"),
+        "{}",
+        g.battle_message
+    );
     assert!(!g.arena_battle());
     assert_eq!(g.rom_room, Some(6));
     assert_eq!(g.gold(), 123);
@@ -829,4 +844,33 @@ fn arena_members_act_by_their_own_tactics() {
     };
     assert!(!spent(dwm_port::combat_rules::TACTIC_COMMAND as u8));
     assert!(spent(0));
+}
+
+#[test]
+fn arena_matches_refuse_items_and_plan_has_no_orders() {
+    use dwm_port::{combat_rules::TACTIC_COMMAND, input::DOWN};
+    let (mut g, _dir) = registered_class(0);
+    // `$50:$4FE2`: items are refused with `$F4`.
+    g.menu_choice = 2;
+    g.handle_key(13);
+    assert_eq!(g.scene, Scene::Message);
+    assert_eq!(g.battle_message, "CAN'T USE ITEMS IN THIS BATTLE!");
+    dismiss(&mut g);
+    assert_eq!(g.scene, Scene::Battle);
+    // Outside the arena hall RUN is refused with `$F5`.
+    g.rom_room = Some(6);
+    g.menu_choice = 3;
+    g.handle_key(13);
+    assert_eq!(g.give_up, None);
+    assert_eq!(g.battle_message, "CAN'T RUN FROM THIS BATTLE!");
+    dismiss(&mut g);
+    // PLAN's last row (NO SP SK, `$4550`) is stored as a tactic (`$5C2F`).
+    g.menu_choice = 1;
+    g.handle_key(13);
+    for _ in 0..3 {
+        g.handle_key(DOWN);
+    }
+    g.handle_key(13);
+    assert_ne!(g.tactic_menu.map(|m| m.orders), Some(true));
+    assert_eq!(g.party[0].tactic, TACTIC_COMMAND as u8);
 }

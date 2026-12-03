@@ -633,6 +633,9 @@ pub struct Game {
     pub field_caster: Option<usize>,
     /// PLAN's windows (`$50:$441B`), when open.
     pub tactic_menu: Option<TacticMenu>,
+    /// The arena's "Give up the battle?" (`$50:$5772`), `Some(yes)` while
+    /// asked (cursor `$C1D5`).
+    pub give_up: Option<bool>,
     pub dungeon_depth: i32,
     pub enemy_id: usize,
     pub boss_encounter: bool,
@@ -748,6 +751,7 @@ impl Default for Game {
             in_target_menu: false,
             field_caster: None,
             tactic_menu: None,
+            give_up: None,
             dungeon_depth: 1,
             enemy_id: 2,
             boss_encounter: false,

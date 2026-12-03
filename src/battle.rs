@@ -2393,7 +2393,9 @@ impl Game {
         }
         self.story.set(0xd9fe + k as u16, tactic.min(3));
         self.set_tactic(k, tactic);
-        if tactic == rules::TACTIC_COMMAND as u8 {
+        // In an arena match the row reads NO SP SK (`$4550`) and `$5C2F`
+        // stores it like any other tactic: the monster attacks.
+        if tactic == rules::TACTIC_COMMAND as u8 && !self.arena_battle() {
             self.tactic_menu = Some(TacticMenu {
                 orders: true,
                 cursor: 0,

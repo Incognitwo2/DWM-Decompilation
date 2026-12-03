@@ -101,8 +101,9 @@ scrolls eight pixels per tick when Terry crosses a field-screen edge.
 
 Arena reception now registers classes G through S, charges the original fees,
 and runs three matches per class against the original three-monster teams.
-FIGHT lets the party act automatically; GIVE UP withdraws. Items and individual
-skill commands are unavailable in tournaments. Defeat returns to reception and
+Matches use the normal command grid: FIGHT and PLAN work as in any battle,
+except that PLAN's COMMAND row reads NO SP SK and simply attacks; ITEM is
+refused, and RUN asks "Give up the battle?" before withdrawing. Defeat returns to reception and
 restores the roster without the dungeon's gold/item penalties. Victories resume
 the original events that open gates and summon Terry to the King.
 The Anger egg/BattleRex quest and Reflection's bodyguards, Terry and Dhuran
@@ -249,7 +250,7 @@ See [Rust migration notes](docs/RUST_MIGRATION.md) for validation and architectu
   act on its own; COMMAND asks for ATK, SKIL or DEF. Escape/X steps back to the
   previous monster, and from the first one to the grid.
 - Arena: talk across the receptionist’s counter, choose a class, then confirm
-  its fee. During matches, confirm FIGHT for an automatic round or select GIVE UP.
+  its fee. During matches, RUN gives up after a YES/NO question.
 - P: open the party screen; select a monster to make it active in battle.
 - R in legacy/sandbox journeys at the farm: store/take monsters; selecting a farm monster with a full party swaps it with the active monster.
 - I: open the 20-slot bag in the field or battle; D discards the selected item.
