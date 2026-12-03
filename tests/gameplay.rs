@@ -1054,6 +1054,37 @@ fn battle_hits_blink_foes_and_shake_party_before_text_advances() {
     assert_eq!(g.scene, Scene::Battle);
     assert!(g.battle_anim.queue.is_empty() && !g.battle_anim.busy());
 }
+#[test]
+fn items_the_hero_throws_at_an_opponent_play_their_effect() {
+    use dwm_port::battle_anim::{HitAnimation, effect_recording};
+    // `$5F:$5630` with the hero (`$10`) and skill `item + $AF`: thrown meat
+    // and staffs start `$56ED[skill]`, an item on the party starts nothing.
+    for (item, target, effect) in [(19, 4, true), (24, 0, true), (1, 0, false)] {
+        let (mut g, _dir) = new_game();
+        g.enter_dungeon();
+        g.start_battle(Some(2), false);
+        g.party[0].hp = 999;
+        g.party[0].stats.hp = 999;
+        // No surprise round: both sides act.
+        g.first_round = 2;
+        g.bag = vec![item];
+        g.return_scene = Scene::Battle;
+        g.use_field_item(0, target);
+        assert!(g.last_round_order.contains(&3), "item {item}: no hero turn");
+        let effects: Vec<_> = g
+            .battle_anim
+            .queue
+            .iter()
+            .filter_map(|hit| match hit.kind {
+                HitAnimation::Effect(recording) => Some(recording),
+                _ => None,
+            })
+            .collect();
+        let count = g.opponent_count();
+        let expected = effect_recording(0xaf + item, false, false, count, 0, 0).unwrap();
+        assert_eq!(effects.contains(&expected), effect, "{item}: {effects:?}");
+    }
+}
 fn dismiss_with_ticks(g: &mut Game) {
     for _ in 0..2000 {
         if g.scene != Scene::Message {

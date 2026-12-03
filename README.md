@@ -609,8 +609,9 @@ target's blink and do not hold the text. Hits play the ROM's hit sound
 before blinking or shaking, and the miss, dodge, no-effect, illusion and
 collapse lines play their sounds when their page appears. A battle ends as
 `$52:$7743` does: music 2, then the victory jingle (`$69`) or the wipe-out
-one (`$4F`), when the line that ends it is shown. Items the hero throws have
-no effect sprites yet.
+one (`$4F`), when the line that ends it is shown. Meat and staffs the hero
+throws at an opponent play the effect of skill `item + $AF` (`$5F:$5630`);
+items used on the party start none.
 
 Physical attacks use each skill's accuracy/evasion flags. Ordinary evasion uses
 current target AGL: 2/256 below 32, 8/256 below 448, and 43/256 above that.

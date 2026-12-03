@@ -2429,6 +2429,22 @@ impl Game {
     /// MIXED or CAUTIOUS act on their own; under COMMAND `$57:$6F9E` attacks.
     /// Orders already given this round are kept (a native allowance: the ROM
     /// asks for ITEM before any monster).
+    /// The opponent slot a battle item is thrown at, if any: a staff's
+    /// target is an opponent slot, a `$31` item's an opponent as `4 + slot`.
+    fn hero_item_opponent(&self, id: usize, target: usize) -> Option<usize> {
+        let slot = if is_battle_staff(id) {
+            if target < self.opponent_count() {
+                target
+            } else {
+                self.current_opponent()
+            }
+        } else if target >= 4 && crate::join_score::either_side(id) {
+            target - 4
+        } else {
+            return None;
+        };
+        (slot < self.opponent_count()).then_some(slot)
+    }
     pub fn submit_hero_item(&mut self, id: usize, target: usize) {
         self.hero_action = PlannedAction {
             kind: ActionKind::Item,
@@ -2965,12 +2981,17 @@ impl Game {
                 let action = std::mem::take(&mut self.hero_action);
                 let (party_hp, foe_hp) = self.battle_hp_snapshot();
                 self.battle_message.clear();
-                if let Some(slot) = self.bag.iter().position(|&id| id == action.id) {
+                let foe = self.hero_item_opponent(action.id, action.target);
+                let used = self.bag.iter().position(|&id| id == action.id);
+                if let Some(slot) = used {
                     self.use_field_item(slot, action.target);
                 } else {
                     self.battle_message = "THAT ITEM IS NO LONGER IN THE BAG.".into();
                 }
                 self.queue_hit_animations(None, false, summary.len(), &party_hp, &foe_hp);
+                if let Some(slot) = foe.filter(|_| used.is_some()) {
+                    self.queue_hero_item_effect(action.id, slot, summary.len());
+                }
                 summary.push_str(&self.battle_message);
                 summary.push(' ');
             } else if actor >= 4 {

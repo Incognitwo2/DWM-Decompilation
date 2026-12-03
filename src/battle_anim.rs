@@ -575,6 +575,21 @@ impl Game {
             }
         }
     }
+    /// The hero's item turn (actor `$10`): `$53:$453C` runs it with skill
+    /// `item + $AF` (`$52:$73A1` copies `DB77`/`DB78` to `DB89`/`DB8A`), and
+    /// `$5F:$5630` starts the party-on-opponent effect `$56ED[skill]` when the
+    /// target is an opponent (none on the party). The recordings are a party
+    /// monster's: the hero's run shows the same sprites, a few frames one
+    /// frame earlier or later.
+    pub(crate) fn queue_hero_item_effect(&mut self, item: usize, slot: usize, offset: usize) {
+        let count = self.opponent_count();
+        if let Some(recording) = effect_recording(0xaf + item, false, false, count, 0, slot) {
+            self.battle_anim.queue.push(QueuedHit {
+                offset,
+                kind: HitAnimation::Effect(recording),
+            });
+        }
+    }
     /// The recorded effect for the action just taken. A party caster's
     /// `DB89` is the opponent it ended on; an opponent's own-side skill lands
     /// on the first opponent it healed, or on itself.
