@@ -591,22 +591,23 @@ impl Game {
         }
     }
     /// The recorded effect for the action just taken. A party caster's
-    /// `DB89` is the opponent it ended on; an opponent's own-side skill lands
-    /// on the first opponent it healed, or on itself.
+    /// `DB89` is its target; a group spell (`$x2`) calls `$5F:$52F0` once per
+    /// opponent but only the first, the first one standing in slot order,
+    /// starts the effect. An opponent's own-side skill lands on the first
+    /// opponent it healed, or on itself.
     fn spell_effect(&self, skill: usize, enemy: bool, foes_before: &[i32]) -> Option<u16> {
-        let on_opponents = crate::data::SKILLS
-            .get(skill)
-            .is_some_and(|s| s.target_mode >> 4 == 1);
+        let mode = crate::data::SKILLS.get(skill).map_or(0, |s| s.target_mode);
+        let on_opponents = mode >> 4 == 1;
         let count = self.opponent_count();
         if !enemy {
-            return effect_recording(
-                skill,
-                false,
-                !on_opponents,
-                count,
-                0,
-                self.current_opponent(),
-            );
+            let target = if on_opponents && mode & 0x0f == 2 {
+                (0..count)
+                    .find(|&slot| foes_before.get(slot).is_some_and(|&hp| hp > 0))
+                    .unwrap_or(0)
+            } else {
+                self.current_opponent()
+            };
+            return effect_recording(skill, false, !on_opponents, count, 0, target);
         }
         let caster = self.current_opponent();
         let target = (0..count)

@@ -56,5 +56,38 @@ class BattleEffectChecks(unittest.TestCase):
         self.assertLess(max(xs(left)), min(xs(right)))
 
 
+    def test_a_group_spell_starts_its_effect_once_at_the_first_opponent(self):
+        # A full round: party slot 0 casts Bang (`$06`, all opponents) at
+        # three opponents. `$5F:$52F0` runs for each target, yet `DA80` goes
+        # to 1 once, with `DB89` on the first opponent still standing.
+        from battle_rng_trace import setup, play_round
+        for fallen, first in (((), 4), ((0,), 5), ((0, 1), 6)):
+            b = setup([1], [1, 1, 1])
+            g, m = b.g, b.g.mem
+            for base in (0xDBA3, 0xDBB3):  # HP, max HP
+                m[base], m[base + 1] = 0xE7, 0x03
+                for k in range(3):
+                    hp = 0 if k in fallen else 999
+                    m[base + 8 + 2 * k], m[base + 9 + 2 * k] = hp & 255, hp >> 8
+            m[0xDBC3], m[0xDBC4] = 200, 0  # MP
+            calls, starts = [], []
+
+            def entry(g):
+                if g.rom_bank == 0x5F and m[0xDB88] == 0:
+                    calls.append(m[0xDB89])
+            g.hooks[0x52F0] = entry
+            frame = b.call
+
+            def call(bank, addr, budget=3_000_000):
+                before = m[0xDA80]
+                frame(bank, addr, budget)
+                if m[0xDA80] and not before and m[0xDB88] == 0:
+                    starts.append(m[0xDB89])
+            b.call = call
+            play_round(b, {0: (0x06, first)})
+            self.assertEqual(starts, [first], fallen)
+            self.assertEqual(sorted(set(calls)), list(range(first, 7)), fallen)
+
+
 if __name__ == '__main__':
     unittest.main()
