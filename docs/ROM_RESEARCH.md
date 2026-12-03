@@ -174,9 +174,37 @@ Indexed stream `$2E:0` supplies 48 UI tiles: window `$FA–$FF` correspond to
 sheet offsets 42–47; horizontal edges `$EE/$EF` correspond to offsets 30/31.
 The native window painter places those pieces on an 8-pixel grid. ROM layout
 streams `$07:$704D` and `$50:$6ED2` provided the field and battle command-box
-structure: INFO/ITEM above SKIL/OPTN, FIGHT/ITEM above PLAN/RUN. The native
-SKIL action remains at PLAN's position and is labeled accordingly. Full
-original PLAN/ATK/SKIL/DEF semantics are not claimed.
+structure: INFO/ITEM above SKIL/OPTN, FIGHT/ITEM above PLAN/RUN.
+
+**Battle command grid** (`$50:$4017`, state `$D9F4`; grid input `$4114`,
+cursor `$C8DA`; dispatch `$4207`). Checked by driving the menu on
+`tools/sm83.py` (a three-monster party, A on each command):
+- FIGHT (cursor 0, `$43C8`): `$43D0` sets `$DD13` = 1 for every monster
+  `$2FA5` passes and the round starts with `$C8DA` = `$80`. Each acts on its
+  stored tactic (`$DD03`); COMMAND (3) attacks (`$57:$6F9A`).
+- PLAN (cursor 1, `$441B`): `$4162` opens the tactic list (`$44B0`,
+  `$D9F5` = 3, `$C8DB` = `$81`) on the first monster `$5B07` accepts; with
+  none it prints page 2 line 0, "No monsters that can give commands!"
+  (`$41B9`). `$5B07` refuses a monster that cannot act (`$2F76`), is
+  confused, airborne (`$DB06 & $0C`) or held by `$DB07 & $F0`; the list skips
+  those, and `$46C6` lets them act on their own. A tactic (`$45F5`) is stored
+  in `$DD03` and, unless COMMAND, in `$C876` (`$473D`), and the list moves to
+  the next slot; after the last the round starts. The cursor opens on the
+  slot's last pick this battle (`$D9FE`-`$DA00`, cleared by `$51:$42AE`), not
+  on the stored tactic. B (`$4581`) returns to the previous monster given
+  orders (dropping them) or, from the first, to the grid (`$45D6`). The
+  scope window (`$444F`/`$446E`, `$6F1A`) has no entry outside the arena's
+  `$4550` path: no state reaches `$D9F5` = 2 from the grid.
+- COMMAND (`$471F`, `$C8DA` = 4 → `$4794`): the monster's name (`$6F49`) and
+  ATK/SKIL/DEF (`$70C9`, cursor `$C8DE`, starting on ATK). ATK orders Attack
+  (`$DCEC` = `$3A`, the chosen opponent), DEF Defence (`$8D`), SKIL the skill
+  list (`$7113`), or the no-skill message and back. A confirmed order
+  (`$4EB2`) and B (`$48B7`) both return to the tactic list with `$C8DA` =
+  `$81`: the next monster after an order, the same one (on COMMAND) after B.
+- ITEM (cursor 2, `$4FBB`) leaves `$C8DA` = `$82`; RUN is cursor 3 (`$5712`).
+
+Window labels in `$70C9` and `$7113` are tiles the menu loads at run time;
+the port draws ATK, SKIL and DEF in the shared font.
 
 Native field menus preserve the underlying exploration scene and route into
 existing party/item/skill screens. SAVE from the menu retains dungeon location;
@@ -288,10 +316,12 @@ LifeSong (`$DB06` bit 2, `$DB07` bit 4) skips the menu with `$DD13` = 2
 (`$4EC9`), so it draws nothing in the command phase.
 
 **Disobedience by tactic.** `$6EF1` → `$6EF4` marks a disobedient monster
-with `$DD03` bit 6 (`$6F11`). Both menu exits set `$C8DA` = `$81` before the
-round (`$50:$48BB` FIGHT, `$4EB2` COMMAND), which `$6EDB` copies to `$DD72`,
-so under every tactic `$6F13` goes on to `$6F1F`: a free monster shows `$B4`
-and takes `$7F5F`'s own action in the command phase. That action also rolls
+with `$DD03` bit 6 (`$6F11`). Outside link play `$DD72` is the grid's
+`$C8DA` (`$57:$6EC7`). After PLAN it is `$81` (`$4162`; `$50:$48BB` and
+`$4EB2` restore it after the order menu), so under every tactic `$6F13` goes
+on to `$6F1F`: a free monster shows `$B4` and takes `$7F5F`'s own action in
+the command phase. After FIGHT (`$80`) or ITEM (`$82`) `$6F18` sends it to the
+action AI (`$7129`) instead, without a message, its order dropped (`$6EF4`). That action also rolls
 the tendencies and keys the turn: Defence gets `+$600`. Only the ordered
 group's tendency in the roll differs by tactic (`$78D4`). An actor held by
 `$DB02 & $DC`, `$DB05 & $1F`, `$DB06` bit 2 or `$DB07 & $D0` falls through

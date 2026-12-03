@@ -2262,34 +2262,117 @@ impl Game {
             },
         }
     }
-    /// The scope window (`$50:$6F1A`) only matters with two or more
-    /// monsters still to give orders to.
-    pub fn tactic_scope_open(&self) -> bool {
-        (0..self.party.len())
-            .filter(|&k| self.party[k].hp > 0 && self.round_acted & (1 << k) == 0)
-            .count()
-            > 1
+    /// `$50:$5B07`: a monster PLAN passes over, one that cannot act
+    /// (`$2F76`), is confused, airborne (`$DB06 & $0C`) or held by `$DB07`'s
+    /// high bits. It acts on its own when the round starts (`$46C6`).
+    pub fn plan_skips(&self, k: usize) -> bool {
+        let who = Who::Party(k);
+        let s = self.rom_state_bytes(who);
+        !self.rom_free(who)
+            || self.party[k].ailments.has(Ailments::CONFUSED)
+            || s[4] & 0x0c != 0
+            || s[5] & 0xf0 != 0
     }
-    /// `$50:$4507`-`$4523`: the tactic list opens on the active monster's
-    /// tactic.
-    pub fn tactic_cursor(&self) -> usize {
-        self.party
-            .get(self.active_index)
-            .map_or(0, |m| usize::from(m.tactic.min(3)))
+    /// `$D9FE`-`$DA00`: the tactic list's cursor for each slot, kept for
+    /// the battle (`$50:$4507`-`$4523`, stored by `$4602`; cleared when the
+    /// battle loads, `$51:$42AE`).
+    pub fn plan_cursor(&self, k: usize) -> usize {
+        usize::from(self.story.get(0xd9fe + k as u16).min(3))
     }
-    /// FIGHT (`$50:$444F`): the scope window, or straight to the tactic list.
-    pub fn open_tactic_menu(&mut self) {
-        self.tactic_menu = Some(if self.tactic_scope_open() {
-            TacticMenu {
-                each: None,
-                cursor: usize::from(self.tactic_each),
+    /// The monsters the menu gives orders to (the guest is the AI's).
+    fn orderable(&self) -> Vec<usize> {
+        let guest = self.guest_index();
+        (0..self.party.len().min(3))
+            .filter(|&k| Some(k) != guest && self.party[k].hp > 0)
+            .collect()
+    }
+    /// FIGHT (`$50:$43C8`): every monster acts on its own tactic at once,
+    /// COMMAND ones attacking (`$57:$6F9A`). `$C8DA` stays `$80`.
+    pub fn fight_round(&mut self) {
+        self.story.set(0xc8da, 0x80);
+        self.tactic_menu = None;
+        for k in self.orderable() {
+            if self.round_acted & (1 << k) == 0 {
+                self.planned_actions[k] = PlannedAction {
+                    kind: ActionKind::Tactic,
+                    id: 255,
+                    target: 0,
+                };
+                self.round_acted |= 1 << k;
             }
-        } else {
-            TacticMenu {
-                each: Some(true),
-                cursor: self.tactic_cursor(),
+        }
+        self.resolve_battle_round();
+    }
+    /// PLAN (`$50:$4162`): the tactic list of the first monster that can
+    /// take orders, or "No monsters that can give commands!" (page 2 line
+    /// 0, `$41B9`) when there is none.
+    pub fn open_plan(&mut self) {
+        let ready = self.orderable();
+        if ready.iter().all(|&k| self.plan_skips(k)) {
+            self.battle_message = fill_text(BATTLE_TEXT_2[0], "", "", "");
+            self.return_scene = Scene::Battle;
+            self.scene = Scene::Message;
+            return;
+        }
+        self.story.set(0xc8da, 0x81);
+        self.plan_next();
+    }
+    /// `$50:$44B0`/`$453C`: on to the next monster without orders; those
+    /// PLAN passes over act on their own. The round starts after the last
+    /// (`$46C6`).
+    fn plan_next(&mut self) {
+        self.tactic_menu = None;
+        for k in self.orderable() {
+            if self.round_acted & (1 << k) != 0 {
+                continue;
             }
+            if self.plan_skips(k) {
+                self.planned_actions[k] = PlannedAction {
+                    kind: ActionKind::Tactic,
+                    id: 255,
+                    target: 0,
+                };
+                self.round_acted |= 1 << k;
+                continue;
+            }
+            self.active_index = k;
+            self.menu_choice = 0;
+            self.tactic_menu = Some(TacticMenu {
+                orders: false,
+                cursor: self.plan_cursor(k),
+            });
+            self.save_game();
+            return;
+        }
+        self.resolve_battle_round();
+    }
+    /// B in the tactic list (`$50:$4581`): back to the previous monster
+    /// given orders, or from the first one to the command grid (`$45D6`),
+    /// dropping every order.
+    pub fn plan_back(&mut self) {
+        let previous = self.orderable().into_iter().rfind(|&k| {
+            k < self.active_index && !self.plan_skips(k) && self.round_acted & (1 << k) != 0
         });
+        match previous {
+            Some(k) => {
+                self.round_acted &= !(1 << k);
+                self.planned_actions[k] = PlannedAction::default();
+                self.active_index = k;
+                self.tactic_menu = Some(TacticMenu {
+                    orders: false,
+                    cursor: self.plan_cursor(k),
+                });
+            }
+            None => {
+                for k in self.orderable() {
+                    self.round_acted &= !(1 << k);
+                    self.planned_actions[k] = PlannedAction::default();
+                }
+                self.tactic_menu = None;
+                self.story.set(0xc8da, 0);
+                self.menu_choice = 1;
+            }
+        }
     }
     /// Sets the active monster's tactic (`$50:$462F`; `$473D` remembers any
     /// but COMMAND in `$C876`).
@@ -2300,36 +2383,43 @@ impl Game {
             m.last_plan = m.tactic;
         }
     }
-    /// `$50:$4614`/`$466D`: a tactic chosen in the FIGHT window. COMMAND
-    /// leaves the active monster to the order menu; the others act on their
-    /// own, for the active monster alone or every monster yet to act.
-    pub fn choose_tactic(&mut self, tactic: u8, every: bool) {
-        self.tactic_menu = None;
-        let actors: Vec<usize> = if every {
-            (0..self.party.len())
-                .filter(|&k| self.party[k].hp > 0 && self.round_acted & (1 << k) == 0)
-                .collect()
-        } else {
-            vec![self.active_index]
-        };
-        for &k in &actors {
-            self.set_tactic(k, tactic);
-        }
-        if tactic == rules::TACTIC_COMMAND as u8 {
-            self.choose_battle();
+    /// A tactic chosen in PLAN's list (`$50:$45F5`): CHARGE, MIXED and
+    /// CAUTIOUS let the monster act on its own and move to the next one;
+    /// COMMAND (`$471F`) opens its order menu on ATK.
+    pub fn choose_tactic(&mut self, tactic: u8) {
+        let k = self.active_index;
+        if k >= self.party.len() {
             return;
         }
-        let tactic_action = PlannedAction {
+        self.story.set(0xd9fe + k as u16, tactic.min(3));
+        self.set_tactic(k, tactic);
+        if tactic == rules::TACTIC_COMMAND as u8 {
+            self.tactic_menu = Some(TacticMenu {
+                orders: true,
+                cursor: 0,
+            });
+            return;
+        }
+        self.submit_battle_action(PlannedAction {
             kind: ActionKind::Tactic,
             id: 255,
             target: 0,
-        };
-        for k in actors {
-            if self.scene != Scene::Battle || self.resolving_round {
-                break;
+        });
+    }
+    /// The order menu (`$50:$485E`): ATK attacks (choosing the opponent
+    /// when there are several), SKIL opens the skill list and DEF guards
+    /// with Defence (`$8D`). B returns to the tactic list on COMMAND.
+    pub fn choose_order(&mut self, order: usize) {
+        match order {
+            0 | 1 => {
+                self.menu_choice = order;
+                self.choose_battle();
             }
-            self.active_index = k;
-            self.submit_battle_action(tactic_action);
+            _ => self.submit_battle_action(PlannedAction {
+                kind: ActionKind::Skill,
+                id: 0x8d,
+                target: self.active_index,
+            }),
         }
     }
     /// ITEM (`$50:$4FBB`): the hero uses `id` in its own turn (slot 3), and
@@ -2343,6 +2433,8 @@ impl Game {
             id,
             target,
         };
+        // ITEM leaves the grid's cursor, `$82`, in `$C8DA`.
+        self.story.set(0xc8da, 0x82);
         self.in_skill_menu = false;
         self.in_target_menu = false;
         self.tactic_menu = None;
@@ -2376,6 +2468,10 @@ impl Game {
         self.round_acted |= 1 << self.active_index;
         self.in_skill_menu = false;
         self.in_target_menu = false;
+        if self.story.get(0xc8da) == 0x81 {
+            self.plan_next();
+            return;
+        }
         if let Some(i) = self
             .party
             .iter()
@@ -2661,11 +2757,17 @@ impl Game {
         // (`$7129`), the target (`$5498`, skipped for an incapacitated
         // actor, which attacks) and, for party slots, the two tendency
         // passes (`$5A40`/`$5BA1`).
-        // A monster that disobeys (`$6EF1`) sets `$DD03` bit 6 (`$6F11`)
-        // and, as the menu leaves `$DD72` = `$81` (`$50:$48BB`/`$4EB2`),
-        // takes `$7F5F`'s own action there under any tactic (`$6F1F` →
-        // `$6F64`), so that action rolls the tendencies and keys the turn.
-        // Only the ordered group's tendency differs by tactic (`$78D4`).
+        // A monster that disobeys (`$6EF1`) sets `$DD03` bit 6 (`$6F11`).
+        // `$DD72` is the grid's `$C8DA` (`$57:$6EC7`): after PLAN (`$81`,
+        // also left by `$50:$48BB`/`$4EB2`) it takes `$7F5F`'s own action
+        // there under any tactic (`$6F1F` → `$6F64`), so that action rolls
+        // the tendencies and keys the turn. After FIGHT (`$80`) or ITEM
+        // (`$82`) it gets the action AI instead (`$6F18` → `$7129`), with no
+        // message. Only the ordered group's tendency differs by tactic
+        // (`$78D4`). The port leaves `$C8DA` at 0 outside the menu (direct
+        // orders), which counts as PLAN.
+        let plan_round = !matches!(self.story.get(0xc8da), 0x80 | 0x82);
+        self.story.set(0xc8da, 0);
         let mut own_actions: [Option<usize>; 4] = [None; 4];
         let mut tactic_driven = [false; 4];
         let mut round_flags = [0u8; 4];
@@ -2690,6 +2792,7 @@ impl Game {
                 continue;
             }
             let free = self.rom_free(Who::Party(i));
+            let mut ai_pick = !ordered;
             if free && !self.party[i].ailments.has(Ailments::CONFUSED) {
                 let byte = self.rng.byte();
                 let m = &self.party[i];
@@ -2706,10 +2809,15 @@ impl Game {
                     (true, usize::from(m.tactic))
                 };
                 if rolls && rules::disobeys(m.wild, m.tendencies, tactic, byte) {
-                    own_actions[i] = Some(rules::disobedient_action(m.tendencies));
+                    if plan_round {
+                        own_actions[i] = Some(rules::disobedient_action(m.tendencies));
+                    } else {
+                        // `$6EF4` drops the order (`$DCEC` = `$FF`).
+                        ai_pick = true;
+                    }
                 }
             }
-            if !ordered && own_actions[i].is_none() {
+            if ai_pick && own_actions[i].is_none() {
                 self.planned_actions[i] = self.choose_party_tactic_action(i);
             }
             let action = self.planned_actions[i];

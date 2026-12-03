@@ -177,10 +177,13 @@ your personal save. The suite does not require a display.
 
 Battle and field windows use the ROM's rounded frame tiles and 8×8 text font.
 The battle screen shows three party status columns and a two-column command
-grid, with skill/target selection windows and 18-cell paged messages. The native
-SKIL command occupies the original fourth command (`$50:$6ED2`). FIGHT opens the
-ROM's tactic windows: a choice between every monster and each one (`$6F1A`,
-native ALL/EACH labels) and the CHARGE/MIXED/CAUTIOUS/COMMAND list (`$6F60`). Field exploration uses the full 128-pixel map with a 16-pixel party
+grid, with skill/target selection windows and 18-cell paged messages. The grid
+is the ROM's (`$50:$6ED2`, dispatch `$4207`): FIGHT and ITEM above PLAN and RUN.
+FIGHT (`$43C8`) starts the round at once, every monster acting on its own
+tactic. PLAN (`$441B`) walks the monsters in slot order through the
+CHARGE/MIXED/CAUTIOUS/COMMAND list (`$6F60`), passing over any that cannot
+take orders (`$5B07`), and COMMAND opens that monster's ATK/SKIL/DEF menu
+(`$4794`, `$70C9`). Field exploration uses the full 128-pixel map with a 16-pixel party
 HUD; INFO, SKIL, ITEM and OPTN open over it. Options provide SAVE, MAP, FARM and
 BACK. Party, bag, storage, field skills and breeding use matching ROM-font
 windows. Pickup and unavailable-action notices appear in message boxes.
@@ -240,10 +243,11 @@ See [Rust migration notes](docs/RUST_MIGRATION.md) for validation and architectu
 - Enter, Space, or Z: confirm/interact; open the field menu when nothing is nearby.
 - Tab, C, or Escape in the field: open INFO / SKIL / ITEM / OPTN.
 - Battle command grid: Up/Down changes rows; Left/Right changes columns. In team
-  battles, choose an enemy after selecting FIGHT or a single-target attack skill.
-- FIGHT: pick ALL or EACH (with two or more monsters still to order), then a
-  tactic. CHARGE, MIXED and CAUTIOUS let the monster act on its own; COMMAND
-  attacks, and SKIL/ITEM give it any other order. Escape/X steps back.
+  battles, choose an enemy after ATK or a single-target attack skill.
+- FIGHT: every monster acts on its own tactic this round (COMMAND ones attack).
+- PLAN: pick each monster's tactic in turn. CHARGE, MIXED and CAUTIOUS let it
+  act on its own; COMMAND asks for ATK, SKIL or DEF. Escape/X steps back to the
+  previous monster, and from the first one to the grid.
 - Arena: talk across the receptionist’s counter, choose a class, then confirm
   its fee. During matches, confirm FIGHT for an automatic round or select GIVE UP.
 - P: open the party screen; select a monster to make it active in battle.

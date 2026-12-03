@@ -33,6 +33,7 @@ ANNOUNCE_TABLE = 0x5806
 ACTION_COUNT = 0xDC
 ARGUMENTS = {0x00: '{0}', 0x10: '{1}', 0x20: '{2}'}
 PAGE1_COUNT = 0x27
+PAGE2_COUNT = 2
 RESULT_BANK = 0x41
 RESULT_TABLE = 0x4007
 RESULT_PAGE = 0x0B
@@ -92,6 +93,12 @@ def extract(rom: bytes) -> dict:
     second = [decode(rom, word(rom, TEXT_BANK, page1 + i * 2))[0] for i in range(PAGE1_COUNT)]
     if second[0x17] != 'Not enough MP!':
         raise ValueError('Page 1 does not match $4C:$4215')
+    # Page 2 (`$4C:$4009` entry 2): the command menu's refusals (PLAN with
+    # nobody able, `$50:$41B9`; SKIL with nothing usable).
+    page2 = word(rom, TEXT_BANK, PAGE_TABLE + 4)
+    third = [decode(rom, word(rom, TEXT_BANK, page2 + i * 2))[0] for i in range(PAGE2_COUNT)]
+    if third[0] != 'No monsters that can give commands!':
+        raise ValueError('Page 2 does not match $4C:$4009 entry 2')
     pages = word(rom, RESULT_BANK, RESULT_TABLE + RESULT_PAGE * 2)
     results = []
     for i in range(RESULT_COUNT):
@@ -119,6 +126,7 @@ def extract(rom: bytes) -> dict:
                    'announcements': {'bank': ANNOUNCE_BANK, 'address': hex(ANNOUNCE_TABLE)}},
         'messages': messages,
         'page1': second,
+        'page2': third,
         'results': results,
         'loose_results': loose,
         'field': field,

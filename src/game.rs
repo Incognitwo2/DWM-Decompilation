@@ -35,12 +35,12 @@ pub enum ActionKind {
     #[default]
     None = 255,
 }
-/// The FIGHT windows: the scope (`$50:$6F1A`, `$C8DB` = `$80` all or `$81`
-/// each) and the tactic list (`$6F60`, cursor `$C8DC`).
+/// PLAN's windows for the active monster (`$50:$441B`): the tactic list
+/// (`$6F60`, cursor `$C8DC`) or, after COMMAND, its order menu (`$4794`,
+/// window `$70C9`: ATK, SKIL, DEF; cursor `$C8DE`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TacticMenu {
-    /// `None` while the scope is being chosen.
-    pub each: Option<bool>,
+    pub orders: bool,
     pub cursor: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -631,10 +631,8 @@ pub struct Game {
     /// The field SKIL menu's caster (`$07:$53E1`, cursor `$C8DB`); `None`
     /// while the party list asks who casts.
     pub field_caster: Option<usize>,
-    /// The FIGHT tactic windows (`$50:$444F`-`$4714`), when open.
+    /// PLAN's windows (`$50:$441B`), when open.
     pub tactic_menu: Option<TacticMenu>,
-    /// `$D9FC`: the last scope chosen, `false` every monster at once.
-    pub tactic_each: bool,
     pub dungeon_depth: i32,
     pub enemy_id: usize,
     pub boss_encounter: bool,
@@ -750,7 +748,6 @@ impl Default for Game {
             in_target_menu: false,
             field_caster: None,
             tactic_menu: None,
-            tactic_each: false,
             dungeon_depth: 1,
             enemy_id: 2,
             boss_encounter: false,

@@ -164,6 +164,11 @@ impl Game {
         self.round_acted = 0;
         self.battle_round = 0;
         self.tactic_menu = None;
+        // `$51:$42AE` clears `$D9FC`-`$DA01`, PLAN's cursors among them.
+        for address in 0xd9fc..=0xda01 {
+            self.story.set(address, 0);
+        }
+        self.story.set(0xc8da, 0);
         self.planned_actions = [PlannedAction::default(); 3];
         self.hero_action = PlannedAction::default();
         self.planned_enemy_target = None;

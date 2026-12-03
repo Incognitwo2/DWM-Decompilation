@@ -564,10 +564,14 @@ fn opposing_target_selection_works_with_one_ally_and_survives_pending_commands()
     }
     let before = g.opponent(0).hp;
     g.party[0].tactic = dwm_port::combat_rules::TACTIC_COMMAND as u8;
-    g.menu_choice = 0;
+    // PLAN, COMMAND, then ATK asks which opponent.
+    g.menu_choice = 1;
     g.handle_key(13);
-    // FIGHT opens the tactic list on COMMAND (`$50:$6F60`).
-    assert_eq!(g.tactic_menu.map(|m| m.cursor), Some(3));
+    for _ in 0..3 {
+        g.handle_key(DOWN);
+    }
+    g.handle_key(13);
+    assert_eq!(g.tactic_menu.map(|m| m.orders), Some(true));
     g.handle_key(13);
     assert_eq!(g.story.get(0xf7f0), 1);
     g.handle_key(DOWN);

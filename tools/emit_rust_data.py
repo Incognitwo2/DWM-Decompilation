@@ -134,6 +134,7 @@ def main():
     out.append(f"pub static BATTLE_TEXT: [&str;{len(docs['battle_text']['messages'])}] = {literal(docs['battle_text']['messages'])};")
     bt=docs['battle_text']
     out.append(f"pub static BATTLE_TEXT_1: [&str;{len(bt['page1'])}] = {literal(bt['page1'])};")
+    out.append(f"pub static BATTLE_TEXT_2: [&str;{len(bt['page2'])}] = {literal(bt['page2'])};")
     out.append(f"pub static RESULT_TEXT: [&str;{len(bt['results'])}] = {literal(bt['results'])};")
     out.append(f"pub static FIELD_TEXT: [&str;{len(bt['field'])}] = {literal(bt['field'])};")
     out.append(f"pub static RESULT_LOOSE: [(u16,&str);{len(bt['loose_results'])}] = [" + ','.join(f"(0x{k},{literal(v)})" for k,v in bt['loose_results'].items()) + "];")
