@@ -438,8 +438,9 @@ file followed by rename, and closing the window during the intro or title
 menu leaves the existing save intact. Story saves keep the play clock in
 their `$CAB5`–`$CAB8` snapshot, so earlier saves start it at 0:00.
 
-The recovery menu follows the ROM's field skill menu (`src/recovery.rs`). It
-lists every learned skill, but only Heal, HealMore, HealAll, HealUs, HealUsAll,
+The recovery menu follows the ROM's field skill menu (`src/recovery.rs`).
+SKIL first asks which party member casts (H skips that and uses the active
+monster); a knocked-out monster cannot. The grid lists every learned skill, but only Heal, HealMore, HealAll, HealUs, HealUsAll,
 Vivify, Revive, Antidote, CurseOff, StepGuard, MapMagic and Whistle work.
 A cast that would change nothing costs no MP. Vivify fails half the time; Revive
 always works. StepGuard keeps damage floors from hurting the party until the next floor.

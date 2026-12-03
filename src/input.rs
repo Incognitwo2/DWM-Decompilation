@@ -174,6 +174,8 @@ impl Game {
                         }
                         (false, 1) => {
                             self.scene = Scene::FieldSkills;
+                            self.field_caster = None;
+                            self.target_choice = self.active_index;
                             self.skill_choice = 0;
                             self.in_target_menu = false;
                         }
@@ -423,17 +425,28 @@ impl Game {
                 return;
             }
             Scene::FieldSkills => {
-                let skills = self.field_skill_list();
-                if cancel(key) {
-                    if self.in_target_menu {
-                        self.in_target_menu = false;
-                    } else {
+                // `$07:$53E1`: the party list asks who casts first.
+                if self.field_caster.is_none() {
+                    if cancel(key) || self.party.is_empty() {
                         self.scene = self.return_scene;
+                    } else if up(key) {
+                        self.target_choice = previous(self.target_choice, self.party.len());
+                    } else if down(key) {
+                        self.target_choice = (self.target_choice + 1) % self.party.len();
+                    } else if confirm(key) {
+                        self.pick_field_caster(self.target_choice.min(self.party.len() - 1));
                     }
                     return;
                 }
-                if skills.is_empty() {
-                    self.scene = self.return_scene;
+                let skills = self.field_skill_list();
+                if cancel(key) || skills.is_empty() {
+                    if self.in_target_menu {
+                        self.in_target_menu = false;
+                    } else {
+                        // Back to the party list, on the caster.
+                        self.target_choice = self.field_caster_index();
+                        self.field_caster = None;
+                    }
                     return;
                 }
                 self.skill_choice = self.skill_choice.min(skills.len() - 1);
@@ -456,9 +469,9 @@ impl Game {
                         && self.party.len() > 1
                     {
                         self.in_target_menu = true;
-                        self.target_choice = self.active_index;
+                        self.target_choice = self.field_caster_index();
                     } else {
-                        self.cast_field_skill(id, self.active_index);
+                        self.cast_field_skill(id, self.field_caster_index());
                     }
                 }
                 return;
@@ -666,6 +679,7 @@ impl Game {
             return;
         }
         if matches!(self.scene, Scene::Farm | Scene::Dungeon) && key == b'h' as i32 {
+            self.field_caster = Some(self.active_index);
             if self.field_skill_list().is_empty() {
                 self.status = "NO RECOVERY SKILLS. P CHANGES MONSTER.".into();
                 self.battle_message = "No field skills. Choose another monster with INFO.".into();

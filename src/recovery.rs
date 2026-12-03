@@ -57,10 +57,31 @@ fn text(id: usize, caster: &str, target: &str, skill: &str) -> String {
 }
 
 impl Game {
+    /// The monster casting field skills: the one picked from the party
+    /// list, else the active monster (the native H shortcut).
+    pub fn field_caster_index(&self) -> usize {
+        self.field_caster.unwrap_or(self.active_index)
+    }
+    /// `$07:$53E1`: A on a party member opens its skill grid, unless it
+    /// has fallen (`+$4A` bit 7), which prints `$0E0B`.
+    pub fn pick_field_caster(&mut self, i: usize) {
+        let Some(m) = self.party.get(i) else {
+            return;
+        };
+        if m.hp == 0 {
+            // Like a cast's lines, the message closes back to the field.
+            self.battle_message = text(0x0b, "", "", "");
+            self.scene = Scene::Message;
+            return;
+        }
+        self.field_caster = Some(i);
+        self.skill_choice = 0;
+        self.in_target_menu = false;
+    }
     /// The caster's learned skills, as the grid shows them; empty when the
-    /// active monster has fallen.
+    /// caster has fallen.
     pub fn field_skill_list(&self) -> Vec<usize> {
-        let Some(m) = self.party.get(self.active_index) else {
+        let Some(m) = self.party.get(self.field_caster_index()) else {
             return vec![];
         };
         if m.hp == 0 {
@@ -94,9 +115,9 @@ impl Game {
             _ => false,
         }
     }
-    /// Uses field skill `id` from the active monster on `target`.
+    /// Uses field skill `id` from the caster on `target`.
     pub fn cast_field_skill(&mut self, id: usize, target: usize) {
-        let actor = self.active_index;
+        let actor = self.field_caster_index();
         if id >= SKILLS.len() || actor >= self.party.len() {
             return;
         }
@@ -132,6 +153,7 @@ impl Game {
         };
         self.in_skill_menu = false;
         self.in_target_menu = false;
+        self.field_caster = None;
         if self.scene != Scene::Battle {
             self.battle_message = message;
             self.scene = Scene::Message;

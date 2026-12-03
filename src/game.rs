@@ -628,6 +628,9 @@ pub struct Game {
     pub breed_base: usize,
     pub in_skill_menu: bool,
     pub in_target_menu: bool,
+    /// The field SKIL menu's caster (`$07:$53E1`, cursor `$C8DB`); `None`
+    /// while the party list asks who casts.
+    pub field_caster: Option<usize>,
     /// The FIGHT tactic windows (`$50:$444F`-`$4714`), when open.
     pub tactic_menu: Option<TacticMenu>,
     /// `$D9FC`: the last scope chosen, `false` every monster at once.
@@ -745,6 +748,7 @@ impl Default for Game {
             breed_base: 0,
             in_skill_menu: false,
             in_target_menu: false,
+            field_caster: None,
             tactic_menu: None,
             tactic_each: false,
             dungeon_depth: 1,

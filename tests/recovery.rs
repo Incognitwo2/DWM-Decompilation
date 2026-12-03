@@ -95,3 +95,53 @@ fn only_the_rom_field_skills_can_be_used() {
     assert!(g.battle_message.contains("WHISTLES!"));
     assert!(g.battle_message.contains("NOTHING HAPPENS"));
 }
+
+#[test]
+fn the_skil_menu_asks_who_casts_first() {
+    let (mut g, _dir) = party();
+    let heal = skill("Heal");
+    g.party[1].learned_skills = [heal, 255, 255, 255, 255, 255, 255, 255];
+    g.party[1].mp = 20;
+    g.party[0].hp = 1;
+    g.open_field_menu();
+    g.handle_key(dwm_port::input::DOWN);
+    g.handle_key(13);
+    assert_eq!(g.scene, Scene::FieldSkills);
+    assert_eq!(g.field_caster, None);
+    // The second monster casts Heal on the first.
+    g.handle_key(dwm_port::input::DOWN);
+    g.handle_key(13);
+    assert_eq!(g.field_caster, Some(1));
+    assert_eq!(g.field_skill_list(), vec![heal]);
+    // B steps back to the party list, on the caster.
+    g.handle_key(b'x'.into());
+    assert_eq!((g.field_caster, g.target_choice), (None, 1));
+    g.handle_key(13);
+    g.handle_key(13);
+    assert!(g.in_target_menu);
+    g.handle_key(dwm_port::input::UP);
+    g.handle_key(13);
+    assert!(g.party[0].hp > 1);
+    assert_eq!(g.party[1].mp, 20 - dwm_port::data::SKILLS[heal].mp_cost);
+    assert_eq!(g.party[0].mp, 200);
+    assert_eq!(g.field_caster, None);
+}
+
+#[test]
+fn a_knocked_out_monster_cannot_cast() {
+    let (mut g, _dir) = party();
+    g.party[1].hp = 0;
+    g.open_field_menu();
+    g.handle_key(dwm_port::input::DOWN);
+    g.handle_key(13);
+    g.handle_key(dwm_port::input::DOWN);
+    g.handle_key(13);
+    assert_eq!(g.scene, Scene::Message);
+    assert_eq!(
+        g.battle_message,
+        "CANNOT USE SKILLS OF A KNOCKED OUT MONSTER."
+    );
+    assert_eq!(g.field_caster, None);
+    dismiss(&mut g);
+    assert_eq!(g.scene, Scene::Farm);
+}

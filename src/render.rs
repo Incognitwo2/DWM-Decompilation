@@ -1974,7 +1974,14 @@ impl Canvas<'_> {
     }
     fn field_skills(&mut self, g: &Game) {
         self.menu_background("SKIL");
-        let Some(monster) = g.party.get(g.active_index) else {
+        // `$07:$53E1`: the party list asks who casts.
+        if g.field_caster.is_none() && !g.party.is_empty() {
+            self.ui_text(8, 24, "WHO?");
+            self.targets(g, true);
+            self.ui_text(8, 128, "ENTER PICK X BACK");
+            return;
+        }
+        let Some(monster) = g.party.get(g.field_caster_index()) else {
             self.ui_text(8, 24, "No monsters yet.");
             return;
         };
