@@ -2,6 +2,11 @@
 
 Native Linux/PC reimplementation of Dragon Warrior Monsters in Rust (edition 2024), using system SDL2, FreeType, and `game-music-emu` (`libgme`) with no third-party Rust crates. See [docs/CURRENT_STATUS.md](docs/CURRENT_STATUS.md) for implemented systems and known approximations.
 
+> **Disclaimer:** The code, tools, tests, and documentation in this repository
+> were written by AI coding assistants. They may contain bugs or inaccuracies,
+> including in the documented ROM research, so verify behavior before relying
+> on it.
+
 ## Development Setup & Commands (Linux)
 
 Install Rust 1.88 or later, Python 3.10 or later, `base-devel`, `sdl2`,
