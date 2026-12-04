@@ -1,6 +1,7 @@
 """Run the cartridge's battle code on the full CPU and log RNG calls."""
 import sys
 from pathlib import Path
+from typing import Callable
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from sm83 import Gbc
@@ -134,8 +135,8 @@ def command_phase(b, orders, limit=200):
     raise RuntimeError(f'command phase stuck at D9ED {m[0xD9ED]}')
 
 
-def play_round(b, orders, frames=3000, trace=False):
-    """Commands as the menu leaves them, then the main loop to the next menu."""
+def play_round(b, orders, frames=3000, trace=False, *, after_step: Callable[[Battle], None] | None = None):
+    """Run menu orders to the next menu, optionally calling back after each update."""
     m = b.g.mem
     # The round start (`$D9EC` = 3, `$50:$5FC1`) runs first; the menu (4) is
     # replaced by the orders below.
@@ -162,6 +163,8 @@ def play_round(b, orders, frames=3000, trace=False):
         m[0xDD80] = m[0xDD9A] = 0xFF
         m[0xC825] = 0
         b.call(0x50, 0x5F2F)
+        if after_step is not None:
+            after_step(b)
         s = (m[0xD9EC], m[0xD9ED], m[0xD9EE])
         if not states or states[-1] != s:
             states.append(s)

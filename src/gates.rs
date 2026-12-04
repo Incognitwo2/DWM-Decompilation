@@ -409,7 +409,7 @@ impl Game {
             if m.hp > 0 {
                 m.hp = (m.hp - i32::from(damage)).max(0);
                 if m.hp == 0 {
-                    fainted.push(upper(m.display_name()));
+                    fainted.push(String::from(m.display_name()));
                 }
             }
         }

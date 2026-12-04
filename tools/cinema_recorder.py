@@ -18,6 +18,8 @@ import json
 import sys
 from pathlib import Path
 
+from atomic_output import read_cache, write_text_atomic
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
 from sm83_leaf import LeafCpu  # noqa: E402
 
@@ -170,17 +172,19 @@ def encode(recording):
 def recorded(rom, cache):
     """Encoded recordings by name, cached by ROM hash and this file."""
     key = hashlib.sha256(rom + Path(__file__).read_bytes()).hexdigest()
-    if cache.exists():
-        saved = json.loads(cache.read_text())
-        if saved.get('key') == key:
+    saved = read_cache(cache, key, scenes=dict)
+    if saved is not None:
+        try:
             return {k: bytes.fromhex(v) for k, v in saved['scenes'].items()}
+        except (TypeError, ValueError):
+            pass
     result = {
         'victory': encode(record_mode3(rom, 0)),
         'starry': encode(record_mode3(rom, 1)),
         'tremor': encode(record_mode3(rom, 3)),
         'save-prompt': encode(record_save_prompt(rom)),
     }
-    cache.write_text(json.dumps({'key': key, 'scenes': {k: v.hex() for k, v in result.items()}}))
+    write_text_atomic(cache, json.dumps({'key': key, 'scenes': {k: v.hex() for k, v in result.items()}}))
     return result
 
 

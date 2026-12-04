@@ -8,7 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 
+from atomic_output import validate_output_path, write_text_atomic
+
 ROM_MD5 = "1ca6579359f21d8e27b446f865bf6b83"
+ROM_SIZE = 2 * 1024 * 1024
 TABLE_OFFSET = 0x03 * 0x4000 + (0x4461 - 0x4000)
 NAME_POINTER_TABLE_OFFSET = 0x41 * 0x4000 + (0x4339 - 0x4000)
 NAME_BANK_OFFSET = 0x41 * 0x4000
@@ -81,14 +84,28 @@ def decode_record(species_id: int, raw: bytes) -> dict[str, object]:
     }
 
 
+def read_rom_input(parser: argparse.ArgumentParser, path: Path) -> bytes:
+    if not path.is_file():
+        parser.error(f"Expected a regular ROM file at {path}")
+    try:
+        with path.open("rb") as source:
+            rom = source.read(ROM_SIZE + 1)
+    except OSError as error:
+        parser.error(f"Could not read the ROM at {path}: {error}")
+    if len(rom) != ROM_SIZE:
+        parser.error(f"Expected a 2 MiB cartridge image at {path}")
+    return rom
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rom", type=Path)
     parser.add_argument("--output", type=Path, required=True,
                         help="JSON output path")
     args = parser.parse_args()
+    validate_output_path(parser, args.output, args.rom)
 
-    rom = args.rom.read_bytes()
+    rom = read_rom_input(parser, args.rom)
     md5 = hashlib.md5(rom).hexdigest()
     if md5 != ROM_MD5:
         parser.error(f"expected canonical USA ROM MD5 {ROM_MD5}, got {md5}")
@@ -110,8 +127,7 @@ def main() -> int:
         "source_table": {"bank": 3, "address": "0x4461", "record_size": RECORD_SIZE},
         "species": records,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(args.output, json.dumps(document, indent=2) + "\n")
     print(f"Extracted {len(records)} species records to {args.output}")
     return 0
 

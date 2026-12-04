@@ -211,17 +211,19 @@ impl Game {
                 if self.story.get(0xc83c) != 0 {
                     self.story
                         .start_dialogue("Thank you!\x0cPlease turn off\nthe power.", false);
-                } else {
-                    // `$421E`: the save holds the field with no script
-                    // running (`D8D7` = 0, `C8EA` = 1); loading it resumes
-                    // there (src/save.rs).
-                    self.save_game();
+                } else if self.try_save_game() {
                     self.play_sound(0x59);
                     self.story
                         .start_dialogue("Saved! Please turn\noff the power.", false);
+                } else {
+                    self.story
+                        .start_dialogue("Could not save.\nPlease try again.", false);
+                    self.story.set(0xc0d8, 5);
+                    return;
                 }
                 self.story.set(0xc0d8, 4);
             }
+            5 if self.story.pages.is_empty() => self.story.set(0xc0d8, 2),
             _ => {}
         }
     }

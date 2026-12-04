@@ -148,8 +148,8 @@ impl Game {
     }
     pub fn who_name(&self, w: Who) -> String {
         match w {
-            Party(i) => upper(self.party[i].display_name()),
-            Enemy(_) => upper(species(self.who_species(w)).name),
+            Party(i) => String::from(self.party[i].display_name()),
+            Enemy(_) => String::from(species(self.who_species(w)).name),
         }
     }
     pub fn who_wards(&self, w: Who) -> Wards {
@@ -973,7 +973,12 @@ impl Game {
                 let foe = single_foe(self)
                     .map(|t| self.who_name(t))
                     .unwrap_or_default();
-                result.push_str(&announcement(follow, &a, &upper(SKILLS[follow].name), &foe));
+                result.push_str(&announcement(
+                    follow,
+                    &a,
+                    &String::from(SKILLS[follow].name),
+                    &foe,
+                ));
                 if follow == 0x3a || follow == 0x80 {
                     if let Some(t) = single_foe(self) {
                         self.who_use_on(actor, t, follow, result);
@@ -1271,7 +1276,7 @@ impl Game {
                     result.push_str(&rom_line(0xcb, ""));
                     return;
                 };
-                result.push_str(&rom_line(0xaf, &upper(name)));
+                result.push_str(&rom_line(0xaf, &String::from(name)));
                 match actor {
                     Enemy(_) => {
                         if self.add_opponent(row) {
@@ -1318,7 +1323,12 @@ impl Game {
                 } else {
                     self.who_name(t)
                 };
-                result.push_str(&announcement(pick, &a, &upper(SKILLS[pick].name), &other));
+                result.push_str(&announcement(
+                    pick,
+                    &a,
+                    &String::from(SKILLS[pick].name),
+                    &other,
+                ));
                 self.special_inner(pick, actor, t, result);
             }
             // ECHO's announcement (`$73`) is its whole effect.

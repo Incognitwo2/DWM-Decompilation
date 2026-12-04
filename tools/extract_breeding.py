@@ -8,9 +8,10 @@ import hashlib
 import json
 from pathlib import Path
 
-ROM_MD5 = "1ca6579359f21d8e27b446f865bf6b83"
+from atomic_output import read_json_object, validate_output_path, write_text_atomic
+from extract_monsters import CHARMAP, RECORD_COUNT as SPECIES_COUNT, ROM_MD5, read_rom_input
+
 SPECIAL_COUNT = 825
-SPECIES_COUNT = 221
 SPECIAL_OFFSET = 0x16 * 0x4000 + 0x4B30 - 0x4000
 FAMILY_OFFSET = 0x16 * 0x4000 + 0x4974 - 0x4000
 # $16:$44A3/$4838 map a skill to the first skill of its line before adding it to
@@ -32,8 +33,6 @@ def created_names(rom: bytes) -> tuple[list[dict[str, int | str]], list[int]]:
     """$14:$4308-$4459: fixed nicknames by enemy id ($4469 copies 8 bytes to
     roster +$01) and ids created as eggs ($4586 sets +$63). Names with
     glyphs outside the known character map are skipped."""
-    from extract_monsters import CHARMAP
-
     def name(address: int) -> str | None:
         out = ""
         for value in rom[BANK14 + address:BANK14 + address + 8]:
@@ -97,17 +96,46 @@ def matcher_name(value: int, names: list[str]) -> str:
     return f"0x{value:02X}"
 
 
+def read_species_names(path: Path, rom_md5: str) -> list[str]:
+    document = read_json_object(path)
+    if document is None:
+        raise ValueError(f"Expected a species JSON object in {path}")
+    if document.get("source_rom_md5") != rom_md5:
+        raise ValueError(f"Species table {path} does not match the ROM")
+    rows = document.get("species")
+    if not isinstance(rows, list) or len(rows) != SPECIES_COUNT:
+        raise ValueError(f"Expected {SPECIES_COUNT} species in {path}")
+
+    names: dict[int, str] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"Invalid species row in {path}")
+        species_id, name = row.get("id"), row.get("name")
+        if type(species_id) is not int or not 0 <= species_id < SPECIES_COUNT:
+            raise ValueError(f"Invalid species ID in {path}: {species_id!r}")
+        if species_id in names:
+            raise ValueError(f"Duplicate species ID in {path}: {species_id}")
+        if not isinstance(name, str):
+            raise ValueError(f"Invalid name for species {species_id} in {path}")
+        names[species_id] = name
+    return [names[species_id] for species_id in range(SPECIES_COUNT)]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("rom", type=Path)
     parser.add_argument("species", type=Path, help="JSON emitted by extract_monsters.py")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    rom = args.rom.read_bytes()
+    validate_output_path(parser, args.output, args.rom, args.species)
+    rom = read_rom_input(parser, args.rom)
     md5 = hashlib.md5(rom).hexdigest()
     if md5 != ROM_MD5:
         parser.error(f"expected canonical USA ROM MD5 {ROM_MD5}, got {md5}")
-    names = [row["name"] for row in json.loads(args.species.read_text(encoding="utf-8"))["species"]]
+    try:
+        names = read_species_names(args.species, md5)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
     special: list[dict[str, int | str]] = []
     for i in range(SPECIAL_COUNT + 1):
@@ -203,8 +231,7 @@ def main() -> int:
         "special_recipes": special,
         "family_recipes": family,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(args.output, json.dumps(document, indent=2) + "\n")
     print(f"Decoded and round-trip checked {len(special)} special recipes and "
           f"{recipe_count} family recipes/{separator_count} separators to {args.output}")
     return 0

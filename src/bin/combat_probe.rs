@@ -1,6 +1,13 @@
 //! Line protocol shared with the original-byte Python regression suite.
 use dwm_port::combat_rules as r;
 use std::io::{self, BufRead};
+fn probe_game() -> dwm_port::game::Game {
+    dwm_port::game::Game {
+        save_enabled: false,
+        ..Default::default()
+    }
+}
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     if mode == "--ai-ported" {
@@ -25,7 +32,7 @@ fn main() {
             .collect();
         match mode.as_str() {
             "--arena-team" => {
-                let mut game = dwm_port::game::Game::default();
+                let mut game = probe_game();
                 game.story.set(0xd9ce, v[0] as u8);
                 game.story.set(0xd9cd, v[1] as u8 + 1);
                 game.start_arena_match();
@@ -48,7 +55,7 @@ fn main() {
             "--gate-pool" => {
                 let mut game = dwm_port::game::Game {
                     dungeon_depth: v[1],
-                    ..Default::default()
+                    ..probe_game()
                 };
                 game.story.set(0xc935, v[0] as u8);
                 println!("{}", game.gate_pool_index());
@@ -78,7 +85,7 @@ fn main() {
             }
             "--wild-formation" => {
                 // seed, gate (C935), C939; `$01:$683E` after `$69E1`.
-                let mut game = dwm_port::game::Game::default();
+                let mut game = probe_game();
                 game.story.set(0xc935, v[1] as u8);
                 game.dungeon_depth = v[2] + 1;
                 game.set_rom_rng(dwm_port::rng::RomRng { state: v[0] as u16 });
@@ -96,7 +103,7 @@ fn main() {
             }
             "--coliseum" => {
                 // seed, then up to three party levels (0 = empty slot).
-                let mut game = dwm_port::game::Game::default();
+                let mut game = probe_game();
                 game.party = v[1..4]
                     .iter()
                     .filter(|&&l| l > 0)
@@ -121,7 +128,7 @@ fn main() {
             }
             "--gate-floor" => {
                 use dwm_port::{gates::*, rng::RomRng};
-                let mut game = dwm_port::game::Game::default();
+                let mut game = probe_game();
                 let mut rng = RomRng { state: v[0] as u16 };
                 let mut npc = FloorNpcState {
                     performance: v[4] as u8,
@@ -156,7 +163,7 @@ fn main() {
                     stairs_y: v[2],
                     player_x: 15,
                     player_y: 12,
-                    ..Game::default()
+                    ..probe_game()
                 };
                 for (at, value) in [(0xc926, 5u16), (0xc92b, 0)] {
                     game.story.set(at, value as u8);
@@ -210,7 +217,7 @@ fn main() {
             }
             "--exploration" => {
                 // 16 grid cells, 16 explored flags, prior C92D.
-                let mut game = dwm_port::game::Game::default();
+                let mut game = probe_game();
                 game.story.set(0xc969, 1);
                 for i in 0..16 {
                     game.story.set(0xc940 + i as u16, v[i] as u8);
@@ -239,7 +246,7 @@ fn main() {
                 };
                 let mut game = Game {
                     scene: Scene::Farm,
-                    ..Game::default()
+                    ..probe_game()
                 };
                 game.story.enabled = true;
                 game.story.actors.push(Actor {
@@ -278,8 +285,8 @@ fn main() {
             // Steps of the intro handler with instant fades: `v[0]` steps,
             // then the steps that press A instead of running the handler.
             "--intro" => {
-                use dwm_port::{audio::AudioEvent, game::Game};
-                let mut game = Game::default();
+                use dwm_port::audio::AudioEvent;
+                let mut game = probe_game();
                 game.boot_front_end();
                 let mut trace = vec![];
                 for step in 0..v[0] {
@@ -321,8 +328,8 @@ fn main() {
                 // The staff roll from its first page, one line per VBlank:
                 // page, state and whether a fade runs
                 // (`tests/test_rom_staff_roll.py`).
-                use dwm_port::game::{Game, Scene};
-                let mut game = Game::default();
+                use dwm_port::game::Scene;
+                let mut game = probe_game();
                 game.story.enabled = true;
                 game.scene = Scene::StoryCinema;
                 game.story.set(0xf7b0, 3);
@@ -344,25 +351,20 @@ fn main() {
                 // A new game's field frames from the script's first word,
                 // pressing A once every `period` frames
                 // (`tests/test_rom_story_timing.py`).
-                use dwm_port::{audio::AudioEvent, game::Game};
-                let mut game = Game::default();
+                use dwm_port::audio::AudioEvent;
+                let mut game = probe_game();
                 game.start_new_game();
                 let period = v.get(1).copied().unwrap_or(2).max(1);
-                let mut started = false;
-                let mut frame = 0;
                 let mut first = 0;
-                while frame < v[0] {
-                    if started && frame % period == 0 {
+                for frame in 0..v[0] {
+                    if frame != 0 && frame % period == 0 {
                         game.handle_key(13);
                     }
                     game.audio_events.clear();
                     game.tick_story();
-                    if !started && game.story.active {
-                        started = true;
+                    if frame == 0 {
+                        assert!(game.story.active, "opening script did not start");
                         first = game.story.frame;
-                    }
-                    if !started {
-                        continue;
                     }
                     let s = &game.story;
                     let mut fields = vec![
@@ -393,12 +395,11 @@ fn main() {
                             .collect::<Vec<_>>()
                             .join(" ")
                     );
-                    frame += 1;
                 }
             }
             "--music-fade" => {
                 use dwm_port::audio::AudioEvent;
-                let mut game = dwm_port::game::Game::default();
+                let mut game = probe_game();
                 game.start_music_fade(v[0] as u8);
                 let mut volume = 0x77;
                 let mut trace = vec![];
@@ -421,7 +422,7 @@ fn main() {
                 };
                 let mut game = Game {
                     scene: Scene::Farm,
-                    ..Game::default()
+                    ..probe_game()
                 };
                 game.story.enabled = true;
                 let style = v[1] as usize;
@@ -452,7 +453,7 @@ fn main() {
                     player_y: 4,
                     dungeon_map: vec![vec![b'.'; 40]; 32],
                     encounter_counter: 1000000,
-                    ..Game::default()
+                    ..probe_game()
                 };
                 let mut trace = Vec::new();
                 for &code in &v {
@@ -609,9 +610,9 @@ fn main() {
             "--battle-round" => {
                 use dwm_port::{
                     data::Stats,
-                    game::{ActionKind, Game, PlannedAction},
+                    game::{ActionKind, PlannedAction},
                 };
-                let mut g = Game::default();
+                let mut g = probe_game();
                 g.start_sandbox_game();
                 let m = &mut g.party[0];
                 m.species = v[1] as usize;
@@ -896,7 +897,7 @@ fn main() {
             "--feed" => println!("{}", r::fed_join_score(v[0] as u16, v[1] as u16, v[2] != 0)),
             // bank pc (level cap hp max_hp mp max_mp ailments)×n: one event.
             "--event-party" => {
-                let mut g = dwm_port::game::Game::default();
+                let mut g = probe_game();
                 g.story.enabled = true;
                 g.story.active = true;
                 g.story.bank = v[0] as usize;
@@ -922,7 +923,7 @@ fn main() {
             }
             // species tendency×4: event $2D 0 at map 6 ($0D:$4792).
             "--chatter" => {
-                let mut g = dwm_port::game::Game::default();
+                let mut g = probe_game();
                 g.story.enabled = true;
                 g.story.active = true;
                 g.story.bank = 0x0d;
@@ -936,7 +937,7 @@ fn main() {
             }
             // rng d9cf level×n: event $5C at map 82 ($0F:$5A30).
             "--coliseum-reward" => {
-                let mut g = dwm_port::game::Game::default();
+                let mut g = probe_game();
                 g.story.enabled = true;
                 g.story.active = true;
                 g.story.bank = 0x0f;
@@ -964,7 +965,7 @@ fn main() {
             }
             // bank pc d9df cab4 owned n (species skill×8)×n: one event word.
             "--event" => {
-                let mut g = dwm_port::game::Game::default();
+                let mut g = probe_game();
                 g.story.enabled = true;
                 g.story.active = true;
                 g.story.bank = v[0] as usize;

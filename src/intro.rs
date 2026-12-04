@@ -92,6 +92,7 @@ pub struct FrontEnd {
     /// The cursor tile `$5FE8` last wrote: blank, `$E8` or `$E9` (chosen).
     pub cursor: u8,
     pub save: Option<SaveSummary>,
+    pub save_error: bool,
     /// The CONTINUE window, and the page of the link notice.
     pub summary: bool,
     pub notice: Option<usize>,
@@ -116,6 +117,7 @@ impl Default for FrontEnd {
             blink: 0,
             cursor: 0xe0,
             save: None,
+            save_error: false,
             summary: false,
             notice: None,
             leaving: None,
@@ -432,16 +434,28 @@ impl Game {
     fn choose_title_entry(&mut self, continuing: bool) {
         self.front_end.menu_state = 3;
         self.front_end.leaving = Some(continuing);
+        self.front_end.save_error = false;
         self.leave_front_end_screen();
     }
     fn leave_title_menu(&mut self, continuing: bool) {
         if !continuing {
+            // Refresh the menu if a save appeared after the player saw only New Game.
+            if self.front_end.save.is_none() && self.read_save_summary().is_some() {
+                self.load_front_end_screen();
+                return;
+            }
             self.start_new_game();
+            if self.scene == Scene::Title {
+                self.front_end.menu_state = 0;
+                self.front_end.save_error = true;
+                self.load_front_end_screen();
+            }
             return;
         }
         if !self.load_game() {
-            // The save vanished after the menu read it.
+            // The save became unavailable after the menu read it.
             self.front_end.menu_state = 0;
+            self.front_end.save_error = true;
             self.load_front_end_screen();
             return;
         }
@@ -465,11 +479,15 @@ impl Game {
             // `$4301`: draw the menu for the save on hand.
             0 => {
                 let save = self.read_save_summary();
+                let save_unavailable = save.is_none()
+                    && self.save_enabled
+                    && self.save_path.try_exists().unwrap_or(true);
                 let f = &mut self.front_end;
                 if save.is_none() {
                     f.choice = 0;
                 }
                 f.save = save;
+                f.save_error |= save_unavailable;
                 f.blink = 0;
                 f.cursor = 0xe0;
                 f.summary = false;
@@ -483,6 +501,7 @@ impl Game {
     fn read_save_summary(&self) -> Option<SaveSummary> {
         let mut probe = Game {
             save_path: self.save_path.clone(),
+            save_enabled: self.save_enabled,
             ..Game::default()
         };
         if !probe.load_game() {

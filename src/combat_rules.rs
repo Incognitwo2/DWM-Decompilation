@@ -980,7 +980,8 @@ pub fn farm_experience(total: u32) -> u32 {
 /// opening) or 4+ always works; rounds 1-3 need `$C899` (`byte`) below `$40`,
 /// `$80` or `$C0`. Failing that it still works when every living opponent is
 /// held (`$58A6`) or the party's best level beats the opponents' best by more
-/// than 4 (`$58D0`); otherwise `$B9`, the way is blocked.
+/// than 4 (`$58D0`, each side's standing levels read from `DB9B` by
+/// `$5900`); otherwise `$B9`, the way is blocked.
 pub fn escape_succeeds(
     round: u8,
     byte: u8,
@@ -1608,4 +1609,68 @@ pub fn ai_action(
             _ => guard_or_attack(),
         });
     }
+}
+
+/// `$58:$6379`: Massacre's target slot (0-7) from `C899`/`C89A` as they
+/// stand, without a draw: `C899 & 7` if it stands (`$2FA5`), else
+/// `C89A & 7`, then `(C89A & 7 | C899) & 7` (c), `c | C89A`, `C89A + c`,
+/// and last the slots below `C89A` counting down.
+pub fn massacre_slot(state: u16, alive: impl Fn(u8) -> bool) -> u8 {
+    let (c899, mut b) = ((state >> 8) as u8, state as u8);
+    if alive(c899 & 7) {
+        return c899 & 7;
+    }
+    if alive(b & 7) {
+        return b & 7;
+    }
+    let c = ((b & 7) | c899) & 7;
+    for slot in [c, (c | b) & 7, b.wrapping_add(c) & 7] {
+        if alive(slot) {
+            return slot;
+        }
+    }
+    for _ in 0..8 {
+        b = b.wrapping_sub(1);
+        if alive(b & 7) {
+            return b & 7;
+        }
+    }
+    0
+}
+
+/// `$50:$59B6`: the escape training rows (physical, status, support,
+/// evasion), four by level and four more when evasion is `$97` or more.
+const ESCAPE_TRAINING: [[i8; 4]; 8] = [
+    [-4, 0, 0, -10],
+    [-3, 0, 0, -5],
+    [-2, 0, 0, -3],
+    [-1, 0, 0, -2],
+    [-8, 0, 0, -15],
+    [-6, 0, 0, -10],
+    [-4, 0, 0, -5],
+    [-2, 0, 0, -3],
+];
+/// `$50:$590C`: a successful escape (`$5808`) moves each standing party
+/// member's four tendencies (`$DC44`/`$DC4C`/`$DC54`/`$DC5C`) by the row
+/// `$DB9B` (its level) picks: 0 below 10, 1 below 20, 2 below 30, else 3,
+/// plus 4 when evasion (`$DC5C`) is `$97` or more. `$599F` saturates at 0
+/// and `$FF`.
+pub fn escape_training(tendencies: [u8; 4], level: i32) -> [u8; 4] {
+    let band = match level {
+        ..10 => 0,
+        10..20 => 1,
+        20..30 => 2,
+        _ => 3,
+    };
+    let row = ESCAPE_TRAINING[band
+        + if tendencies[TENDENCY_EVASION] >= 0x97 {
+            4
+        } else {
+            0
+        }];
+    let mut out = tendencies;
+    for (value, delta) in out.iter_mut().zip(row) {
+        *value = value.saturating_add_signed(delta);
+    }
+    out
 }

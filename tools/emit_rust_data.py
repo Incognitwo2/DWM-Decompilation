@@ -6,23 +6,124 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
+from atomic_output import read_json_object, validate_output_path, write_text_atomic
+import extract_battle_text
 from rom_lz import decode_stream
 from emit_graphics import emit as emit_graphics
 from extract_intro import emit as emit_intro
 from emit_effects import emit as emit_effects
+from extract_breeding import SPECIAL_COUNT
+from extract_enemy_stats import ROW_COUNT as ENEMY_COUNT
+from extract_gate_data import GATE_COUNT
+from extract_items import ITEM_COUNT
+from extract_monsters import RECORD_COUNT as SPECIES_COUNT, ROM_MD5, read_rom_input
+from extract_progression import CURVE_COUNT
+from extract_skills import SKILL_COUNT
 
 ROOT = Path(__file__).resolve().parents[1]
 STATS = ('hp', 'mp', 'attack', 'defense', 'agility', 'intelligence')
+STORY_INPUTS = ('extract_story.py', 'extract_graphics.py', 'rom_lz.py')
+EXTRACTOR_COMMON_INPUTS = ('atomic_output.py', 'extract_monsters.py')
+EXTRACTOR_INPUTS = {
+    'extract_battle_text.py': STORY_INPUTS,
+    'extract_gate_data.py': (*STORY_INPUTS, 'extract_battle_text.py'),
+}
+TABLE_ROW_COUNTS = {
+    'monster_species': {'species': SPECIES_COUNT},
+    'enemy_stats': {'enemies': ENEMY_COUNT},
+    'progression': {'experience_curves': CURVE_COUNT, 'stat_growth_curves': CURVE_COUNT},
+    'skills': {'skills': SKILL_COUNT},
+    'breeding': {
+        'special_recipes': SPECIAL_COUNT,
+        'family_recipes': SPECIES_COUNT + 1,
+        'skill_line_base': 256,
+        'created_gender': ENEMY_COUNT,
+    },
+    'items': {'items': ITEM_COUNT},
+    'gate_generation': {'base_pools': GATE_COUNT, 'depth_thresholds': GATE_COUNT},
+    'battle_text': {
+        'messages': extract_battle_text.PAGE_SIZE,
+        'page1': extract_battle_text.PAGE1_COUNT,
+        'page2': extract_battle_text.PAGE2_COUNT,
+        'beast_tail': extract_battle_text.BEAST_TAIL_COUNT,
+        'results': extract_battle_text.RESULT_COUNT,
+        'field': extract_battle_text.FIELD_COUNT,
+        'announcements': extract_battle_text.ACTION_COUNT,
+    },
+}
+INDEXED_ROW_IDS = {'species': 'id', 'enemies': 'enemy_id', 'skills': 'id', 'items': 'id'}
+
+
+def rust_string(text: str) -> str:
+    """A Rust string literal; control characters become `\\u{..}` escapes."""
+    out = ['"']
+    for ch in text:
+        if ch in '"\\':
+            out.append('\\' + ch)
+        elif ch == '\n':
+            out.append('\\n')
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append('\\u{%x}' % ord(ch))
+        else:
+            out.append(ch)
+    out.append('"')
+    return ''.join(out)
 
 
 def literal(value):
     if isinstance(value, bool):
         return str(value).lower()
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return rust_string(value)
     if isinstance(value, (list, tuple)):
         return '[' + ','.join(map(literal, value)) + ']'
     return str(value)
+
+
+def read_current_table(path: Path, name: str) -> dict[str, Any] | None:
+    data = read_json_object(path)
+    if data is None or data.get('source_rom_md5') != ROM_MD5:
+        return None
+    rows_document = data
+    if name == 'gate_generation':
+        tables = data.get('tables')
+        rows_document = tables.get('encounter_pool_selection') if isinstance(tables, dict) else None
+        if not isinstance(rows_document, dict):
+            return None
+    for key, count in TABLE_ROW_COUNTS.get(name, {}).items():
+        rows = rows_document.get(key)
+        if not isinstance(rows, list) or len(rows) != count:
+            return None
+        id_key = INDEXED_ROW_IDS.get(key)
+        if id_key is not None:
+            for index, row in enumerate(rows):
+                row_id = row.get(id_key) if isinstance(row, dict) else None
+                if type(row_id) is not int or row_id != index:
+                    return None
+    return data
+
+
+def load_data_table(rom: Path, name: str, script: str, extra: list[str]) -> dict[str, Any]:
+    dest = ROOT / 'data' / (name + '.json')
+    extractor = ROOT / 'tools' / script
+    dependencies = (*EXTRACTOR_COMMON_INPUTS, *EXTRACTOR_INPUTS.get(script, ()))
+    inputs = [rom, extractor, *[ROOT / 'tools' / p for p in dependencies], *[ROOT / p for p in extra]]
+    try:
+        stamp = dest.stat().st_mtime_ns
+    except FileNotFoundError:
+        stamp = None
+    if stamp is not None and all(p.stat().st_mtime_ns <= stamp for p in inputs):
+        data = read_current_table(dest, name)
+        if data is not None:
+            return data
+
+    subprocess.run([sys.executable, str(extractor), str(rom),
+                    *extra, '--output', str(dest)], cwd=ROOT, check=True)
+    data = read_current_table(dest, name)
+    if data is None:
+        raise ValueError(f'Extractor did not produce a current JSON table at {dest}')
+    return data
 
 
 def main():
@@ -30,10 +131,6 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     rom = ROOT / 'Dragon_Warrior_Monsters.gbc'
-    if not rom.is_file():
-        parser.error(f'Missing local ROM: {rom.name}')
-    if hashlib.md5(rom.read_bytes()).hexdigest() != '1ca6579359f21d8e27b446f865bf6b83':
-        parser.error('Expected the canonical USA Dragon Warrior Monsters ROM')
     commands = [
         ('monster_species', 'extract_monsters.py', []),
         ('enemy_stats', 'extract_enemy_stats.py', []),
@@ -44,14 +141,12 @@ def main():
         ('items', 'extract_items.py', []),
         ('battle_text', 'extract_battle_text.py', []),
     ]
-    for name, script, extra in commands:
-        dest = ROOT / 'data' / (name + '.json')
-        inputs = [rom, ROOT / 'tools' / script, ROOT / 'tools' / 'rom_lz.py',
-                  ROOT / 'tools' / 'extract_monsters.py', *[ROOT / p for p in extra]]
-        if not dest.exists() or any(p.stat().st_mtime > dest.stat().st_mtime for p in inputs):
-            subprocess.run([sys.executable, str(ROOT / 'tools' / script), str(rom),
-                            *extra, '--output', str(dest)], cwd=ROOT, check=True)
-    docs = {n: json.loads((ROOT / 'data' / (n + '.json')).read_text()) for n, _, _ in commands}
+    validate_output_path(parser, args.output, rom,
+                         *(ROOT / 'data' / f'{name}.json' for name, _, _ in commands))
+    rom_data = read_rom_input(parser, rom)
+    if hashlib.md5(rom_data).hexdigest() != ROM_MD5:
+        parser.error('Expected the canonical USA Dragon Warrior Monsters ROM')
+    docs = {name: load_data_table(rom, name, script, extra) for name, script, extra in commands}
     out = ['// Generated from local ROM data. Edit tools/emit_rust_data.py, not this file.',
            '#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]',
            'pub struct Stats { pub hp:i32, pub mp:i32, pub attack:i32, pub defense:i32, pub agility:i32, pub intelligence:i32 }',
@@ -106,11 +201,10 @@ def main():
     # $17:$41D0 selects four RGB555 colors at $62FD + species*8.
     # Every portrait is 36 row-major 2bpp tiles (48 by 48 pixels).
     from extract_graphics import palette
-    portrait_rom = rom.read_bytes()
-    portrait_sources = [(i,portrait_rom[0x2ba0+i*2],portrait_rom[0x2b9f+i*2]) for i in range(221)]
+    portrait_sources = [(i,rom_data[0x2ba0+i*2],rom_data[0x2b9f+i*2]) for i in range(221)]
     portraits = []
     for species_id, bank, entry in portrait_sources:
-        tiles = decode_stream(portrait_rom, bank, entry)
+        tiles = decode_stream(rom_data, bank, entry)
         if len(tiles) != 576:
             raise ValueError(f'Unexpected portrait size for species {species_id}')
         pixels = []
@@ -122,7 +216,7 @@ def main():
         portraits.append(pixels)
     array('PORTRAIT_SPECIES', [p[0] for p in portrait_sources], 'usize')
     array('MONSTER_PORTRAITS', portraits, '[u8;2304]')
-    array('MONSTER_PORTRAIT_COLORS', [[list(c) for c in palette(portrait_rom,0x62fd+i*8,4)] for i,_,_ in portrait_sources], '[[u8;3];4]')
+    array('MONSTER_PORTRAIT_COLORS', [[list(c) for c in palette(rom_data,0x62fd+i*8,4)] for i,_,_ in portrait_sources], '[[u8;3];4]')
     array('ENCOUNTER_CHANCE_PERCENT',[0,10,20,30,40,50,70,100],'i32')
     for key,name in [('maze_patterns','MAZE_PATTERNS'),('maze_screen_table','MAZE_SCREEN_TABLE'),('maze_screen_table_b','MAZE_SCREEN_TABLE_B'),('floor_type_selection_1','FLOOR_TYPE_SELECTION1'),('floor_type_selection_2','FLOOR_TYPE_SELECTION2'),('floor_type_selection_3','FLOOR_TYPE_SELECTION3'),('floor_layout_data','FLOOR_LAYOUT_DATA'),('encounter_rate_data','ENCOUNTER_RATE_DATA'),('gate_npc_records','GATE_NPC_RECORDS')]:
         rows=gates[key]['values']; array(name,rows,f'[u8;{len(rows[0])}]')
@@ -135,6 +229,7 @@ def main():
     bt=docs['battle_text']
     out.append(f"pub static BATTLE_TEXT_1: [&str;{len(bt['page1'])}] = {literal(bt['page1'])};")
     out.append(f"pub static BATTLE_TEXT_2: [&str;{len(bt['page2'])}] = {literal(bt['page2'])};")
+    out.append(f"pub static BEAST_TAIL_TEXT: [&str;{len(bt['beast_tail'])}] = {literal(bt['beast_tail'])};")
     out.append(f"pub static RESULT_TEXT: [&str;{len(bt['results'])}] = {literal(bt['results'])};")
     out.append(f"pub static FIELD_TEXT: [&str;{len(bt['field'])}] = {literal(bt['field'])};")
     out.append(f"pub static RESULT_LOOSE: [(u16,&str);{len(bt['loose_results'])}] = [" + ','.join(f"(0x{k},{literal(v)})" for k,v in bt['loose_results'].items()) + "];")
@@ -142,13 +237,13 @@ def main():
     array('EXPERIENCE',docs['progression']['experience_curves'],'[i64;99]')
     array('GROWTH',docs['progression']['stat_growth_curves'],'[i32;99]')
     args.output.parent.mkdir(parents=True,exist_ok=True)
-    emit_graphics(portrait_rom, args.output.parent)
+    emit_graphics(rom_data, args.output.parent)
     out.append('include!(concat!(env!("OUT_DIR"),"/graphics.rs"));')
-    emit_intro(portrait_rom, args.output.parent)
+    emit_intro(rom_data, args.output.parent)
     out.append('include!(concat!(env!("OUT_DIR"),"/intro.rs"));')
-    emit_effects(portrait_rom, args.output.parent)
+    emit_effects(rom_data, args.output.parent)
     out.append('include!(concat!(env!("OUT_DIR"),"/effects.rs"));')
-    args.output.write_text('\n'.join(out)+'\n')
+    write_text_atomic(args.output, '\n'.join(out)+'\n')
 
 if __name__=='__main__':
     main()

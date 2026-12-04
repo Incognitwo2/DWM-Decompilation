@@ -141,6 +141,7 @@ impl Game {
     }
     pub fn start_battle(&mut self, forced: Option<usize>, boss: bool) {
         self.dismiss_guest();
+        self.battle_closing = None;
         self.story.set(0xf7f0, 0);
         self.story.set(0xf7f1, 0);
         self.story.set(0xf7f2, 0);
@@ -164,9 +165,17 @@ impl Game {
         self.round_acted = 0;
         self.battle_round = 0;
         self.tactic_menu = None;
-        // `$51:$42AE` clears `$D9FC`-`$DA01`, PLAN's cursors among them.
+        // `$50:$5DC9` (bank entry 0) clears the menu bytes `$C8DA`-`$C8E1`,
+        // the text state and the battle states `$D9EC`-`$D9FB` before `$51`
+        // entry 0 sets the battle up; `$51:$42AE` clears `$D9FC`-`$DA01`,
+        // PLAN's cursors among them.
         for address in 0xd9fc..=0xda01 {
             self.story.set(address, 0);
+        }
+        // `$51:$43B3`: each slot's order and skill cursors (`C1CD`) start
+        // on ATK and the first skill.
+        for address in 0xc1cd..0xc1d5 {
+            self.story.set(address, 0x80);
         }
         self.story.set(0xc8da, 0);
         self.planned_actions = [PlannedAction::default(); 3];
@@ -275,7 +284,7 @@ impl Game {
             } else {
                 let id = self.floor_items.remove(slot).item;
                 self.bag.push(id);
-                self.status = format!("FOUND {}. I OPENS BAG.", upper(ITEMS[id].name));
+                self.status = format!("FOUND {}. I OPENS BAG.", String::from(ITEMS[id].name));
                 self.battle_message = format!("Found {}!", ITEMS[id].name);
                 self.return_scene = Scene::Dungeon;
                 self.scene = Scene::Message;

@@ -8,8 +8,12 @@ import ctypes
 import ctypes.util
 import hashlib
 import json
+from atomic_output import read_cache, write_text_atomic
 from extract_graphics import offset
 from sound_driver import LOOPS, slot_frames
+
+TRACK_COUNT = 160
+STEREO_SAMPLES_PER_SECOND = 2 * 44100
 
 
 def sound_asset(rom, effects=False):
@@ -23,7 +27,7 @@ def sound_asset(rom, effects=False):
     init = bytes.fromhex('f5 cd 31 33 f1 cd 30 1b c9') if effects else bytes.fromhex('cd e5 1a c9')
     payload[0x100:0x100+len(init)] = init
     header = bytearray(0x70)
-    header[:6] = bytes([71, 66, 83, 1, 160, 1])
+    header[:6] = bytes([71, 66, 83, 1, TRACK_COUNT, 1])
     struct.pack_into('<HHHH', header, 6, 0, 0x100, 0x3473, 0xdfff)
     return bytes(header + payload)
 
@@ -67,11 +71,17 @@ def jingle_lengths(rom, asset, destination):
 
 def measured_lengths(rom, asset, ids, cache, version, seconds=20):
     """Stereo samples at 44.1 kHz until each id falls silent (0 if it loops)."""
-    key = hashlib.sha256(rom + version + bytes(sorted(ids))).hexdigest()
-    if cache.exists():
-        saved = json.loads(cache.read_text())
-        if saved.get('key') == key:
-            return saved['lengths']
+    ids = sorted(ids)
+    settings = struct.pack('<q', seconds) + version + bytes(ids)
+    key = hashlib.sha256(rom + asset + settings).hexdigest()
+    last_sample = max(0, seconds - 1) * STEREO_SAMPLES_PER_SECOND
+    saved = read_cache(cache, key, lengths=list)
+    if saved is not None:
+        lengths = saved['lengths']
+        if len(lengths) == TRACK_COUNT and all(
+            type(length) is int and 0 <= length <= last_sample for length in lengths
+        ):
+            return lengths
     lib = ctypes.CDLL(ctypes.util.find_library('gme') or 'libgme.so.0')
     lib.gme_open_data.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
     lib.gme_open_data.restype = ctypes.c_char_p
@@ -85,15 +95,15 @@ def measured_lengths(rom, asset, ids, cache, version, seconds=20):
     error = lib.gme_open_data(asset, len(asset), ctypes.byref(decoder), 44100)
     if error:
         raise ValueError(error.decode())
-    lengths = [0]*160
+    lengths = [0] * TRACK_COUNT
     try:
         lib.gme_ignore_silence(decoder, 1)
-        for sound in sorted(ids):
+        for sound in ids:
             error = lib.gme_start_track(decoder, sound)
             if error:
                 raise ValueError(error.decode())
             last = 0
-            samples = (ctypes.c_short*88200)()
+            samples = (ctypes.c_short * STEREO_SAMPLES_PER_SECOND)()
             # Measure the entire effect, retaining internal rests. A non-silent
             # final second denotes a looping request rather than an effect end.
             for second in range(seconds):
@@ -104,10 +114,10 @@ def measured_lengths(rom, asset, ids, cache, version, seconds=20):
                     if abs(samples[position]) >= 4:
                         last = second*len(samples)+position+1
                         break
-            lengths[sound] = last if last <= (seconds-1)*88200 else 0
+            lengths[sound] = last if last <= last_sample else 0
     finally:
         lib.gme_delete(decoder)
-    cache.write_text(json.dumps({'key': key, 'lengths': lengths}))
+    write_text_atomic(cache, json.dumps({'key': key, 'lengths': lengths}))
     return lengths
 
 

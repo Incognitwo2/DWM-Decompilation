@@ -2,10 +2,20 @@
 #![forbid(unsafe_code)]
 use crate::{data::*, game::*};
 use std::{
+    borrow::Cow,
     fmt::Write as _,
-    io::Write as _,
+    fs::{self, File},
+    io::{self, Read as _, Write as _},
+    os::unix::fs::OpenOptionsExt,
+    path::{Path, PathBuf},
     str::{FromStr, SplitWhitespace},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+// The story hex is capped at 1,000,000 bytes. Leave room for every other
+// section, including the full roster and optional battle trailers.
+const MAX_SAVE_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
 struct Reader<'a>(SplitWhitespace<'a>);
 impl<'a> Reader<'a> {
     fn get<T: FromStr>(&mut self) -> Result<T, String> {
@@ -38,6 +48,128 @@ impl<'a> Reader<'a> {
 fn staged(value: i32, stage: i32) -> i32 {
     (value * [25, 33, 50, 100, 150, 200, 250][(stage.clamp(-3, 3) + 3) as usize] / 100).max(1)
 }
+
+fn regular_save_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = fs::metadata(path)?;
+    if metadata.is_file() {
+        Ok(metadata)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Save path must be a regular file",
+        ))
+    }
+}
+
+fn oversized_save() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Save exceeds 2 MiB")
+}
+
+fn read_save_file(path: &Path) -> io::Result<Vec<u8>> {
+    let metadata = regular_save_metadata(path)?;
+    if metadata.len() > MAX_SAVE_FILE_BYTES {
+        return Err(oversized_save());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_SAVE_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SAVE_FILE_BYTES {
+        return Err(oversized_save());
+    }
+    Ok(bytes)
+}
+
+fn create_private_file_near(
+    path: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> io::Result<(PathBuf, File)> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+    loop {
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!(
+            "{prefix}-{}-{sequence}.{suffix}",
+            std::process::id()
+        ));
+        if temp.file_name() == path.file_name() {
+            continue;
+        }
+        match File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&temp)
+        {
+            Ok(file) => return Ok((temp, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn resolve_save_path(path: &Path) -> io::Result<Cow<'_, Path>> {
+    let mut path = Cow::Borrowed(path);
+    loop {
+        match fs::canonicalize(&path) {
+            Ok(resolved) => return Ok(Cow::Owned(resolved)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        // A symlink can point to the location of a save that has yet to be made.
+        match fs::read_link(&path) {
+            Ok(target) => {
+                path = Cow::Owned(path.parent().unwrap_or(Path::new("")).join(target));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::NotFound
+                ) =>
+            {
+                return Ok(path);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
+    if contents.len() as u64 > MAX_SAVE_FILE_BYTES {
+        return Err(oversized_save());
+    }
+    let path = resolve_save_path(path)?;
+    let path = path.as_ref();
+    let permissions = match regular_save_metadata(path) {
+        Ok(metadata) => {
+            if metadata.len() == contents.len() as u64
+                && read_save_file(path).is_ok_and(|bytes| bytes == contents.as_bytes())
+            {
+                return Ok(());
+            }
+            Some(metadata.permissions())
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    // Keep the staging file beside the save so the rename stays on one filesystem.
+    let (temp, mut file) = create_private_file_near(path, ".dwm-save", "tmp")?;
+    let result = (|| {
+        file.write_all(contents.as_bytes())?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
 impl Game {
     pub fn in_battle(&self) -> bool {
         self.scene == Scene::Battle
@@ -57,12 +189,32 @@ impl Game {
             || self.scene == Scene::Message && self.return_scene == Scene::Dungeon
     }
     pub fn encode_save(&self) -> String {
+        self.encode_save_with_rng(self.legacy_rng_at_load)
+    }
+    fn encode_save_with_rng(&self, legacy_rng: Option<u16>) -> String {
+        let mut encoded = self.encode_save_body();
+        let state = self.rng.rom().state;
+        if !self.story.enabled && !self.extended_legacy_save() && legacy_rng != Some(state) {
+            writeln!(encoded, "RNG {state}").unwrap();
+        }
+        // Optional TEXT SPD trailer (`C8EE`) for saves without the story
+        // memory, which holds it otherwise. Saves without it load speed 4.
+        let speed = self.message_speed();
+        if !self.story.enabled && speed != crate::message::DEFAULT_MESSAGE_SPEED {
+            writeln!(encoded, "SPEED {speed}").unwrap();
+        }
+        encoded
+    }
+    fn extended_legacy_save(&self) -> bool {
+        !self.story.enabled && self.rom_room.is_some() && self.active_gate() != 0
+    }
+    fn encode_save_body(&self) -> String {
         // The called monster is never saved: a resumed battle goes on without it.
         if self.called_guest {
             let mut copy = self.clone();
             copy.dismiss_guest();
             copy.round_acted &= (1 << copy.party.len()) - 1;
-            return copy.encode_save();
+            return copy.encode_save_body();
         }
         // The sleeping box rides at the end of the roster, so every roster
         // trailer covers it, and `SLEEP n` marks how many entries it holds.
@@ -71,14 +223,13 @@ impl Game {
             let asleep = copy.sleeping.len();
             let sleeping = std::mem::take(&mut copy.sleeping);
             copy.reserve.extend(sleeping);
-            let mut s = copy.encode_save();
+            let mut s = copy.encode_save_body();
             writeln!(s, "SLEEP {asleep}").unwrap();
             return s;
         }
         let battle = self.in_battle();
         let roster: Vec<_> = self.party.iter().chain(&self.reserve).collect();
-        let extended_legacy =
-            !self.story.enabled && self.rom_room.is_some() && self.active_gate() != 0;
+        let extended_legacy = self.extended_legacy_save();
         let mut s = String::new();
         writeln!(
             s,
@@ -220,9 +371,9 @@ impl Game {
                     s,
                     "{}",
                     if monster.nickname.is_empty() {
-                        "-"
+                        "-".into()
                     } else {
-                        &monster.nickname
+                        escape_name(&monster.nickname)
                     }
                 )
                 .unwrap();
@@ -287,9 +438,9 @@ impl Game {
                     s,
                     " {}",
                     if m.nickname.is_empty() {
-                        "-"
+                        "-".into()
                     } else {
-                        &m.nickname
+                        escape_name(&m.nickname)
                     }
                 )
                 .unwrap();
@@ -327,9 +478,9 @@ impl Game {
                 write!(s, " {value}").unwrap();
             }
             let name = if m.nickname.is_empty() {
-                "-"
+                "-".into()
             } else {
-                &m.nickname
+                escape_name(&m.nickname)
             };
             writeln!(s, " {name}").unwrap();
         }
@@ -416,30 +567,86 @@ impl Game {
         s
     }
     pub fn save_game(&self) {
-        if self.party.is_empty() && !self.story.enabled || self.resolving_round {
-            return;
+        if let Err(error) = self.autosave() {
+            eprintln!("Save failed for {}: {error}", self.save_path.display());
         }
-        let mut temp = self.save_path.as_os_str().to_os_string();
-        temp.push(".tmp");
-        let temp = std::path::PathBuf::from(temp);
-        let result = (|| -> std::io::Result<()> {
-            let mut f = std::fs::File::create(&temp)?;
-            f.write_all(self.encode_save().as_bytes())?;
-            f.sync_all()?;
-            std::fs::rename(&temp, &self.save_path)
-        })();
-        if let Err(e) = result {
-            eprintln!("Save failed: {e}");
+    }
+
+    /// Save a checkpoint when autosaving is allowed. A skipped save is successful.
+    pub fn autosave(&self) -> io::Result<()> {
+        // The on-screen save prompt owns the decision while it is active.
+        if self.can_save()
+            && self.scene != Scene::Title
+            && (self.scene != Scene::StoryCinema || self.story.get(0xf7b0) != 5)
+        {
+            self.write_checkpoint()?;
         }
+        Ok(())
+    }
+    pub(crate) fn try_save_game(&self) -> bool {
+        if !self.can_save() {
+            return false;
+        }
+        if let Err(error) = self.write_checkpoint() {
+            eprintln!("Save failed for {}: {error}", self.save_path.display());
+            return false;
+        }
+        true
+    }
+
+    fn can_save(&self) -> bool {
+        self.save_enabled && (!self.party.is_empty() || self.story.enabled) && !self.resolving_round
+    }
+
+    fn write_checkpoint(&self) -> io::Result<()> {
+        write_atomic(&self.save_path, &self.encode_save_with_rng(None))
+    }
+
+    /// Keep a byte-for-byte recovery copy before starting over from an unreadable save.
+    pub(crate) fn preserve_unreadable_save(&self) -> io::Result<Option<PathBuf>> {
+        if !self.save_enabled {
+            return Ok(None);
+        }
+        let bytes = match read_save_file(&self.save_path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if std::str::from_utf8(&bytes).is_ok_and(|text| Game::default().decode_save(text).is_ok()) {
+            return Ok(None);
+        }
+        let (archive, mut file) = create_private_file_near(&self.save_path, "dwm-recovery", "sav")?;
+        let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        if result.is_err() {
+            let _ = fs::remove_file(&archive);
+        }
+        result.map(|()| Some(archive))
     }
     pub fn load_game(&mut self) -> bool {
-        match std::fs::read_to_string(&self.save_path) {
-            Ok(s) => self.decode_save(&s).is_ok(),
-            Err(_) => false,
+        if !self.save_enabled {
+            return false;
         }
+        let result = match read_save_file(&self.save_path) {
+            Ok(bytes) => std::str::from_utf8(&bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|text| self.decode_save(text)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = result {
+            eprintln!("Load failed for {}: {error}", self.save_path.display());
+            return false;
+        }
+        true
     }
     pub fn decode_save(&mut self, text: &str) -> Result<(), String> {
-        let mut next = self.clone();
+        let mut next = Self {
+            save_path: self.save_path.clone(),
+            save_enabled: self.save_enabled,
+            rng: self.rng.clone(),
+            ..Self::default()
+        };
         next.read_save(text)?;
         *self = next;
         Ok(())
@@ -707,7 +914,8 @@ impl Game {
         // The snapshot's `$C899:$C89A` is the shared generator's state.
         let high = self.story.memory.remove(&0xc899);
         let low = self.story.memory.remove(&0xc89a);
-        if high.is_some() || low.is_some() {
+        let snapshot_has_rng = high.is_some() || low.is_some();
+        if snapshot_has_rng {
             self.rng.set_rom(crate::rng::RomRng {
                 state: u16::from_be_bytes([high.unwrap_or(0), low.unwrap_or(0)]),
             });
@@ -716,10 +924,7 @@ impl Game {
             for monster in &mut roster {
                 let name = r.get::<String>()?;
                 if name != "-" {
-                    if name.len() > 12 || !name.bytes().all(|c| c.is_ascii_alphanumeric()) {
-                        return Err("Invalid monster name".into());
-                    }
-                    monster.nickname = name;
+                    monster.nickname = unescape_name(&name).ok_or("Invalid monster name")?;
                 }
             }
         }
@@ -767,18 +972,12 @@ impl Game {
                 monster.ailments = Ailments(r.bounded(0, 0xffff)? as u16);
             }
         }
-        let valid_name = |n: &str| {
-            n.len() <= 12 && !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphanumeric())
-        };
         if r.0.clone().next() == Some("NAMES") {
             r.get::<String>()?;
             for monster in &mut roster {
                 let name = r.get::<String>()?;
                 if name != "-" {
-                    if !valid_name(&name) {
-                        return Err("Invalid monster name".into());
-                    }
-                    monster.nickname = name;
+                    monster.nickname = unescape_name(&name).ok_or("Invalid monster name")?;
                 }
             }
         }
@@ -825,10 +1024,7 @@ impl Game {
             }
             let name = r.get::<String>()?;
             if name != "-" {
-                if !valid_name(&name) {
-                    return Err("Invalid monster name".into());
-                }
-                monster.nickname = name;
+                monster.nickname = unescape_name(&name).ok_or("Invalid monster name")?;
             }
             self.pending_join = Some(PendingJoin {
                 monster,
@@ -925,6 +1121,18 @@ impl Game {
                 return Err("Invalid sleeping box".into());
             }
             self.sleeping = roster.split_off(roster.len() - asleep);
+        }
+        self.legacy_rng_at_load = None;
+        if r.0.clone().next() == Some("RNG") {
+            r.get::<String>()?;
+            self.rng.set_rom(crate::rng::RomRng { state: r.get()? });
+        } else if !snapshot_has_rng {
+            self.legacy_rng_at_load = Some(self.rng.rom().state);
+        }
+        if r.0.clone().next() == Some("SPEED") {
+            r.get::<String>()?;
+            let speed = r.bounded(0, 7)? as u8;
+            self.set_message_speed(speed);
         }
         if roster.len() > crate::farm::ROSTER_SLOTS {
             return Err("Too many monsters".into());
@@ -1112,4 +1320,44 @@ impl Game {
         self.status = "YOUR JOURNEY CONTINUES.".into();
         Ok(())
     }
+}
+
+/// Characters the naming screen's letter page (`$09:$7DC9`) adds to letters
+/// and digits; `…` is its one-tile ellipsis (`$61`).
+pub const NAME_SYMBOLS: &str = "',.;… !?";
+/// A nickname as one save token: bytes other than ASCII letters and digits
+/// become `%XX`, so alphanumeric names keep their old spelling.
+pub fn escape_name(name: &str) -> String {
+    let mut out = String::new();
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+/// Reverses [`escape_name`]; `None` unless the result is 1-12 bytes of
+/// letters, digits and [`NAME_SYMBOLS`].
+pub fn unescape_name(token: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut rest = token.as_bytes();
+    while let Some((&b, tail)) = rest.split_first() {
+        if b == b'%' {
+            let hex = std::str::from_utf8(tail.get(..2)?).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = &tail[2..];
+        } else {
+            bytes.push(b);
+            rest = tail;
+        }
+    }
+    let name = String::from_utf8(bytes).ok()?;
+    (!name.is_empty()
+        && name.len() <= 12
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || NAME_SYMBOLS.contains(c)))
+    .then_some(name)
 }

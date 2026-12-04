@@ -10,7 +10,10 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
+from atomic_output import read_cache, write_text_atomic
+
+CPU_SOURCE = Path(__file__).resolve().parents[1] / 'tests' / 'sm83_leaf.py'
+sys.path.insert(0, str(CPU_SOURCE.parent))
 from sm83_leaf import LeafCpu  # noqa: E402
 
 LOOPS = 0xFFFF
@@ -54,12 +57,19 @@ def free_frames(rom, music):
 
 
 def slot_frames(rom, ids, cache):
-    """`(music slots, effect slots)` free times for `ids`, cached by ROM hash."""
-    key = hashlib.sha256(rom + b'slots-v1' + bytes(sorted(ids))).hexdigest()
-    if cache.exists():
-        saved = json.loads(cache.read_text())
-        if saved.get('key') == key:
-            return {int(k): tuple(v) for k, v in saved['frames'].items()}
-    frames = {music: free_frames(rom, music) for music in sorted(ids)}
-    cache.write_text(json.dumps({'key': key, 'frames': frames}))
+    """Cache slot free times for the ROM, requested IDs and timing sources."""
+    ids = sorted(ids)
+    timing_sources = Path(__file__).read_bytes() + CPU_SOURCE.read_bytes()
+    key = hashlib.sha256(rom + bytes(ids) + timing_sources).hexdigest()
+    saved = read_cache(cache, key, frames=dict)
+    if saved is not None:
+        frames = saved['frames']
+        if frames.keys() == {str(music) for music in ids} and all(
+            isinstance(pair, list) and len(pair) == len(SLOT_GROUPS)
+            and all(type(frame) is int and (frame == LOOPS or 0 <= frame <= LIMIT) for frame in pair)
+            for pair in frames.values()
+        ):
+            return {music: tuple(frames[str(music)]) for music in ids}
+    frames = {music: free_frames(rom, music) for music in ids}
+    write_text_atomic(cache, json.dumps({'key': key, 'frames': frames}))
     return frames

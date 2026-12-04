@@ -1,13 +1,24 @@
 //! Small Linux SDL2/FreeType boundary. All native handles are owned here.
 //! Public drawing/event APIs expose no pointers; game logic is entirely safe Rust.
+use crate::input::{DOWN, InputSource, LEFT, RIGHT, UP};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     ffi::{CStr, CString, c_char, c_int, c_long, c_uint, c_ulong, c_void},
     marker::PhantomData,
+    process::Command,
     ptr::{self, NonNull},
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
+
+const LOGICAL_WIDTH: c_int = 160;
+const LOGICAL_HEIGHT: c_int = 144;
+const SDL_WINDOW_FULLSCREEN: u32 = 0x0001;
+const SDL_WINDOW_FULLSCREEN_DESKTOP: u32 = SDL_WINDOW_FULLSCREEN | 0x1000;
+const SDL_RENDERER_SOFTWARE: u32 = 0x0001;
+const SDL_RENDERER_ACCELERATED: u32 = 0x0002;
+const SDL_RENDERER_PRESENTVSYNC: u32 = 0x0004;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Color(pub u8, pub u8, pub u8);
 #[repr(C)]
@@ -16,6 +27,15 @@ struct Rect {
     y: c_int,
     w: c_int,
     h: c_int,
+}
+#[repr(C)]
+struct RendererInfo {
+    name: *const c_char,
+    flags: u32,
+    num_texture_formats: u32,
+    texture_formats: [u32; 16],
+    max_texture_width: c_int,
+    max_texture_height: c_int,
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -104,9 +124,12 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn SDL_DestroyWindow(window: *mut c_void);
     fn SDL_CreateRenderer(window: *mut c_void, index: c_int, flags: u32) -> *mut c_void;
+    fn SDL_GetRendererInfo(renderer: *mut c_void, info: *mut RendererInfo) -> c_int;
     fn SDL_DestroyRenderer(renderer: *mut c_void);
+    fn SDL_GetRendererOutputSize(renderer: *mut c_void, w: *mut c_int, h: *mut c_int) -> c_int;
     fn SDL_RenderSetLogicalSize(renderer: *mut c_void, w: c_int, h: c_int) -> c_int;
     fn SDL_SetRenderDrawColor(renderer: *mut c_void, r: u8, g: u8, b: u8, a: u8) -> c_int;
+    fn SDL_RenderClear(renderer: *mut c_void) -> c_int;
     fn SDL_RenderFillRect(renderer: *mut c_void, rect: *const Rect) -> c_int;
     fn SDL_RenderDrawRect(renderer: *mut c_void, rect: *const Rect) -> c_int;
     fn SDL_RenderDrawPoint(renderer: *mut c_void, x: c_int, y: c_int) -> c_int;
@@ -207,9 +230,31 @@ struct Glyph {
     advance: i32,
     points: Vec<(i32, i32)>,
 }
+fn glyph_pixel(row: &[u8], column: usize, pixel_mode: u8) -> bool {
+    match pixel_mode {
+        // FT_PIXEL_MODE_MONO stores the leftmost pixel in the high bit.
+        1 => row
+            .get(column / 8)
+            .is_some_and(|byte| byte & (0x80 >> (column % 8)) != 0),
+        // FT_PIXEL_MODE_GRAY uses a byte per pixel.
+        2 => row.get(column).is_some_and(|&coverage| coverage > 48),
+        _ => false,
+    }
+}
 struct NativeFont {
     library: *mut c_void,
     face: *mut FtFacePrefix,
+}
+impl NativeFont {
+    fn open_face(&mut self, path: &CStr, index: c_long) -> bool {
+        let mut face = ptr::null_mut();
+        // SAFETY: the library is alive and path is a valid C string for this call.
+        if unsafe { FT_New_Face(self.library, path.as_ptr(), index, &mut face) } != 0 {
+            return false;
+        }
+        self.face = face;
+        true
+    }
 }
 impl Drop for NativeFont {
     fn drop(&mut self) {
@@ -224,6 +269,23 @@ impl Drop for NativeFont {
         }
     }
 }
+fn system_monospace_face() -> Option<(CString, c_long)> {
+    let output = Command::new("fc-match")
+        .args(["--format=%{file}\\n%{index}", "monospace"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Split from the end so a newline in a Linux font path remains part of it.
+    let mut fields = output.stdout.rsplitn(2, |&byte| byte == b'\n');
+    let index = std::str::from_utf8(fields.next()?).ok()?.parse().ok()?;
+    let file = fields.next().filter(|file| !file.is_empty())?;
+    if index < 0 {
+        return None;
+    }
+    Some((CString::new(file).ok()?, index))
+}
 fn load_font() -> Result<Vec<Glyph>, String> {
     let mut native = NativeFont {
         library: ptr::null_mut(),
@@ -234,18 +296,19 @@ fn load_font() -> Result<Vec<Glyph>, String> {
         return Err("FreeType initialization failed".into());
     }
     for path in [
-        "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-        "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+        c"/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+        c"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        c"/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        c"/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
     ] {
-        let path = CString::new(path).unwrap();
-        let mut face = ptr::null_mut();
-        // SAFETY: library is alive and path is a valid C string for this call.
-        if unsafe { FT_New_Face(native.library, path.as_ptr(), 0, &mut face) } == 0 {
-            native.face = face;
+        if native.open_face(path, 0) {
             break;
         }
+    }
+    if native.face.is_null()
+        && let Some((path, index)) = system_monospace_face()
+    {
+        native.open_face(&path, index);
     }
     if native.face.is_null() {
         return Err("Install a system monospace font (for example ttf-dejavu)".into());
@@ -268,14 +331,14 @@ fn load_font() -> Result<Vec<Glyph>, String> {
             let slot = &*slot;
             let bitmap = &slot.bitmap;
             let mut points = vec![];
-            if bitmap.pixel_mode == 2 && !bitmap.buffer.is_null() {
+            if matches!(bitmap.pixel_mode, 1 | 2) && !bitmap.buffer.is_null() {
                 for row in 0..bitmap.rows {
+                    // FreeType's signed pitch reaches the next row in either orientation.
+                    let start = bitmap.buffer.offset(row as isize * bitmap.pitch as isize);
+                    let scanline =
+                        std::slice::from_raw_parts(start, bitmap.pitch.unsigned_abs() as usize);
                     for col in 0..bitmap.width {
-                        if *bitmap
-                            .buffer
-                            .offset(row as isize * bitmap.pitch as isize + col as isize)
-                            > 48
-                        {
+                        if glyph_pixel(scanline, col as usize, bitmap.pixel_mode) {
                             points.push((
                                 slot.bitmap_left + col as i32,
                                 -slot.bitmap_top + row as i32,
@@ -297,6 +360,13 @@ pub enum Event {
     Quit,
     Key(i32),
     KeyUp(i32),
+    ControllerKey {
+        source: InputSource,
+        key: i32,
+        pressed: bool,
+    },
+    ControllerRemoved(i32),
+    ControllerRemapped(i32),
     FocusLost,
     Other,
 }
@@ -332,25 +402,18 @@ pub fn controller_button_key(button: u8) -> Option<i32> {
         6 => 9,
         9 => b'p' as i32,
         10 => b'i' as i32,
-        11 => crate::input::UP,
-        12 => crate::input::DOWN,
-        13 => crate::input::LEFT,
-        14 => crate::input::RIGHT,
+        11 => UP,
+        12 => DOWN,
+        13 => LEFT,
+        14 => RIGHT,
         _ => return None,
     })
 }
 /// The left stick as a D-pad. `held` is the axis' current direction (-1, 0
-/// or 1); a direction presses past half travel and releases below a quarter,
-/// so a resting stick does not chatter. Returns the new direction and the
-/// key events for the change.
-pub fn stick_direction(axis: u8, held: i8, value: i16) -> (i8, Vec<Event>) {
-    let (negative, positive) = match axis {
-        0 => (crate::input::LEFT, crate::input::RIGHT),
-        1 => (crate::input::UP, crate::input::DOWN),
-        _ => return (held, vec![]),
-    };
+/// or 1). Half travel presses a direction, and a quarter travel releases it.
+fn stick_direction(held: i8, value: i16) -> i8 {
     let value = i32::from(value);
-    let next = if value >= 16_384 {
+    if value >= 16_384 {
         1
     } else if value <= -16_384 {
         -1
@@ -358,31 +421,22 @@ pub fn stick_direction(axis: u8, held: i8, value: i16) -> (i8, Vec<Event>) {
         0
     } else {
         held
-    };
-    let key = |direction: i8| if direction < 0 { negative } else { positive };
-    let mut events = vec![];
-    if next != held {
-        if held != 0 {
-            events.push(Event::KeyUp(key(held)));
-        }
-        if next != 0 {
-            events.push(Event::Key(key(next)));
-        }
     }
-    (next, events)
 }
 pub const F11: i32 = 1_073_741_892;
+struct Controller {
+    handle: NonNull<c_void>,
+    stick: [i8; 2],
+}
 pub struct Platform {
     window: NonNull<c_void>,
     renderer: NonNull<c_void>,
+    renderer_vsync: bool,
     glyphs: Vec<Glyph>,
     /// Open controllers by joystick instance ID.
-    controllers: Vec<(i32, NonNull<c_void>)>,
-    /// Left stick direction per axis, see `stick_direction`.
-    stick: [i8; 2],
+    controllers: HashMap<i32, Controller>,
     pending: VecDeque<Event>,
-    _main_thread: PhantomData<Rc<()>>,
-    _session: Session,
+    session: Rc<Session>,
 }
 fn error() -> String {
     // SAFETY: SDL_GetError returns a static, null-terminated string.
@@ -392,9 +446,21 @@ fn error() -> String {
             .into_owned()
     }
 }
+
+fn update_integer_scale(renderer: NonNull<c_void>) {
+    let (mut width, mut height) = (0, 0);
+    // SAFETY: the renderer is live and both output dimensions are writable.
+    unsafe {
+        if SDL_GetRendererOutputSize(renderer.as_ptr(), &mut width, &mut height) == 0 {
+            let whole_pixels = width >= LOGICAL_WIDTH && height >= LOGICAL_HEIGHT;
+            SDL_RenderSetIntegerScale(renderer.as_ptr(), c_int::from(whole_pixels));
+        }
+    }
+}
+
 impl Platform {
     pub fn new() -> Result<Self, String> {
-        let session = Session::acquire()?;
+        let session = Rc::new(Session::acquire()?);
         let glyphs = load_font()?;
         // SAFETY: SDL is initialized and used on the main thread. Handles are
         // checked for null; all error paths release their acquired resources.
@@ -407,40 +473,45 @@ impl Platform {
                 title.as_ptr(),
                 0x2fff0000,
                 0x2fff0000,
-                640,
-                576,
+                LOGICAL_WIDTH * 4,
+                LOGICAL_HEIGHT * 4,
                 0x20 | 0x2000,
             )) else {
                 let e = error();
                 return Err(e);
             };
-            let mut renderer = SDL_CreateRenderer(window.as_ptr(), -1, 2 | 4);
+            let mut renderer = SDL_CreateRenderer(
+                window.as_ptr(),
+                -1,
+                SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC,
+            );
             if renderer.is_null() {
-                renderer = SDL_CreateRenderer(window.as_ptr(), -1, 1);
+                renderer = SDL_CreateRenderer(window.as_ptr(), -1, SDL_RENDERER_SOFTWARE);
             }
             let Some(renderer) = NonNull::new(renderer) else {
                 let e = error();
                 SDL_DestroyWindow(window.as_ptr());
                 return Err(e);
             };
-            if SDL_RenderSetLogicalSize(renderer.as_ptr(), 160, 144) != 0 {
+            // SDL can accept the renderer request while dropping vsync.
+            let mut info = std::mem::MaybeUninit::<RendererInfo>::uninit();
+            let renderer_vsync = SDL_GetRendererInfo(renderer.as_ptr(), info.as_mut_ptr()) == 0
+                && (*info.as_ptr()).flags & SDL_RENDERER_PRESENTVSYNC != 0;
+            if SDL_RenderSetLogicalSize(renderer.as_ptr(), LOGICAL_WIDTH, LOGICAL_HEIGHT) != 0 {
                 let e = error();
                 SDL_DestroyRenderer(renderer.as_ptr());
                 SDL_DestroyWindow(window.as_ptr());
                 return Err(e);
             }
-            // Whole-pixel scaling keeps the tiles even in any window size;
-            // failure only leaves SDL's default stretching.
-            SDL_RenderSetIntegerScale(renderer.as_ptr(), 1);
+            update_integer_scale(renderer);
             Ok(Self {
                 window,
                 renderer,
+                renderer_vsync,
                 glyphs,
-                controllers: vec![],
-                stick: [0; 2],
+                controllers: HashMap::new(),
                 pending: VecDeque::new(),
-                _main_thread: PhantomData,
-                _session: session,
+                session,
             })
         }
     }
@@ -460,22 +531,33 @@ impl Platform {
                 0x100 => Event::Quit,
                 0x300 if event.key.repeat == 0 => Event::Key(event.key.keysym.sym),
                 0x301 => Event::KeyUp(event.key.keysym.sym),
+                // Size and display changes can change the drawable pixel count.
+                0x200 if matches!(event.window.event, 6 | 18) => {
+                    update_integer_scale(self.renderer);
+                    Event::Other
+                }
                 // SDL_WINDOWEVENT_FOCUS_LOST: clear held input when tabbing away.
-                0x200 if event.window.event == 13 => Event::FocusLost,
-                0x650 => {
-                    let axis = event.caxis.axis;
-                    if let Some(held) = self.stick.get_mut(usize::from(axis)) {
-                        let (next, events) = stick_direction(axis, *held, event.caxis.value);
-                        *held = next;
-                        self.pending.extend(events);
+                0x200 if event.window.event == 13 => {
+                    for controller in self.controllers.values_mut() {
+                        controller.stick = [0; 2];
                     }
+                    Event::FocusLost
+                }
+                0x200 if event.window.event == 14 => Event::Quit,
+                0x650 => {
+                    self.queue_stick_events(event.caxis);
                     self.pending.pop_front().unwrap_or(Event::Other)
                 }
-                0x651 | 0x652 => match controller_button_key(event.cbutton.button) {
-                    Some(key) if event.kind == 0x651 => Event::Key(key),
-                    Some(key) => Event::KeyUp(key),
-                    None => Event::Other,
-                },
+                0x651 | 0x652 if self.controllers.contains_key(&event.cbutton.which) => {
+                    match controller_button_key(event.cbutton.button) {
+                        Some(key) => Event::ControllerKey {
+                            source: InputSource::ControllerButton(event.cbutton.which),
+                            key,
+                            pressed: event.kind == 0x651,
+                        },
+                        None => Event::Other,
+                    }
+                }
                 // SDL reports controllers already plugged in at start-up as
                 // added too.
                 0x653 => {
@@ -483,11 +565,45 @@ impl Platform {
                     Event::Other
                 }
                 0x654 => {
-                    self.close_controller(event.cdevice.which);
-                    Event::FocusLost
+                    let id = event.cdevice.which;
+                    self.close_controller(id);
+                    Event::ControllerRemoved(id)
+                }
+                0x655 => {
+                    let id = event.cdevice.which;
+                    if let Some(controller) = self.controllers.get_mut(&id) {
+                        controller.stick = [0; 2];
+                        Event::ControllerRemapped(id)
+                    } else {
+                        Event::Other
+                    }
                 }
                 _ => Event::Other,
             })
+        }
+    }
+    fn queue_stick_events(&mut self, event: ControllerAxisEvent) {
+        let Some(controller) = self.controllers.get_mut(&event.which) else {
+            return;
+        };
+        let keys = match event.axis {
+            0 => [LEFT, RIGHT],
+            1 => [UP, DOWN],
+            _ => return,
+        };
+        let held = &mut controller.stick[usize::from(event.axis)];
+        let next = stick_direction(*held, event.value);
+        if next != *held {
+            for (direction, pressed) in [(*held, false), (next, true)] {
+                if direction != 0 {
+                    self.pending.push_back(Event::ControllerKey {
+                        source: InputSource::ControllerStick(event.which),
+                        key: keys[usize::from(direction > 0)],
+                        pressed,
+                    });
+                }
+            }
+            *held = next;
         }
     }
     fn open_controller(&mut self, index: c_int) {
@@ -501,32 +617,53 @@ impl Platform {
                 return;
             };
             let id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controller.as_ptr()));
-            if self.controllers.iter().any(|&(open, _)| open == id) {
-                // Opening twice adds a reference; drop the extra one.
+            if id < 0 {
                 SDL_GameControllerClose(controller.as_ptr());
-            } else {
-                self.controllers.push((id, controller));
+                return;
+            }
+            match self.controllers.entry(id) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Controller {
+                        handle: controller,
+                        stick: [0; 2],
+                    });
+                }
+                // Opening twice adds a reference; drop the extra one.
+                std::collections::hash_map::Entry::Occupied(_) => {
+                    SDL_GameControllerClose(controller.as_ptr())
+                }
             }
         }
     }
     fn close_controller(&mut self, id: i32) {
-        self.controllers.retain(|&(open, controller)| {
-            if open == id {
-                // SAFETY: the handle was opened by `open_controller` and is
-                // closed exactly once, here or in Drop.
-                unsafe { SDL_GameControllerClose(controller.as_ptr()) };
-            }
-            open != id
-        });
-        self.stick = [0; 2];
+        if let Some(controller) = self.controllers.remove(&id) {
+            // SAFETY: the handle was opened by `open_controller` and is
+            // closed exactly once, here or in Drop.
+            unsafe { SDL_GameControllerClose(controller.handle.as_ptr()) };
+        }
     }
     /// Switches between the window and desktop-sized fullscreen.
-    pub fn toggle_fullscreen(&mut self) {
-        // SAFETY: the window is owned and alive; SDL reports failure by
-        // return value, which leaves the current mode.
+    pub fn toggle_fullscreen(&mut self) -> Result<(), String> {
+        // SAFETY: the window is owned and alive on this thread.
         unsafe {
-            let fullscreen = SDL_GetWindowFlags(self.window.as_ptr()) & 0x1001 == 0x1001;
-            SDL_SetWindowFullscreen(self.window.as_ptr(), if fullscreen { 0 } else { 0x1001 });
+            let flags = SDL_GetWindowFlags(self.window.as_ptr());
+            let mode = if flags & SDL_WINDOW_FULLSCREEN != 0 {
+                0
+            } else {
+                SDL_WINDOW_FULLSCREEN_DESKTOP
+            };
+            if SDL_SetWindowFullscreen(self.window.as_ptr(), mode) != 0 {
+                return Err(error());
+            }
+        }
+        update_integer_scale(self.renderer);
+        Ok(())
+    }
+    pub(crate) fn clear(&mut self) {
+        // SAFETY: this platform owns a live renderer on the current thread.
+        unsafe {
+            SDL_SetRenderDrawColor(self.renderer.as_ptr(), 0, 0, 0, 255);
+            SDL_RenderClear(self.renderer.as_ptr());
         }
     }
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: Color) {
@@ -545,13 +682,21 @@ impl Platform {
             SDL_RenderDrawRect(self.renderer.as_ptr(), &rect);
         }
     }
+    fn glyph(&self, ch: char) -> &Glyph {
+        self.glyphs
+            .get(ch.to_ascii_uppercase() as usize)
+            .unwrap_or(&self.glyphs[usize::from(b'?')])
+    }
+    pub fn text_width(&self, text: &str) -> i32 {
+        text.chars().map(|ch| self.glyph(ch).advance).sum()
+    }
     pub fn text(&mut self, mut x: i32, baseline: i32, text: &str, c: Color) {
         // SAFETY: renderer is alive; glyph points are owned Rust values and SDL
         // clips coordinates to the logical render target.
         unsafe {
             SDL_SetRenderDrawColor(self.renderer.as_ptr(), c.0, c.1, c.2, 255);
-            for ch in text.to_ascii_uppercase().bytes() {
-                let glyph = &self.glyphs[if ch < 128 { ch as usize } else { b'?' as usize }];
+            for ch in text.chars() {
+                let glyph = self.glyph(ch);
                 for &(dx, dy) in &glyph.points {
                     SDL_RenderDrawPoint(self.renderer.as_ptr(), x + dx, baseline + dy);
                 }
@@ -566,19 +711,42 @@ impl Platform {
             SDL_Delay(1);
         }
     }
+    pub fn uses_vsync(&self) -> bool {
+        self.renderer_vsync
+    }
     /// Read the physical framebuffer for headless rendering regression checks.
     pub fn pixels(&mut self) -> Result<Vec<u8>, String> {
-        let mut data = vec![0; 640 * 576 * 4];
+        let (mut width, mut height) = (0, 0);
+        // SAFETY: the renderer is live and both output pointers are writable.
+        if unsafe { SDL_GetRendererOutputSize(self.renderer.as_ptr(), &mut width, &mut height) }
+            != 0
+        {
+            return Err(error());
+        }
+        if width <= 0 || height <= 0 {
+            return Err("The SDL renderer has no framebuffer".into());
+        }
+        let pitch = width.checked_mul(4).ok_or("Framebuffer is too wide")?;
+        let len = (pitch as usize)
+            .checked_mul(height as usize)
+            .ok_or("Framebuffer is too large")?;
+        let mut data = vec![0; len];
         let rect = Rect {
             x: 0,
             y: 0,
-            w: 640,
-            h: 576,
+            w: width,
+            h: height,
         };
-        // SAFETY: data has pitch*height bytes, rect is within the original window.
-        if unsafe {
-            SDL_RenderReadPixels(
-                self.renderer.as_ptr(),
+        let renderer = self.renderer.as_ptr();
+        // SAFETY: the explicit rectangle limits writes to the allocated buffer.
+        unsafe {
+            // SDL clips readback to the viewport. Read the full physical output
+            // with logical sizing disabled, then restore it for the next draw.
+            if SDL_RenderSetLogicalSize(renderer, 0, 0) != 0 {
+                return Err(error());
+            }
+            let status = SDL_RenderReadPixels(
+                renderer,
                 &rect,
                 if cfg!(target_endian = "little") {
                     0x16762004
@@ -586,22 +754,25 @@ impl Platform {
                     0x16462004
                 },
                 data.as_mut_ptr().cast(),
-                640 * 4,
-            )
-        } != 0
-        {
-            Err(error())
-        } else {
-            Ok(data)
+                pitch,
+            );
+            let read_error = (status != 0).then(error);
+            if SDL_RenderSetLogicalSize(renderer, LOGICAL_WIDTH, LOGICAL_HEIGHT) != 0 {
+                return Err(error());
+            }
+            if let Some(error) = read_error {
+                return Err(error);
+            }
         }
+        Ok(data)
     }
 }
 impl Drop for Platform {
     fn drop(&mut self) {
         // SAFETY: handles are private, uniquely owned, and destroyed in dependency order.
         unsafe {
-            for &(_, controller) in &self.controllers {
-                SDL_GameControllerClose(controller.as_ptr());
+            for controller in self.controllers.values() {
+                SDL_GameControllerClose(controller.handle.as_ptr());
             }
             SDL_DestroyRenderer(self.renderer.as_ptr());
             SDL_DestroyWindow(self.window.as_ptr());
@@ -612,7 +783,113 @@ impl Drop for Platform {
 mod tests {
     use super::*;
     unsafe extern "C" {
+        fn SDL_WasInit(flags: u32) -> u32;
         fn SDL_PushEvent(event: *mut SdlEvent) -> c_int;
+        fn SDL_SetWindowSize(window: *mut c_void, w: c_int, h: c_int);
+        fn SDL_GetWindowID(window: *mut c_void) -> u32;
+        fn SDL_RenderGetIntegerScale(renderer: *mut c_void) -> c_int;
+        fn SDL_JoystickAttachVirtual(
+            kind: c_int,
+            axes: c_int,
+            buttons: c_int,
+            hats: c_int,
+        ) -> c_int;
+        fn SDL_JoystickDetachVirtual(device_index: c_int) -> c_int;
+        fn SDL_JoystickGetDeviceInstanceID(device_index: c_int) -> i32;
+    }
+    #[test]
+    fn glyph_rows_handle_packed_and_grayscale_pixels() {
+        let packed = [0b1000_0001];
+        assert!(glyph_pixel(&packed, 0, 1));
+        assert!(!glyph_pixel(&packed, 1, 1));
+        assert!(glyph_pixel(&packed, 7, 1));
+        assert!(!glyph_pixel(&packed, 8, 1));
+        assert!(!glyph_pixel(&[48, 96], 0, 2));
+        assert!(glyph_pixel(&[48, 96], 1, 2));
+        assert!(!glyph_pixel(&[48, 96], 2, 2));
+    }
+    #[test]
+    #[ignore = "Requires SDL video; make check uses the dummy driver"]
+    fn native_framebuffer_readback_tracks_window_size() {
+        let mut platform = Platform::new().unwrap();
+        for (width, height) in [(800, 720), (80, 72), (480, 432)] {
+            // SAFETY: the owned window is live and operated on this thread.
+            unsafe { SDL_SetWindowSize(platform.window.as_ptr(), width, height) };
+            while platform.poll_event().is_some() {}
+            // SAFETY: the renderer is still owned by the live platform.
+            let integer_scale = unsafe { SDL_RenderGetIntegerScale(platform.renderer.as_ptr()) };
+            assert_eq!(
+                integer_scale,
+                c_int::from(width >= LOGICAL_WIDTH && height >= LOGICAL_HEIGHT)
+            );
+            platform.fill(0, 0, 160, 144, Color(27, 38, 49));
+            let pixels = platform.pixels().unwrap();
+            assert_eq!(pixels.len(), (width * height * 4) as usize);
+            let mismatch = pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .find(|(_, pixel)| pixel[..3] != [27, 38, 49]);
+            assert!(
+                mismatch.is_none(),
+                "{width}×{height} first mismatch {mismatch:?}"
+            );
+            platform.fill(0, 0, 8, 8, Color(255, 0, 0));
+            platform.fill(152, 136, 8, 8, Color(0, 0, 255));
+            let pixels = platform.pixels().unwrap();
+            assert_eq!(pixels[..3], [255, 0, 0]);
+            assert_eq!(pixels[pixels.len() - 4..pixels.len() - 1], [0, 0, 255]);
+        }
+    }
+    #[test]
+    #[ignore = "Requires SDL video; make check uses the dummy driver"]
+    fn native_frames_clear_the_borders_outside_the_canvas() {
+        let mut platform = Platform::new().unwrap();
+        // SAFETY: the owned window is live and operated on this thread.
+        unsafe { SDL_SetWindowSize(platform.window.as_ptr(), 500, 450) };
+        while platform.poll_event().is_some() {}
+        // SAFETY: the owned renderer is live and operated on this thread.
+        unsafe {
+            SDL_SetRenderDrawColor(platform.renderer.as_ptr(), 255, 0, 0, 255);
+            assert_eq!(SDL_RenderClear(platform.renderer.as_ptr()), 0);
+        }
+        assert_eq!(platform.pixels().unwrap()[..3], [255, 0, 0]);
+
+        let mut game = crate::game::Game::default();
+        game.boot_front_end();
+        crate::render::draw(&mut game, &mut platform);
+
+        let pixels = platform.pixels().unwrap();
+        assert_eq!(pixels[..3], [0, 0, 0]);
+        assert_eq!(pixels[pixels.len() - 4..pixels.len() - 1], [0, 0, 0]);
+        let center = (225 * 500 + 250) * 4;
+        assert_ne!(pixels[center..center + 3], [0, 0, 0]);
+    }
+    #[test]
+    #[ignore = "Requires SDL video and audio; make check uses the dummy drivers"]
+    fn native_audio_keeps_sdl_alive_after_the_window_closes() {
+        let platform = Platform::new().unwrap();
+        let mut audio = NativeAudio::new(&platform).unwrap();
+        drop(platform);
+
+        assert!(Platform::new().is_err());
+        audio.pump(&mut crate::game::Game::default()).unwrap();
+
+        drop(audio);
+        assert!(Platform::new().is_ok());
+    }
+    #[test]
+    #[ignore = "Requires SDL video and audio; make check uses the dummy drivers"]
+    fn native_audio_releases_the_audio_subsystem_while_the_window_stays_open() {
+        let platform = Platform::new().unwrap();
+        for _ in 0..2 {
+            let audio = NativeAudio::new(&platform).unwrap();
+            // SAFETY: SDL reports the flags for the live process-wide session.
+            assert_ne!(unsafe { SDL_WasInit(SDL_INIT_AUDIO) }, 0);
+            drop(audio);
+            assert_eq!(unsafe { SDL_WasInit(SDL_INIT_AUDIO) }, 0);
+        }
     }
     #[test]
     #[ignore = "Requires SDL video; make check uses the dummy driver"]
@@ -648,6 +925,21 @@ mod tests {
         // SAFETY: the union remains valid and writable for SDL's timestamp update.
         assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
         assert_eq!(next_event(&mut platform), Some(Event::Other));
+
+        event.window = WindowEvent {
+            kind: 0x200,
+            timestamp: 0,
+            // SAFETY: SDL issued this window handle and the platform still owns it.
+            window_id: unsafe { SDL_GetWindowID(platform.window.as_ptr()) },
+            event: 14,
+            padding: [0; 3],
+            data1: 0,
+            data2: 0,
+        };
+        // SAFETY: the complete window event is initialized in the union storage.
+        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
+        assert_eq!(next_event(&mut platform), Some(Event::Quit));
+
         event.kind = 0x100;
         // SAFETY: type selects SDL's quit variant, whose remaining fields are initialized.
         assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
@@ -657,64 +949,131 @@ mod tests {
     #[ignore = "Requires SDL video; make check uses the dummy driver"]
     fn native_controller_events() {
         fn next_event(platform: &mut Platform) -> Option<Event> {
-            (0..10).find_map(|_| platform.poll_event())
+            (0..20).find_map(|_| platform.poll_event().filter(|event| *event != Event::Other))
         }
+        fn attach_controller() -> (c_int, i32) {
+            // SAFETY: SDL is initialized on this thread. Type 1 is a game controller.
+            let index = unsafe { SDL_JoystickAttachVirtual(1, 6, 15, 0) };
+            assert!(index >= 0, "{}", error());
+            // SAFETY: the device index came from the successful attach call.
+            let id = unsafe { SDL_JoystickGetDeviceInstanceID(index) };
+            assert!(id >= 0, "{}", error());
+            (index, id)
+        }
+        fn push(event: &mut SdlEvent) {
+            // SAFETY: SDL copies the initialized event from writable union storage.
+            assert_eq!(unsafe { SDL_PushEvent(event) }, 1);
+        }
+        let controller_key = |source, key, pressed| {
+            Some(Event::ControllerKey {
+                source,
+                key,
+                pressed,
+            })
+        };
         let mut platform = Platform::new().unwrap();
-        while platform.poll_event().is_some() {}
+        let (_, first) = attach_controller();
+        let (second_index, second) = attach_controller();
+        while next_event(&mut platform).is_some() {}
         let mut event = SdlEvent { padding: [0; 7] };
         event.cbutton = ControllerButtonEvent {
             kind: 0x651,
             timestamp: 0,
-            which: 0,
+            which: first,
             button: 0,
             state: 1,
             padding: [0; 2],
         };
-        // SAFETY: the complete union storage is initialized, and SDL copies it.
-        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
-        assert_eq!(next_event(&mut platform), Some(Event::Key(b'z' as i32)));
+        push(&mut event);
+        let button = InputSource::ControllerButton(first);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(button, b'z' as i32, true)
+        );
         event.kind = 0x652;
-        // SAFETY: as above.
-        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
-        assert_eq!(next_event(&mut platform), Some(Event::KeyUp(b'z' as i32)));
+        push(&mut event);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(button, b'z' as i32, false)
+        );
         // A stick swung from right to left releases one key and presses the
         // other, queued over two polls.
-        for value in [i16::MAX, i16::MIN] {
+        let mut push_axis = |which, value| {
             event.caxis = ControllerAxisEvent {
                 kind: 0x650,
                 timestamp: 0,
-                which: 0,
+                which,
                 axis: 0,
                 padding: [0; 3],
                 value,
                 padding4: 0,
             };
-            // SAFETY: as above.
-            assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
-        }
-        assert_eq!(
-            next_event(&mut platform),
-            Some(Event::Key(crate::input::RIGHT))
-        );
-        assert_eq!(
-            next_event(&mut platform),
-            Some(Event::KeyUp(crate::input::RIGHT))
-        );
-        assert_eq!(
-            next_event(&mut platform),
-            Some(Event::Key(crate::input::LEFT))
-        );
-        // Removing a controller that was never opened only clears held input.
-        event.cdevice = ControllerDeviceEvent {
-            kind: 0x654,
-            timestamp: 0,
-            which: 7,
+            push(&mut event);
         };
-        // SAFETY: as above.
-        assert_eq!(unsafe { SDL_PushEvent(&mut event) }, 1);
-        assert_eq!(next_event(&mut platform), Some(Event::FocusLost));
-        platform.toggle_fullscreen();
-        platform.toggle_fullscreen();
+        push_axis(first, i16::MAX);
+        push_axis(first, i16::MIN);
+        let stick = InputSource::ControllerStick(first);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(stick, RIGHT, true)
+        );
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(stick, RIGHT, false)
+        );
+        assert_eq!(next_event(&mut platform), controller_key(stick, LEFT, true));
+
+        // A second controller can move the same axis independently.
+        push_axis(second, i16::MIN);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(InputSource::ControllerStick(second), LEFT, true)
+        );
+        // SAFETY: the second virtual device is still attached at this index.
+        assert_eq!(unsafe { SDL_JoystickDetachVirtual(second_index) }, 0);
+        assert_eq!(
+            next_event(&mut platform),
+            Some(Event::ControllerRemoved(second))
+        );
+        push_axis(second, i16::MAX);
+        push_axis(first, 0);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(stick, LEFT, false)
+        );
+
+        push_axis(first, i16::MAX);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(stick, RIGHT, true)
+        );
+        let mut remap = SdlEvent { padding: [0; 7] };
+        remap.cdevice = ControllerDeviceEvent {
+            kind: 0x655,
+            timestamp: 0,
+            which: first,
+        };
+        push(&mut remap);
+        assert_eq!(
+            next_event(&mut platform),
+            Some(Event::ControllerRemapped(first))
+        );
+        push_axis(first, i16::MAX);
+        assert_eq!(
+            next_event(&mut platform),
+            controller_key(stick, RIGHT, true)
+        );
+        platform.toggle_fullscreen().unwrap();
+        // SAFETY: the window remains owned by this platform.
+        let flags = unsafe { SDL_GetWindowFlags(platform.window.as_ptr()) };
+        assert_eq!(
+            flags & SDL_WINDOW_FULLSCREEN_DESKTOP,
+            SDL_WINDOW_FULLSCREEN_DESKTOP
+        );
+        platform.toggle_fullscreen().unwrap();
+        // SAFETY: the window remains owned by this platform.
+        let flags = unsafe { SDL_GetWindowFlags(platform.window.as_ptr()) };
+        assert_eq!(flags & SDL_WINDOW_FULLSCREEN, 0);
     }
     #[test]
     fn controller_buttons_map_to_keys() {
@@ -732,18 +1091,12 @@ mod tests {
     }
     #[test]
     fn stick_presses_and_releases_with_hysteresis() {
-        use crate::input::{LEFT, RIGHT, UP};
-        assert_eq!(stick_direction(0, 0, 12_000), (0, vec![]));
-        assert_eq!(stick_direction(0, 0, 20_000), (1, vec![Event::Key(RIGHT)]));
+        assert_eq!(stick_direction(0, 12_000), 0);
+        assert_eq!(stick_direction(0, 20_000), 1);
         // Between a quarter and half travel the direction holds.
-        assert_eq!(stick_direction(0, 1, 12_000), (1, vec![]));
-        assert_eq!(stick_direction(0, 1, 4_000), (0, vec![Event::KeyUp(RIGHT)]));
-        assert_eq!(
-            stick_direction(0, 1, i16::MIN),
-            (-1, vec![Event::KeyUp(RIGHT), Event::Key(LEFT)])
-        );
-        assert_eq!(stick_direction(1, 0, -30_000), (-1, vec![Event::Key(UP)]));
-        assert_eq!(stick_direction(2, 0, 30_000), (0, vec![]));
+        assert_eq!(stick_direction(1, 12_000), 1);
+        assert_eq!(stick_direction(1, 4_000), 0);
+        assert_eq!(stick_direction(1, i16::MIN), -1);
     }
     #[test]
     fn abi_layout() {
@@ -872,9 +1225,12 @@ struct AudioSpec {
     callback: Option<unsafe extern "C" fn(*mut c_void, *mut u8, c_int)>,
     userdata: *mut c_void,
 }
+const SDL_INIT_AUDIO: u32 = 0x10;
+
 #[link(name = "SDL2")]
 unsafe extern "C" {
     fn SDL_InitSubSystem(flags: u32) -> c_int;
+    fn SDL_QuitSubSystem(flags: u32);
     fn SDL_OpenAudioDevice(
         name: *const c_char,
         capture: c_int,
@@ -897,9 +1253,10 @@ pub struct NativeAudio {
     effect_remaining: u32,
     /// NR50 (`$FF24`): left volume in bits 4–6, right in bits 0–2.
     volume: u8,
+    _session: Rc<Session>,
 }
 impl NativeAudio {
-    pub fn new(_platform: &Platform) -> Result<Self, String> {
+    pub fn new(platform: &Platform) -> Result<Self, String> {
         use crate::data::*;
         let music = SoundDecoder::new(ROM_MUSIC_GBS)?;
         let effects = SoundDecoder::new(ROM_EFFECTS_GBS)?;
@@ -921,18 +1278,18 @@ impl NativeAudio {
         // SAFETY: SDL video has already established the main-thread session;
         // queued audio uses no Rust callback and SDL copies every sample buffer.
         let device = unsafe {
-            if SDL_InitSubSystem(0x10) != 0 {
+            if SDL_InitSubSystem(SDL_INIT_AUDIO) != 0 {
                 return Err(error());
             }
-            SDL_OpenAudioDevice(ptr::null(), 0, &wanted, ptr::null_mut(), 0)
-        };
-        if device == 0 {
-            return Err(error());
-        }
-        // SAFETY: the returned device is valid and exclusively owned.
-        unsafe {
+            let device = SDL_OpenAudioDevice(ptr::null(), 0, &wanted, ptr::null_mut(), 0);
+            if device == 0 {
+                let error = error();
+                SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                return Err(error);
+            }
             SDL_PauseAudioDevice(device, 0);
-        }
+            device
+        };
         Ok(Self {
             device,
             music,
@@ -941,6 +1298,7 @@ impl NativeAudio {
             effect: false,
             effect_remaining: 0,
             volume: 0x77,
+            _session: Rc::clone(&platform.session),
         })
     }
     pub fn pump(&mut self, game: &mut crate::game::Game) -> Result<(), String> {
@@ -970,15 +1328,22 @@ impl NativeAudio {
                 _ => {}
             }
         }
-        // Keep at most two VBlank-sized chunks queued (about 33 ms).
+        const CHUNK_SAMPLES: usize = 1470;
+        const CHUNK_BYTES: u32 = (CHUNK_SAMPLES * std::mem::size_of::<i16>()) as u32;
+        // Fill about 33 ms of audio from one queue reading so a fast-draining
+        // device always yields back to the event loop.
         // SAFETY: the device remains open until this owner is dropped.
-        while unsafe { SDL_GetQueuedAudioSize(self.device) } < 5880 {
-            let mut samples = [0i16; 1470];
+        let queued = unsafe { SDL_GetQueuedAudioSize(self.device) };
+        let chunks = (2 * CHUNK_BYTES)
+            .saturating_sub(queued)
+            .div_ceil(CHUNK_BYTES);
+        for _ in 0..chunks {
+            let mut samples = [0i16; CHUNK_SAMPLES];
             if self.music_id != 0 {
                 self.music.samples(&mut samples)?;
             }
             if self.effect {
-                let mut effect = [0i16; 1470];
+                let mut effect = [0i16; CHUNK_SAMPLES];
                 self.effects.samples(&mut effect)?;
                 for (out, fx) in samples.iter_mut().zip(effect) {
                     *out = out.saturating_add(fx);
@@ -1002,7 +1367,7 @@ impl NativeAudio {
                 }
             }
             // SAFETY: SDL copies the entire live sample array before returning.
-            if unsafe { SDL_QueueAudio(self.device, samples.as_ptr().cast(), 2940) } != 0 {
+            if unsafe { SDL_QueueAudio(self.device, samples.as_ptr().cast(), CHUNK_BYTES) } != 0 {
                 return Err(error());
             }
         }
@@ -1011,10 +1376,11 @@ impl NativeAudio {
 }
 impl Drop for NativeAudio {
     fn drop(&mut self) {
-        // SAFETY: both calls use the device owned by this object, before SDL quits.
+        // SAFETY: this object owns the device and one audio subsystem reference.
         unsafe {
             SDL_ClearQueuedAudio(self.device);
             SDL_CloseAudioDevice(self.device);
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
         }
     }
 }

@@ -1,21 +1,31 @@
-//! Keyboard/menu transitions, independent of SDL so they can be tested headlessly.
+//! Input and menu transitions, independent of SDL so they can be tested headlessly.
 #![forbid(unsafe_code)]
-use crate::{battle::available_skills, data::*, game::*};
+use crate::{battle::available_skills, battle_menu::SkillChoice, data::*, game::*};
 pub const UP: i32 = 1073741906;
 pub const DOWN: i32 = 1073741905;
 pub const LEFT: i32 = 1073741904;
 pub const RIGHT: i32 = 1073741903;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputSource {
+    Keyboard,
+    ControllerButton(i32),
+    ControllerStick(i32),
+}
+
 /// Track held directions independently of desktop keyboard repeat.
 #[derive(Default)]
 pub struct HeldMovement {
-    keys: Vec<i32>,
+    keys: Vec<(InputSource, i32)>,
 }
 impl HeldMovement {
     /// Route the same key event used by SDL and headless playthroughs.
     /// Dialogue choices and naming consume directions before walking does.
     pub fn key_down(&mut self, game: &mut Game, key: i32) {
+        self.key_down_from(game, InputSource::Keyboard, key);
+    }
+    pub fn key_down_from(&mut self, game: &mut Game, source: InputSource, key: i32) {
         if game.field_control_available() && movement_direction(key).is_some() {
-            self.press(key);
+            self.press_from(source, key);
         } else if !(game.field_control_available() && game.walking_in_progress()) {
             game.handle_key(key);
             if !game.field_control_available() {
@@ -24,16 +34,29 @@ impl HeldMovement {
         }
     }
     pub fn press(&mut self, key: i32) {
+        self.press_from(InputSource::Keyboard, key);
+    }
+    fn press_from(&mut self, source: InputSource, key: i32) {
         if movement_direction(key).is_some() {
-            self.keys.retain(|&held| held != key);
-            self.keys.push(key);
+            self.release_from(source, key);
+            self.keys.push((source, key));
         }
     }
     pub fn direction(&self) -> Option<(i32, i32)> {
-        self.keys.last().and_then(|&key| movement_direction(key))
+        self.keys
+            .last()
+            .and_then(|&(_, key)| movement_direction(key))
     }
     pub fn release(&mut self, key: i32) {
-        self.keys.retain(|&held| held != key);
+        self.release_from(InputSource::Keyboard, key);
+    }
+    pub fn release_from(&mut self, source: InputSource, key: i32) {
+        self.keys.retain(|&held| held != (source, key));
+    }
+    pub fn release_controller(&mut self, id: i32) {
+        self.keys.retain(|&(source, _)| {
+            !matches!(source, InputSource::ControllerButton(which) | InputSource::ControllerStick(which) if which == id)
+        });
     }
     pub fn clear(&mut self) {
         self.keys.clear();
@@ -63,6 +86,7 @@ fn cancel(key: i32) -> bool {
 fn previous(i: usize, count: usize) -> usize {
     (i + count - 1) % count
 }
+pub use crate::message::{MESSAGE_PAGE_LINES, MESSAGE_WAIT_FRAMES};
 impl Game {
     fn walk_key(&mut self, dx: i32, dy: i32) {
         if self.rom_room.is_some() {
@@ -77,38 +101,9 @@ impl Game {
         self.field_menu_choice = 0;
         self.field_options = false;
     }
-    pub fn message_lines(&self) -> Vec<String> {
-        let mut remaining = upper(self.battle_message.trim());
-        let mut lines = vec![];
-        while !remaining.is_empty() {
-            let mut split = remaining
-                .chars()
-                .take(18)
-                .map(char::len_utf8)
-                .sum::<usize>();
-            while !remaining.is_char_boundary(split) {
-                split -= 1;
-            }
-            if split < remaining.len()
-                && remaining.as_bytes()[split] != b' '
-                && let Some(space) = remaining[..split].rfind(' ')
-                && space > 0
-            {
-                split = space;
-            }
-            lines.push(remaining[..split].to_string());
-            remaining = remaining[split..].trim_start_matches(' ').to_string();
-        }
-        lines
-    }
-    pub fn sync_message_page(&mut self) {
-        if self.displayed_message != self.battle_message {
-            self.displayed_message = self.battle_message.clone();
-            self.message_page = 0;
-        }
-    }
     /// Leaves a message for the scene it returns to.
     pub fn close_message(&mut self) {
+        self.battle_closing = None;
         self.scene = self.return_scene;
         if matches!(self.scene, Scene::Farm | Scene::Dungeon) {
             self.story.set(crate::story::BATTLE_SCREEN, 0);
@@ -139,6 +134,10 @@ impl Game {
             }
             return;
         }
+        if self.naming.is_some() {
+            self.naming_input(key);
+            return;
+        }
         if matches!(key, 13 | 32 | 122) {
             self.play_sound(0x59);
         }
@@ -154,66 +153,7 @@ impl Game {
                 return;
             }
             Scene::FieldMenu => {
-                if cancel(key) {
-                    if self.field_options {
-                        self.field_options = false;
-                    } else {
-                        self.scene = self.return_scene;
-                    }
-                    return;
-                }
-                if up(key) || down(key) {
-                    self.field_menu_choice ^= 1;
-                } else if matches!(key, LEFT | RIGHT | 97 | 100) {
-                    self.field_menu_choice ^= 2;
-                } else if confirm(key) {
-                    match (self.field_options, self.field_menu_choice) {
-                        (false, 0) => {
-                            self.party_choice = self.active_index;
-                            self.scene = Scene::Party;
-                        }
-                        (false, 1) => {
-                            self.scene = Scene::FieldSkills;
-                            self.field_caster = None;
-                            self.target_choice = self.active_index;
-                            self.skill_choice = 0;
-                            self.in_target_menu = false;
-                        }
-                        (false, 2) => {
-                            self.scene = Scene::Inventory;
-                            self.item_choice = 0;
-                            self.in_target_menu = false;
-                        }
-                        (false, _) => {
-                            self.field_options = true;
-                            self.field_menu_choice = 0;
-                        }
-                        (true, 0) => {
-                            self.save_game();
-                            self.battle_message = "YOUR JOURNEY HAS BEEN SAVED.".into();
-                            self.scene = Scene::Message;
-                        }
-                        (true, 1) if self.return_scene == Scene::Dungeon => {
-                            self.scene = Scene::MapOverview
-                        }
-                        (true, 1) => {
-                            self.battle_message = "No dungeon map here.".into();
-                            self.scene = Scene::Message;
-                        }
-                        (true, 2) if self.story.enabled => {
-                            self.battle_message = "Use a WarpWing to return from a gate.".into();
-                            self.scene = Scene::Message;
-                        }
-                        (true, 2) => {
-                            self.return_to_farm();
-                            self.return_scene = Scene::Farm;
-                        }
-                        _ => {
-                            self.field_options = false;
-                            self.field_menu_choice = 0;
-                        }
-                    }
-                }
+                self.field_menu_input(key);
                 return;
             }
 
@@ -237,7 +177,7 @@ impl Game {
                         self.scene = self.return_scene;
                         self.status = format!(
                             "{} IS READY.",
-                            upper(self.party[self.active_index].display_name())
+                            String::from(self.party[self.active_index].display_name())
                         );
                     }
                 }
@@ -246,7 +186,7 @@ impl Game {
             Scene::Message => {
                 // `$50:$5EF9` holds the battle text until `DA82` reports
                 // that the hit animation has finished.
-                let last = (self.message_page + 1) * 3 >= self.message_lines().len();
+                let last = self.message_last_page();
                 let stage = self.pending_join.as_ref().map(|j| j.stage);
                 if last && !self.battle_anim.busy() {
                     match stage {
@@ -254,16 +194,11 @@ impl Game {
                             self.move_join_cursor(down(key));
                             return;
                         }
-                        // `$09:$6120`: letters fill the name; B deletes.
+                        // `$51:$683D`: A on "Please name X" opens the naming
+                        // screen (`$09:$6120`), which answers the join.
                         Some(JoinStage::Name) => {
-                            match key {
-                                97..=121 => self.type_join_name(Some(key as u8 as char)),
-                                8 | 27 => self.type_join_name(None),
-                                _ if confirm(key) => {
-                                    self.battle_message = self.answer_join(true);
-                                    self.message_page = 0;
-                                }
-                                _ => {}
+                            if confirm(key) {
+                                self.open_naming(crate::naming::NameTarget::Join);
                             }
                             return;
                         }
@@ -272,35 +207,16 @@ impl Game {
                 }
                 if (confirm(key) || cancel(key)) && !self.battle_anim.busy() {
                     self.sync_message_page();
-                    if (self.message_page + 1) * 3 < self.message_lines().len() {
-                        if confirm(key) {
-                            self.message_page += 1;
-                        }
+                    // A button types the rest of the page at once (`$07CA`).
+                    if !self.message_page_typed() {
+                        self.typed_page = self.message_page;
+                        self.message_frames = u16::MAX / 2;
                         return;
                     }
-                    // The join prompt (`$51:$5D91`) waits for A (yes) or B (no).
-                    if self.pending_join.is_some() {
-                        let next = self.answer_join(confirm(key));
-                        if !next.is_empty() {
-                            self.battle_message = next;
-                            self.message_page = 0;
-                            return;
-                        }
-                    } else if !confirm(key) {
+                    if self.message_runs_on() {
                         return;
                     }
-                    self.message_page = 0;
-                    // `$50:$6418`/`$55:$4DAB`: the battle fades to white
-                    // before field mode (`C88A` = 1) fades the room in.
-                    if self.story.enabled
-                        && self.story.get(crate::story::BATTLE_SCREEN) == 1
-                        && matches!(self.return_scene, Scene::Farm | Scene::Dungeon)
-                    {
-                        self.story.set(crate::story::BATTLE_SCREEN, 2);
-                        self.start_rom_fade(4);
-                        return;
-                    }
-                    self.close_message();
+                    self.advance_message(confirm(key));
                 }
                 return;
             }
@@ -350,9 +266,21 @@ impl Game {
                 return;
             }
             Scene::Inventory => {
+                let battle = self.return_scene == Scene::Battle;
+                let sided = battle
+                    && self
+                        .bag
+                        .get(self.item_choice)
+                        .is_some_and(|&id| crate::join_score::either_side(id));
                 if key == 27 || key == b'i' as i32 {
                     if self.in_target_menu {
                         self.in_target_menu = false;
+                        if sided {
+                            self.item_side =
+                                Some(usize::from(self.target_choice >= self.party.len()));
+                        }
+                    } else if self.item_side.is_some() {
+                        self.item_side = None;
                     } else {
                         self.scene = self.return_scene;
                     }
@@ -361,23 +289,65 @@ impl Game {
                 if self.bag.is_empty() {
                     return;
                 }
+                // `US` or `FOE` first, then a member or an opponent.
+                if let Some(side) = self.item_side {
+                    if up(key) || down(key) {
+                        self.item_side = Some(side ^ 1);
+                    } else if confirm(key) {
+                        self.item_side = None;
+                        // `$50:$5244`: meat thrown at the opponents takes
+                        // `DB77` = 4 without the list. The port feeds the
+                        // first opponent standing.
+                        let id = self.bag[self.item_choice];
+                        if side == 1 && (19..=23).contains(&id) {
+                            let foe = self.living_opponents().first().copied().unwrap_or(0);
+                            self.use_field_item(self.item_choice, 4 + foe);
+                            return;
+                        }
+                        self.in_target_menu = true;
+                        self.target_choice = if side == 0 {
+                            self.active_index.min(self.party.len().saturating_sub(1))
+                        } else {
+                            self.party.len()
+                        };
+                    }
+                    return;
+                }
                 if self.in_target_menu {
                     // In battle the choice indexes the item's targets: the
                     // party, then (`$31` items) the living opponents.
-                    let targets = if self.return_scene == Scene::Battle {
+                    let targets = if battle {
                         self.battle_item_targets(self.bag[self.item_choice])
                     } else {
                         (0..self.party.len()).collect()
                     };
+                    // A side's list keeps its cursor on that side.
+                    let party = self.party.len().min(targets.len());
+                    let (from, count) = if !sided {
+                        (0, targets.len())
+                    } else if self.target_choice < party {
+                        (0, party)
+                    } else {
+                        (party, targets.len() - party)
+                    };
+                    if count == 0 {
+                        return;
+                    }
+                    let at = self.target_choice.saturating_sub(from) % count;
                     if up(key) {
-                        self.target_choice = previous(self.target_choice, targets.len());
+                        self.target_choice = from + previous(at, count);
                     } else if down(key) {
-                        self.target_choice = (self.target_choice + 1) % targets.len();
+                        self.target_choice = from + (at + 1) % count;
                     } else if confirm(key)
                         && let Some(&target) = targets.get(self.target_choice)
                     {
                         self.use_field_item(self.item_choice, target);
                     }
+                } else if battle
+                    && let Some(next) = battle_list_move(self.item_choice, self.bag.len(), key)
+                {
+                    // `$50:$4FBB`: the battle list's pages.
+                    self.item_choice = next;
                 } else if up(key) {
                     self.item_choice = previous(self.item_choice, self.bag.len());
                 } else if down(key) {
@@ -389,24 +359,34 @@ impl Game {
                 } else if confirm(key) {
                     let id = self.bag[self.item_choice];
                     let battle = self.return_scene == Scene::Battle;
+                    // `$50:$5199`: an item with no battle target (`$54`
+                    // entry 5 gives 0) prints page 0 `$F2`. The cartridge
+                    // then reopens the list (`$56AC`); the port's message
+                    // returns to the grid.
+                    if battle && crate::battle_menu::battle_item_mode(id) == 0 {
+                        self.battle_message = crate::battle::rom_text(0xf2, "", "", "");
+                        self.scene = Scene::Message;
+                        return;
+                    }
                     // Staffs aim at the opponents, not a party member.
                     let at_foe = battle && crate::battle::is_battle_staff(id);
                     if battle && crate::join_score::either_side(id) && !self.party.is_empty() {
-                        // Meat starts on the first opponent, the rest on
-                        // the monster whose turn it is.
-                        self.in_target_menu = true;
-                        self.target_choice =
-                            if (19..=23).contains(&id) && !self.living_opponents().is_empty() {
-                                self.party.len()
-                            } else {
-                                self.active_index
-                            };
+                        // WHO (`US`/`FOE`): meat starts on FOE, the rest
+                        // on US.
+                        self.item_side = Some(usize::from(
+                            (19..=23).contains(&id) && !self.living_opponents().is_empty(),
+                        ));
                     } else if !at_foe && matches!(ITEMS[id].target, 0 | 2 | 4) {
                         if self.party.is_empty() {
                             return;
                         }
                         self.in_target_menu = true;
                         self.target_choice = self.active_index;
+                    } else if battle && id == 37 && self.living_opponents().len() > 1 {
+                        // `$50:$5148`: FireStaff (`$11`) asks which opponent
+                        // unless one stands alone (`$517B`).
+                        self.in_target_menu = true;
+                        self.target_choice = 0;
                     } else if self.return_scene == Scene::Battle
                         && crate::battle::is_battle_staff(id)
                     {
@@ -548,6 +528,11 @@ impl Game {
                     && !self.in_target_menu
                 {
                     self.return_scene = Scene::Battle;
+                    if let Some(text) = self.battle_item_refusal() {
+                        self.battle_message = text;
+                        self.scene = Scene::Message;
+                        return;
+                    }
                     self.scene = Scene::Inventory;
                     self.item_choice = 0;
                     return;
@@ -558,13 +543,25 @@ impl Game {
                         self.in_skill_menu = true;
                         return;
                     }
-                    if up(key) {
-                        self.target_choice = previous(self.target_choice, self.party.len());
-                    } else if down(key) {
-                        self.target_choice = (self.target_choice + 1) % self.party.len();
+                    if up(key) || down(key) {
+                        self.target_choice = self.ally_list_step(self.target_choice, up(key));
                     } else if confirm(key) {
                         let skills = available_skills(&self.party[self.active_index]);
                         if let Some(&id) = skills.get(self.skill_choice) {
+                            let target = &self.party[self.target_choice.min(self.party.len() - 1)];
+                            // `$50:$4D23`: a fainted member only for Vivify
+                            // and Revive; else `$4D9C` names it and the
+                            // list opens again (`$4E98`).
+                            if let Some(text) = (target.hp == 0)
+                                .then(|| Game::fainted_target_refusal(id, target.display_name()))
+                                .flatten()
+                            {
+                                self.battle_message = text;
+                                self.in_target_menu = false;
+                                self.return_scene = Scene::Battle;
+                                self.scene = Scene::Message;
+                                return;
+                            }
                             self.use_skill(id, self.target_choice, false);
                         }
                     }
@@ -577,22 +574,34 @@ impl Game {
                         return;
                     }
                     self.skill_choice = self.skill_choice.min(skills.len() - 1);
-                    if up(key) {
-                        self.skill_choice = previous(self.skill_choice, skills.len());
-                    } else if down(key) {
-                        self.skill_choice = (self.skill_choice + 1) % skills.len();
+                    if let Some(next) = battle_list_move(self.skill_choice, skills.len(), key) {
+                        self.skill_choice = next;
                     } else if confirm(key) {
                         let id = skills[self.skill_choice];
-                        if SKILLS[id].target_mode == 0x11 && self.opponent_count() > 1 {
-                            self.story.set(0xf7f0, 1);
-                            self.story.set(0xf7f1, 1);
-                            self.target_choice =
-                                self.living_opponents().first().copied().unwrap_or(0);
-                        } else if SKILLS[id].target_mode == 0x21 && self.party.len() > 1 {
-                            self.in_target_menu = true;
-                            self.target_choice = self.active_index;
-                        } else {
-                            self.use_skill(id, self.active_index, false);
+                        // `$50:$4A65`: refusals and the targets the menu
+                        // fixes itself; a refusal returns to the list.
+                        match self.battle_skill_choice(id) {
+                            SkillChoice::Refused(text) => {
+                                self.battle_message = text;
+                                self.return_scene = Scene::Battle;
+                                self.scene = Scene::Message;
+                            }
+                            SkillChoice::PickFoe => {
+                                self.story.set(0xf7f0, 1);
+                                self.story.set(0xf7f1, 1);
+                                self.target_choice =
+                                    self.living_opponents().first().copied().unwrap_or(0);
+                            }
+                            SkillChoice::PickAlly => {
+                                // `$50:$4CF9`: the cursor starts on slot 0,
+                                // else 1, else 2, past fainted members.
+                                self.in_target_menu = true;
+                                self.target_choice = (0..2)
+                                    .find(|&i| self.party.get(i).is_some_and(|m| m.hp > 0))
+                                    .unwrap_or(2)
+                                    .min(self.party.len().saturating_sub(1));
+                            }
+                            SkillChoice::Order(target) => self.use_skill(id, target, false),
                         }
                     }
                     return;
@@ -711,6 +720,260 @@ impl Game {
     }
 }
 
+/// The battle SKIL and ITEM lists, four rows a page (checked on the
+/// emulator): up and down wrap on the page; right and left turn it (both
+/// ways round) and keep the row, or the page's last row if it is shorter.
+pub fn battle_list_move(choice: usize, len: usize, key: i32) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let pages = len.div_ceil(4);
+    let (page, row) = (choice / 4, choice % 4);
+    let rows_on = |page: usize| (len - page * 4).min(4);
+    if up(key) || down(key) {
+        let rows = rows_on(page);
+        let row = if up(key) {
+            previous(row, rows)
+        } else {
+            (row + 1) % rows
+        };
+        Some(page * 4 + row)
+    } else if matches!(key, LEFT | RIGHT | 97 | 100) {
+        let page = if matches!(key, LEFT | 97) {
+            (page + pages - 1) % pages
+        } else {
+            (page + 1) % pages
+        };
+        Some(page * 4 + row.min(rows_on(page) - 1))
+    } else {
+        None
+    }
+}
+/// OPTN's list (`$07:$7A61`): TEXT SPD, CH ORDER, CH PLAN, JOURNAL.
+pub const OPTN_ENTRIES: usize = 4;
+impl Game {
+    /// The field menu (`$07:$704D`), OPTN's list and its screens.
+    fn field_menu_input(&mut self, key: i32) {
+        match self.optn {
+            Optn::Speed(cursor) => return self.text_speed_input(key, cursor),
+            Optn::Order {
+                placed,
+                count,
+                cursor,
+            } => return self.ch_order_input(key, placed, count, cursor),
+            Optn::Plan { member, cursor } => return self.ch_plan_input(key, member, cursor),
+            Optn::List => {}
+        }
+        if cancel(key) {
+            if self.field_options {
+                self.field_options = false;
+                self.field_menu_choice = 3;
+            } else {
+                self.scene = self.return_scene;
+            }
+            return;
+        }
+        if self.field_options {
+            if up(key) {
+                self.field_menu_choice = previous(self.field_menu_choice, OPTN_ENTRIES);
+            } else if down(key) {
+                self.field_menu_choice = (self.field_menu_choice + 1) % OPTN_ENTRIES;
+            } else if confirm(key) {
+                self.optn_choose();
+            }
+            return;
+        }
+        if up(key) || down(key) {
+            self.field_menu_choice ^= 1;
+        } else if matches!(key, LEFT | RIGHT | 97 | 100) {
+            self.field_menu_choice ^= 2;
+        } else if confirm(key) {
+            match self.field_menu_choice {
+                0 => {
+                    self.party_choice = self.active_index;
+                    self.scene = Scene::Party;
+                }
+                1 => {
+                    self.scene = Scene::FieldSkills;
+                    self.field_caster = None;
+                    self.target_choice = self.active_index;
+                    self.skill_choice = 0;
+                    self.in_target_menu = false;
+                }
+                2 => {
+                    self.scene = Scene::Inventory;
+                    self.item_choice = 0;
+                    self.in_target_menu = false;
+                }
+                _ => {
+                    self.field_options = true;
+                    self.field_menu_choice = 0;
+                }
+            }
+        }
+    }
+    /// Closes the field menu from one of OPTN's screens (`C90D` = 1).
+    fn close_optn(&mut self) {
+        self.optn = Optn::List;
+        self.field_options = false;
+        self.scene = self.return_scene;
+    }
+    fn optn_choose(&mut self) {
+        let members = self.party.len().min(3);
+        match self.field_menu_choice {
+            0 => self.optn = Optn::Speed(self.message_speed()),
+            1 if members > 0 => {
+                self.optn = Optn::Order {
+                    placed: [0; 3],
+                    count: 0,
+                    cursor: 0,
+                }
+            }
+            1 => {}
+            // CH PLAN starts on the first member without the field-faint
+            // mark (`$CB0B` bit 7), and with none stays on the list.
+            2 => {
+                if let Some(member) = self.next_planner(0) {
+                    self.optn = Optn::Plan {
+                        member,
+                        cursor: self.party[usize::from(member)].tactic.min(3),
+                    };
+                }
+            }
+            // JOURNAL: the port saves to its own file.
+            _ => {
+                self.battle_message = if self.try_save_game() {
+                    "Your journey has been saved."
+                } else {
+                    "Could not save. Please try again."
+                }
+                .into();
+                self.message_page = 0;
+                self.scene = Scene::Message;
+            }
+        }
+    }
+    /// `$07:$5D6D`: left and right pick the speed; A keeps it and closes the
+    /// menu (`$5D9A`), B goes back to the list.
+    fn text_speed_input(&mut self, key: i32, cursor: u8) {
+        if cancel(key) {
+            self.optn = Optn::List;
+        } else if matches!(key, LEFT | 97) {
+            self.optn = Optn::Speed(cursor.saturating_sub(1));
+        } else if matches!(key, RIGHT | 100) {
+            self.optn = Optn::Speed((cursor + 1).min(7));
+        } else if confirm(key) {
+            self.set_message_speed(cursor);
+            self.play_sound(0x59);
+            self.close_optn();
+        }
+    }
+    /// The members not yet placed, in party order.
+    pub fn ch_order_rest(&self, placed: [u8; 3], count: u8) -> Vec<u8> {
+        let placed = &placed[..usize::from(count)];
+        (0..self.party.len().min(3) as u8)
+            .filter(|i| !placed.contains(i))
+            .collect()
+    }
+    /// `$07:$5EDD`: A moves the member under the cursor to the next place
+    /// (`$5F6C`, sound `$59`); once all are placed A stores the order and
+    /// closes the menu (`$5FC9`). B takes the last placed back (`$5F06`),
+    /// or with none placed returns to the list.
+    fn ch_order_input(&mut self, key: i32, mut placed: [u8; 3], count: u8, cursor: u8) {
+        let rest = self.ch_order_rest(placed, count);
+        let members = self.party.len().min(3);
+        if cancel(key) {
+            self.optn = if count == 0 {
+                Optn::List
+            } else {
+                Optn::Order {
+                    placed,
+                    count: count - 1,
+                    cursor,
+                }
+            };
+            return;
+        }
+        if usize::from(count) == members {
+            if confirm(key) {
+                self.play_sound(0x59);
+                let order: Vec<usize> = placed[..members].iter().map(|&i| usize::from(i)).collect();
+                let moved: Vec<_> = order.iter().map(|&i| self.party[i].clone()).collect();
+                self.party.splice(..members, moved);
+                if let Some(at) = order.iter().position(|&i| i == self.active_index) {
+                    self.active_index = at;
+                }
+                self.close_optn();
+            }
+            return;
+        }
+        let rows = rest.len() as u8;
+        let cursor = cursor.min(rows - 1);
+        if up(key) {
+            self.optn = Optn::Order {
+                placed,
+                count,
+                cursor: (cursor + rows - 1) % rows,
+            };
+        } else if down(key) {
+            self.optn = Optn::Order {
+                placed,
+                count,
+                cursor: (cursor + 1) % rows,
+            };
+        } else if confirm(key) {
+            self.play_sound(0x59);
+            placed[usize::from(count)] = rest[usize::from(cursor)];
+            // `$5FAC`: the cursor stays on its row while one is below it.
+            let left = rows - 1;
+            self.optn = Optn::Order {
+                placed,
+                count: count + 1,
+                cursor: if left > 0 && cursor >= left {
+                    cursor - 1
+                } else {
+                    cursor
+                },
+            };
+        }
+    }
+    /// The first member from `from` that can take a plan.
+    fn next_planner(&self, from: u8) -> Option<u8> {
+        (from..self.party.len().min(3) as u8).find(|&i| self.party[usize::from(i)].hp > 0)
+    }
+    /// `$07:$63C3`: A gives the member the tactic (sound `$59`) and moves to
+    /// the next one, or back to the list after the last; B goes back a
+    /// member, or to the list from the first.
+    fn ch_plan_input(&mut self, key: i32, member: u8, cursor: u8) {
+        let plan = |g: &Game, member: u8| Optn::Plan {
+            member,
+            cursor: g.party[usize::from(member)].tactic.min(3),
+        };
+        if cancel(key) {
+            self.optn = (0..member)
+                .rev()
+                .find(|&i| self.party[usize::from(i)].hp > 0)
+                .map_or(Optn::List, |m| plan(self, m));
+        } else if up(key) {
+            self.optn = Optn::Plan {
+                member,
+                cursor: (cursor + 3) % 4,
+            };
+        } else if down(key) {
+            self.optn = Optn::Plan {
+                member,
+                cursor: (cursor + 1) % 4,
+            };
+        } else if confirm(key) {
+            self.play_sound(0x59);
+            self.set_tactic(usize::from(member), cursor);
+            self.optn = self
+                .next_planner(member + 1)
+                .map_or(Optn::List, |m| plan(self, m));
+        }
+    }
+}
+
 #[cfg(test)]
 mod held_movement_tests {
     use super::*;
@@ -726,6 +989,32 @@ mod held_movement_tests {
         held.clear();
         assert_eq!(held.direction(), None);
         held.press(13);
+        assert_eq!(held.direction(), None);
+    }
+
+    #[test]
+    fn releasing_one_input_keeps_the_other_held_directions() {
+        use InputSource::{ControllerButton, ControllerStick};
+        let mut held = HeldMovement::default();
+        held.press(RIGHT);
+        held.press_from(ControllerButton(7), UP);
+        held.press_from(ControllerStick(7), RIGHT);
+        held.release(RIGHT);
+        assert_eq!(held.direction(), Some((1, 0)));
+
+        held.press_from(ControllerButton(7), RIGHT);
+        held.release_from(ControllerStick(7), RIGHT);
+        assert_eq!(held.direction(), Some((1, 0)));
+        held.release_from(ControllerButton(7), RIGHT);
+        assert_eq!(held.direction(), Some((0, -1)));
+
+        held.press(LEFT);
+        held.press_from(ControllerStick(8), DOWN);
+        held.release_controller(7);
+        assert_eq!(held.direction(), Some((0, 1)));
+        held.release_controller(8);
+        assert_eq!(held.direction(), Some((-1, 0)));
+        held.release(LEFT);
         assert_eq!(held.direction(), None);
     }
 }

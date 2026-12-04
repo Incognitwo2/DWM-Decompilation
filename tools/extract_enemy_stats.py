@@ -8,6 +8,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from atomic_output import validate_output_path, write_text_atomic
+from extract_monsters import read_rom_input
+
 ROM_MD5 = "1ca6579359f21d8e27b446f865bf6b83"
 BANK_SIZE = 0x4000
 TABLE_BANK = 0x14
@@ -22,7 +25,8 @@ def main() -> int:
     parser.add_argument("rom", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    rom = args.rom.read_bytes()
+    validate_output_path(parser, args.output, args.rom)
+    rom = read_rom_input(parser, args.rom)
     md5 = hashlib.md5(rom).hexdigest()
     if md5 != ROM_MD5:
         parser.error(f"expected canonical USA ROM MD5 {ROM_MD5}, got {md5}")
@@ -53,8 +57,7 @@ def main() -> int:
         "source_table": {"bank": TABLE_BANK, "address": "0x4C1D", "row_size": ROW_SIZE},
         "enemies": rows,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(args.output, json.dumps(document, indent=2) + "\n")
     print(f"Extracted {len(rows)} enemy stat rows to {args.output}")
     return 0
 

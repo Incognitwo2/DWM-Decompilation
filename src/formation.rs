@@ -130,6 +130,45 @@ impl Game {
         self.enemy_wards = m.wards;
         self.story.set(0xf701, slot as u8);
     }
+    /// `$50:$7D2E` → `$7D7F` and `$51` entry 4 (`$4CB3`): opponent `slot`'s
+    /// name in battle lines and lists: its species name, followed by `1`-`3`
+    /// (text tiles `$0B`-`$0D`, `$0B` + the earlier slots of its species)
+    /// when another opponent, standing or not, shares the species. The
+    /// encounter lines (`$7D7F` alone) use the bare name.
+    pub fn opponent_name(&self, slot: usize) -> String {
+        let species_of = |s: usize| ENEMIES[self.opponent(s).id].species_id;
+        let mine = species_of(slot);
+        let name = species(mine).name;
+        let same: Vec<usize> = (0..self.opponent_count())
+            .filter(|&s| species_of(s) == mine)
+            .collect();
+        if same.len() < 2 {
+            return String::from(name);
+        }
+        let earlier = same.iter().filter(|&&s| s < slot).count();
+        format!("{name}{}", earlier + 1)
+    }
+    /// The action's opening line (after `$58:$5806`, counted by
+    /// `$58:$5955`) names a MultiCut or FREEZY (`$4F`/`$AC`) aimed at the
+    /// opponents through `$50:$5A71`: one standing is named in full
+    /// (`$5AC5`), one species is named without its number (`$5A89`), and
+    /// a mixed group is "a gang" (`$5AAD`).
+    pub fn opponents_group_name(&self) -> String {
+        let living = self.living_opponents();
+        let species_of = |s: usize| ENEMIES[self.opponent(s).id].species_id;
+        match living.as_slice() {
+            [] => String::new(),
+            [one] => self.opponent_name(*one),
+            [first, rest @ ..] if rest.iter().all(|&s| species_of(s) == species_of(*first)) => {
+                String::from(species(species_of(*first)).name)
+            }
+            _ => String::from("a gang"),
+        }
+    }
+    /// The current opponent's battle name ([`Game::opponent_name`]).
+    pub fn enemy_name(&self) -> String {
+        self.opponent_name(self.current_opponent())
+    }
     pub fn living_opponents(&self) -> Vec<usize> {
         (0..self.opponent_count())
             .filter(|&i| self.opponent(i).hp > 0)

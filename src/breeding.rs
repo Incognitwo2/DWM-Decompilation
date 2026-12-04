@@ -491,7 +491,6 @@ impl Game {
             crate::story::RENAME_SLOT,
             (self.party.len() + egg + 1) as u8,
         );
-        self.story.name_edit.clear();
         self.save_game();
     }
     /// "Inside it is a baby X! Costs YG" (`$6FF`) reads the egg's species

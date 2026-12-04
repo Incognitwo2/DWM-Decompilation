@@ -280,9 +280,9 @@ impl Game {
                     m.ailments = Ailments::NONE;
                     m.reset_battle();
                 }
-                self.battle_message="YOUR MONSTERS REST. HP AND MP ARE RESTORED. R OPENS FARM STORAGE. B OPENS BREEDING.".into();
+                self.battle_message="Your monsters rest. HP and MP are restored. R opens farm storage. B opens breeding.".into();
             } else {
-                self.battle_message="WELCOME TO GREAT TREE. THE ROOM OF BEGINNING IS IN THE GATE HALL. PRESS ENTER IN THE HALL TO VISIT IT.".into();
+                self.battle_message="Welcome to GreatTree. The Room of Beginning is in the gate hall. Press Enter in the hall to visit it.".into();
             }
             self.return_scene = Scene::Farm;
             self.scene = Scene::Message;

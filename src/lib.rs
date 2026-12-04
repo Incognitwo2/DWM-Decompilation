@@ -7,11 +7,14 @@ pub mod data {
 }
 pub mod battle;
 pub mod battle_anim;
+pub mod battle_menu;
 pub mod farm;
 pub mod field;
 pub mod game;
 pub mod input;
 pub mod intro;
+pub mod message;
+pub mod naming;
 pub mod platform;
 pub mod render;
 pub mod rng;

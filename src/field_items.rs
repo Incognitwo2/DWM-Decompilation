@@ -11,7 +11,7 @@
 use crate::{
     battle::fill_text,
     data::*,
-    game::{Ailments, Game, STAT_CAPS, Scene, upper},
+    game::{Ailments, Game, STAT_CAPS, Scene},
 };
 
 const BEEF_JERKY: usize = 19;
@@ -66,15 +66,15 @@ impl Game {
         };
         // Page 2 `$3A + n` holds arrow glyphs; native text names them.
         [
-            "HERE",
-            "WEST",
-            "EAST",
-            "NORTH",
-            "NORTHWEST",
-            "NORTHEAST",
-            "SOUTH",
-            "SOUTHWEST",
-            "SOUTHEAST",
+            "here",
+            "west",
+            "east",
+            "north",
+            "northwest",
+            "northeast",
+            "south",
+            "southwest",
+            "southeast",
         ][vertical + horizontal]
     }
     /// `$03:$69AB`: whether the item would do anything, and the value its
@@ -87,7 +87,7 @@ impl Game {
             g.party
                 .iter()
                 .filter(|m| m.hp > 0 && m.hp != m.stats.hp)
-                .map(|m| upper(m.display_name()))
+                .map(|m| String::from(m.display_name()))
                 .collect::<Vec<_>>()
         };
         let ok = |b: bool| b.then(String::new);
@@ -239,8 +239,8 @@ impl Game {
             return;
         }
         let item = ITEMS[id];
-        let name = upper(item.name);
-        let target_name = upper(self.party[target].display_name());
+        let name = String::from(item.name);
+        let target_name = String::from(self.party[target].display_name());
         let mut lines = Vec::new();
         let mut warp = false;
         if matches!(item.field_use, 2 | 3) {

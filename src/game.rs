@@ -469,6 +469,14 @@ impl PartyMonster {
         }
         self.experience =
             (self.experience + i64::from(amount.max(0))).min(crate::combat_rules::EXPERIENCE_CAP);
+        // `$50:$689E`: a travelling monster (roster status 2) below a limit
+        // under 99 keeps at most one point short of leaving its limit level
+        // (`$50:$6383` with the level byte set to the limit, `$13:$4000`); a
+        // farm monster (status 1) keeps the whole total.
+        if party && cap < 99 {
+            let ceiling = EXPERIENCE[info.exp_curve][cap as usize] - 1;
+            self.experience = self.experience.min(ceiling);
+        }
         let mut message = String::new();
         while self.level < cap
             && self.level < 99
@@ -528,6 +536,23 @@ pub const FARM_MAP: [&[u8]; 8] = [
 pub fn species(id: usize) -> &'static Species {
     &SPECIES[id.min(SPECIES.len() - 1)]
 }
+/// OPTN (`$07:$5C94`): its list, or the screen one of its entries opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Optn {
+    #[default]
+    List,
+    /// TEXT SPD (`$7AE7`) with its cursor, 0-7.
+    Speed(u8),
+    /// CH ORDER (`$5DBD`): the members placed so far (party indices), how
+    /// many, and the cursor in the list of the rest.
+    Order {
+        placed: [u8; 3],
+        count: u8,
+        cursor: u8,
+    },
+    /// CH PLAN (`$634F`): the member and the tactic cursor.
+    Plan { member: u8, cursor: u8 },
+}
 pub fn upper(text: &str) -> String {
     text.to_ascii_uppercase()
 }
@@ -565,6 +590,28 @@ pub struct PendingJoin {
     /// The highlighted monster in the release and swap lists.
     pub cursor: usize,
 }
+/// `$50:$784D` draws a battle menu's cursor `$E8` while `D9FB` bit 4 is
+/// clear and counts `D9FB` up once a frame, so it shows for 16 frames and
+/// hides for 16. A move clears `D9FB` (`$7817`), as does opening a menu
+/// (`$7848`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CursorBlink {
+    pub frames: u8,
+    /// The menus and cursors last seen; a change restarts the blink.
+    place: [usize; 6],
+}
+impl CursorBlink {
+    pub fn shown(&self) -> bool {
+        self.frames & 0x10 == 0
+    }
+    pub fn advance(&mut self, place: [usize; 6]) {
+        if place == self.place {
+            self.frames = self.frames.wrapping_add(1);
+        } else {
+            *self = Self { frames: 0, place };
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Game {
     pub pending_join: Option<PendingJoin>,
@@ -575,7 +622,11 @@ pub struct Game {
     pub scene: Scene,
     pub return_scene: Scene,
     pub rng: Rng,
+    /// State inherited when loading an older save without a random checkpoint.
+    pub legacy_rng_at_load: Option<u16>,
     pub save_path: PathBuf,
+    /// File-backed persistence can be disabled for in-memory simulations.
+    pub save_enabled: bool,
     pub party: Vec<PartyMonster>,
     pub reserve: Vec<PartyMonster>,
     /// The sleeping box in cartridge RAM (`$B124`, 20 records), filled by
@@ -583,6 +634,8 @@ pub struct Game {
     pub sleeping: Vec<PartyMonster>,
     /// Pulio's farm menu (`$04` menu 3) while it runs.
     pub farm: Option<crate::farm::FarmMenu>,
+    /// The naming screen (`$09:$6120`, src/naming.rs).
+    pub naming: Option<crate::naming::NameEntry>,
     pub storage_choice: usize,
     pub bag: Vec<usize>,
     pub floor_items: Vec<GroundItem>,
@@ -608,6 +661,10 @@ pub struct Game {
     pub menu_choice: usize,
     pub field_menu_choice: usize,
     pub field_options: bool,
+    pub optn: Optn,
+    /// A battle item's WHO window (`US`/`FOE`): its cursor, before the
+    /// member or opponent list.
+    pub item_side: Option<usize>,
     pub skill_choice: usize,
     pub target_choice: usize,
     pub breed_phase: usize,
@@ -633,6 +690,8 @@ pub struct Game {
     pub field_caster: Option<usize>,
     /// PLAN's windows (`$50:$441B`), when open.
     pub tactic_menu: Option<TacticMenu>,
+    /// The battle menus' cursor blink (`$50:$784D`).
+    pub battle_cursor: CursorBlink,
     /// The arena's "Give up the battle?" (`$50:$5772`), `Some(yes)` while
     /// asked (cursor `$C1D5`).
     pub give_up: Option<bool>,
@@ -692,6 +751,14 @@ pub struct Game {
     pub battle_message: String,
     pub message_page: usize,
     pub displayed_message: String,
+    /// Frames since the shown message page began to type (ROM0 `$0618`).
+    pub message_frames: u16,
+    /// The page `message_frames` counts for.
+    pub typed_page: usize,
+    /// Frames of the `$EC` wait after the page is typed.
+    pub message_wait: u16,
+    /// The first line of the battle's closing text, while it shows.
+    pub battle_closing: Option<String>,
     pub battle_anim: crate::battle_anim::BattleAnimation,
     pub dungeon_map: Vec<Vec<u8>>,
     pub stairs_x: i32,
@@ -706,11 +773,14 @@ impl Default for Game {
             scene: Scene::Title,
             return_scene: Scene::Farm,
             rng: Rng::default(),
+            legacy_rng_at_load: None,
             save_path: "dwm-save.dat".into(),
+            save_enabled: true,
             party: vec![],
             reserve: vec![],
             sleeping: vec![],
             farm: None,
+            naming: None,
             storage_choice: 0,
             bag: vec![],
             floor_items: vec![],
@@ -733,6 +803,8 @@ impl Default for Game {
             menu_choice: 0,
             field_menu_choice: 0,
             field_options: false,
+            optn: Optn::List,
+            item_side: None,
             skill_choice: 0,
             target_choice: 0,
             breed_phase: 0,
@@ -790,7 +862,12 @@ impl Default for Game {
             battle_message: String::new(),
             message_page: 0,
             displayed_message: String::new(),
+            message_frames: 0,
+            typed_page: 0,
+            message_wait: 0,
+            battle_closing: None,
             battle_anim: Default::default(),
+            battle_cursor: CursorBlink::default(),
             dungeon_map: vec![vec![b'#'; 10]; 8],
             stairs_x: 8,
             stairs_y: 1,
@@ -823,27 +900,29 @@ impl Game {
         self.start_opening();
     }
     pub fn start_sandbox_game(&mut self) {
-        self.reset_walking();
-        let path = self.save_path.clone();
-        let rng = self.rng.clone();
-        *self = Self {
-            save_path: path,
-            rng,
+        *self = self.new_sandbox_game();
+        self.save_game();
+    }
+    pub(crate) fn new_sandbox_game(&self) -> Self {
+        let mut game = Self {
+            save_path: self.save_path.clone(),
+            save_enabled: self.save_enabled,
+            rng: self.rng.clone(),
             ..Self::default()
         };
         // The same `$14:$4158` creation roll as a story gift; the legacy
         // sandbox keeps the species name instead of "Slib".
-        let starter = self
+        let starter = game
             .create_recruit(1)
             .unwrap_or_else(|| PartyMonster::from_enemy(1));
-        self.caught_species[starter.species] = true;
-        self.party.push(starter);
-        self.scene = Scene::Farm;
-        self.rom_room = Some(4);
-        self.player_x = 17;
-        self.player_y = 13;
-        self.status = "R FARM  B BREED  ENTER TALK".into();
-        self.save_game();
+        game.caught_species[starter.species] = true;
+        game.party.push(starter);
+        game.scene = Scene::Farm;
+        game.rom_room = Some(4);
+        game.player_x = 17;
+        game.player_y = 13;
+        game.status = "R FARM  B BREED  ENTER TALK".into();
+        game
     }
     /// Adds a joining monster straight to the roster (party first).
     pub fn recruit_monster(&mut self, eid: usize, result: &mut String) -> bool {
@@ -855,7 +934,7 @@ impl Game {
         let Some(monster) = self.create_recruit(eid) else {
             return false;
         };
-        let name = upper(monster.display_name());
+        let name = String::from(monster.display_name());
         if self.party.len() < 3 {
             self.party.push(monster);
         } else {
@@ -922,7 +1001,7 @@ impl Game {
         result.push(' ');
         result.push_str(&crate::battle::result_text(
             0x10,
-            &upper(monster.display_name()),
+            &String::from(monster.display_name()),
             "",
             "",
         ));
@@ -969,7 +1048,7 @@ impl Game {
         if join.stage == JoinStage::Name {
             monster.nickname.clear();
         }
-        crate::battle::result_text(id, &upper(monster.display_name()), "", "")
+        crate::battle::result_text(id, &String::from(monster.display_name()), "", "")
     }
     /// Moves the release/swap cursor.
     pub fn move_join_cursor(&mut self, down: bool) {
@@ -982,23 +1061,6 @@ impl Game {
             } else {
                 (join.cursor + count - 1) % count
             };
-        }
-    }
-    /// Types into the name (`$09:$6540` stops at four letters); `None`
-    /// deletes the last one.
-    pub fn type_join_name(&mut self, letter: Option<char>) {
-        if let Some(join) = &mut self.pending_join
-            && join.stage == JoinStage::Name
-        {
-            match letter {
-                Some(c) if join.monster.nickname.len() < 4 && c.is_ascii_alphabetic() => {
-                    join.monster.nickname.push(c.to_ascii_uppercase());
-                }
-                Some(_) => {}
-                None => {
-                    join.monster.nickname.pop();
-                }
-            }
         }
     }
     /// Answers the current join stage with A (`yes`) or B and returns the
@@ -1018,7 +1080,7 @@ impl Game {
         let Some(mut join) = self.pending_join.take() else {
             return String::new();
         };
-        let name = upper(join.monster.display_name());
+        let name = String::from(join.monster.display_name());
         let text = |id: usize, name: &str| crate::battle::result_text(id, name, "", "");
         let mut next = None;
         let message = match (join.stage, yes) {
@@ -1058,7 +1120,7 @@ impl Game {
                     next = Some(JoinStage::Name);
                     format!(
                         "{} {}",
-                        text(0x14, &upper(released.display_name())),
+                        text(0x14, &String::from(released.display_name())),
                         text(0x17, &name)
                     )
                 }
@@ -1091,7 +1153,7 @@ impl Game {
                 } else {
                     join.monster.clone()
                 };
-                let message = text(0x19, &upper(leaving.display_name()));
+                let message = text(0x19, &String::from(leaving.display_name()));
                 self.reserve.push(leaving);
                 message
             }
@@ -1116,7 +1178,7 @@ impl Game {
     /// Replaces the ROM's `$F6` hero name (`{HERO}` once upper-cased).
     pub fn hero_text(&self, text: &str) -> String {
         // A game without story state still has the default hero name.
-        let hero = upper(if self.story.name.is_empty() {
+        let hero = String::from(if self.story.name.is_empty() {
             "Terry"
         } else {
             &self.story.name
@@ -1185,6 +1247,9 @@ impl Game {
             self.finish_arena_match(true, result);
             return;
         }
+        // `$50:$5C40` sums the 24-bit experience (`DC33`, three bytes an
+        // opponent) of every opponent marked fallen in `DD1F` (1); an escape
+        // marks them all `$FF` (`$5815`), so nothing is earned.
         let total: i32 = (0..self.opponent_count())
             .map(|i| self.opponent(i))
             .filter(|o| !o.wards.has(ST_FLED))
@@ -1204,6 +1269,14 @@ impl Game {
             .collect();
         // `$50:$5C8A`: `$EC` + the encounter class (capped at 2) when any
         // opponent fell, else the fled lines from `$EF`.
+        //
+        // Not ported: link play's ending. Bank `$50`'s `$5C78` takes
+        // `$5CB4` instead, which names the winner from `CACD` or the
+        // partner's `CD21` (`$5D1A`/`$5D1F`) in `$EB` or `$ED`; battle
+        // states 16-17 (`$65DC`, `$65E6`) then hand the loser's chosen
+        // record to the winner (`$66CC` copies it, `$66B9` saves the
+        // roster to cartridge RAM bank `$0A`, `$50:$669F` renumbers the party)
+        // and reset the link flags.
         let class = self.encounter_class().min(2);
         let victory = if defeated.is_empty() {
             None
@@ -1229,13 +1302,14 @@ impl Game {
             )));
             // `$50:$6208` walks all 20 roster slots: standing party members
             // get the share, farm monsters a sixteenth of the total. Party
-            // level-ups are announced (`$50:$62F0` → `$51:$5578`); the farm's
+            // level-ups are announced (`$50:$62F0` → `$51:$5578`, from
+            // battle state 12, `$50:$63C1`, after a win); the farm's
             // are silent (`$6316` → `$51:$5B31`).
             for monster in self.party.iter_mut().filter(|m| m.hp > 0) {
                 let m = monster.grant_experience(share);
                 if !m.is_empty() {
                     result.push(' ');
-                    result.push_str(&upper(&m));
+                    result.push_str(&String::from(&m));
                 }
             }
             for monster in self.reserve.iter_mut().filter(|m| !m.egg) {

@@ -19,7 +19,7 @@ pub fn rom_text(id: u8, subject: &str, value: &str, other: &str) -> String {
 }
 /// Fills a ROM template's `{0}`/`{1}`/`{2}` arguments, upper-cased.
 pub fn fill_text(template: &str, subject: &str, value: &str, other: &str) -> String {
-    upper(
+    String::from(
         &template
             .replace("{0}", subject)
             .replace("{1}", value)
@@ -31,6 +31,8 @@ pub fn page1_text(id: usize, subject: &str) -> String {
     fill_text(BATTLE_TEXT_1[id], subject, "", "")
 }
 /// Post-battle results, bank `$41` page `$0B` (`$41:$49CD`).
+/// The BeastTail (`$54:$5405` in battle).
+pub const BEAST_TAIL: usize = 38;
 pub fn result_text(id: usize, subject: &str, value: &str, other: &str) -> String {
     fill_text(RESULT_TEXT[id], subject, value, other)
 }
@@ -46,7 +48,13 @@ pub fn rom_line(id: u8, subject: &str) -> String {
     format!(" {}", rom_text(id, subject, "", ""))
 }
 /// `$53:$57E6`: the line a turn opens with for action `id` (`$58:$5806`),
-/// naming the actor, the skill (`{1}`) and the target (`{2}`).
+/// naming the actor, the skill (`{1}`) and the target (`{2}`). Bank `$53`
+/// prints it through `$50:$59EB` (bank entry 7): the actor's name from
+/// `$7E1E`/`$7D2E` in `C180`, the target's from `$5A53` in `C1A0` (see
+/// [`Game::opponents_group_name`] for `$4F`/`$AC`, `$5A5E` for `$A6`), the
+/// skill's from text page 6 in `C190` (no action, `$FF`, reads as Attack,
+/// `$5A50`; ids from `$DA` through `$5AD2`'s table `$5AE1`), and the line
+/// `DB4C` unless it is `$FF`.
 pub fn announcement(id: usize, actor: &str, skill: &str, target: &str) -> String {
     // `$FF` opens with no line (the handler prints its own).
     match ANNOUNCEMENTS.get(id).copied().unwrap_or(0x22) {
@@ -237,10 +245,15 @@ fn enemy_skill_cost(id: usize, mp: i32) -> Option<i32> {
         (cost <= mp).then_some(cost)
     }
 }
+/// The battle SKIL list (`$50:$4975`/`$49D8`): the monster's skills in slot
+/// order up to the first empty slot (`D9F6`), four a page.
 pub fn available_skills(m: &PartyMonster) -> Vec<usize> {
     let mut result = vec![];
     for id in m.learned_skills {
-        if battle_skill_supported(id) && !result.contains(&id) {
+        if !battle_skill_supported(id) {
+            break;
+        }
+        if !result.contains(&id) {
             result.push(id);
         }
     }
@@ -609,7 +622,7 @@ impl Game {
         // `$53:$51AA`: in a fixed non-arena battle (`$DB73` = 1), Beat, Defeat,
         // K.O.Dance, PalsyAir and Paralyze's follow-up never land on an
         // opponent (Paralyze's silently).
-        let name = upper(species(self.enemy().species_id).name);
+        let name = self.enemy_name();
         if self.special_gate() && matches!(id, 0x12 | 0x13 | 0x69 | 0x6b | 0x71) {
             // `$5C51` fails with `$B8`; PalsyAir's `$C3` becomes `$B8` against
             // an opponent (`$5C07`).
@@ -651,7 +664,7 @@ impl Game {
         }
     }
     pub fn affect_party(&mut self, target: usize, id: usize, result: &mut String) -> bool {
-        let name = upper(self.party[target].display_name());
+        let name = String::from(self.party[target].display_name());
         let focus = self.acting_flags & rules::ROUND_FOCUS != 0;
         let wall = self.party[target].wards.magic_wall;
         let ranks = self.party[target].resistance_ranks();
@@ -874,7 +887,7 @@ impl Game {
             let living: Vec<_> = self.party.iter().filter(|m| m.hp > 0).collect();
             let name = living
                 .first()
-                .map(|m| upper(m.display_name()))
+                .map(|m| String::from(m.display_name()))
                 .unwrap_or_default();
             (usize::from(living.len() > 1), name)
         } else {
@@ -882,7 +895,7 @@ impl Game {
             let species_of = |slot: usize| ENEMIES[self.opponent(slot).id].species_id;
             let name = living
                 .first()
-                .map(|&slot| upper(species(species_of(slot)).name))
+                .map(|&slot| String::from(species(species_of(slot)).name))
                 .unwrap_or_default();
             let class = match living.len() {
                 0 | 1 => 0,
@@ -911,7 +924,7 @@ impl Game {
                 let m = &mut self.party[slot];
                 if !m.wards.twin {
                     m.wards.twin = true;
-                    result.push_str(&ward_text(ward, &upper(m.display_name()), false));
+                    result.push_str(&ward_text(ward, &String::from(m.display_name()), false));
                 }
             }
             WardSkill::Barrier => {
@@ -937,7 +950,7 @@ impl Game {
                 }
                 // `$52:$5506`: `$93` for several standing members, else `$94`.
                 if let Some(&first) = living.first() {
-                    let name = upper(self.party[first].display_name());
+                    let name = String::from(self.party[first].display_name());
                     result.push_str(&ward_text(ward, &name, living.len() > 1));
                 }
             }
@@ -947,7 +960,7 @@ impl Game {
     /// (`$447F` outside link play) and TwinHits affect the caster only.
     fn enemy_cast_ward(&mut self, ward: WardSkill, result: &mut String) {
         let caster = self.current_opponent();
-        let name = upper(species(self.enemy().species_id).name);
+        let name = self.enemy_name();
         let slots = if matches!(ward, WardSkill::Barrier | WardSkill::MagicWall) {
             self.living_opponents()
         } else {
@@ -1144,8 +1157,8 @@ impl Game {
     pub fn party_counter_text(&self, actor: usize, hit: PhysicalHit) -> String {
         Self::counter_text(
             hit,
-            &upper(species(self.enemy().species_id).name),
-            &upper(self.party[actor].display_name()),
+            &self.enemy_name(),
+            &String::from(self.party[actor].display_name()),
             true,
             false,
             hit.counter.is_some_and(|n| n > 0) && self.party[actor].hp == 0,
@@ -1157,8 +1170,8 @@ impl Game {
             != 0;
         Self::counter_text(
             hit,
-            &upper(self.party[target].display_name()),
-            &upper(species(self.enemy().species_id).name),
+            &String::from(self.party[target].display_name()),
+            &self.enemy_name(),
             false,
             fierce,
             hit.counter.is_some_and(|n| n > 0) && self.enemy_hp == 0,
@@ -1208,8 +1221,8 @@ impl Game {
             };
             self.battle_message = rom_text(
                 message,
-                &upper(self.party[actor].display_name()),
-                &upper(s.name),
+                &String::from(self.party[actor].display_name()),
+                &String::from(s.name),
                 "",
             );
             self.in_skill_menu = false;
@@ -1235,17 +1248,24 @@ impl Game {
             0
         };
         let target_name = if matches!(s.target_mode, 0x21 | 0x22 | 0x41) {
-            upper(self.party[target.min(self.party.len() - 1)].display_name())
+            String::from(self.party[target.min(self.party.len() - 1)].display_name())
+        } else if matches!(id, 0x4f | 0xac) {
+            self.opponents_group_name()
         } else {
-            upper(species(self.enemy().species_id).name)
+            self.enemy_name()
         };
         let mut result = if landing {
-            rom_text(0x33, &upper(self.party[actor].display_name()), "", "")
+            rom_text(
+                0x33,
+                &String::from(self.party[actor].display_name()),
+                "",
+                "",
+            )
         } else {
             announcement(
                 id,
-                &upper(self.party[actor].display_name()),
-                &upper(s.name),
+                &String::from(self.party[actor].display_name()),
+                &String::from(s.name),
                 &target_name,
             )
             .trim_start()
@@ -1289,7 +1309,7 @@ impl Game {
                     amount = rules::skill_power(s.party_min, s.party_range, byte);
                 }
                 if i != actor && rules::iron_blocks(self.party[i].wards.iron, id, s.flags8, true) {
-                    result.push_str(&iron_text(&upper(self.party[i].display_name())));
+                    result.push_str(&iron_text(&String::from(self.party[i].display_name())));
                     applied = true;
                     continue;
                 }
@@ -1315,11 +1335,11 @@ impl Game {
                     };
                     m.hp = (m.hp + heal).min(m.stats.hp);
                     // `$84`; the ROM names no amount.
-                    result.push_str(&rom_line(0x84, &upper(m.display_name())));
+                    result.push_str(&rom_line(0x84, &String::from(m.display_name())));
                     applied = true;
                 } else if matches!(s.name, "Vivify" | "Revive") {
                     let m = &mut self.party[i];
-                    let name = upper(m.display_name());
+                    let name = String::from(m.display_name());
                     if m.hp == 0 {
                         m.hp = if s.name == "Revive" {
                             m.stats.hp
@@ -1338,7 +1358,7 @@ impl Game {
                     // (`$45D8`, `$DC`) and CurseOff `& $DF` (`$45FE`, `$9F`). A
                     // monster without the ailment gets `$BB`.
                     let m = &mut self.party[i];
-                    let name = upper(m.display_name());
+                    let name = String::from(m.display_name());
                     let (mask, message) = match s.name {
                         "Antidote" => (Ailments::POISON | Ailments::POISON_AIR, 0x9c),
                         "NumbOff" => (
@@ -1416,7 +1436,7 @@ impl Game {
         use crate::skill_effects::Reaction;
         let s = SKILLS[id];
         if rules::iron_blocks(self.enemy_wards.iron, id, s.flags8, true) {
-            result.push_str(&iron_text(&upper(species(self.enemy().species_id).name)));
+            result.push_str(&iron_text(&self.enemy_name()));
             return;
         }
         let slot = self.current_opponent();
@@ -1470,7 +1490,7 @@ impl Game {
                 }
                 damage = rules::guarded_damage(damage, self.enemy_wards.guard, s.flags7, false);
                 self.enemy_hp = (self.enemy_hp - damage).max(0);
-                let name = upper(species(self.enemy().species_id).name);
+                let name = self.enemy_name();
                 result.push_str(&damage_line(&name, damage, false));
                 if self.enemy_hp == 0 {
                     result.push_str(&knockout_line(&name, false));
@@ -1506,7 +1526,7 @@ impl Game {
                     self.strike_pass = 0;
                     result.push_str(&self.party_counter_text(actor, hit));
                     self.enemy_hp = (self.enemy_hp - hit.damage).max(0);
-                    let name = upper(species(self.enemy().species_id).name);
+                    let name = self.enemy_name();
                     if hit.critical {
                         result.push_str(&critical_line());
                     }
@@ -1541,6 +1561,12 @@ impl Game {
         // A staff's target is an opponent slot (the one chosen when the
         // command was given), not a party member.
         let staff_target = battle && is_battle_staff(id);
+        // FireStaff's list names an opponent as `4 + slot`.
+        let target = if staff_target && (4..7).contains(&target) {
+            target - 4
+        } else {
+            target
+        };
         let target = if staff_target && target >= self.opponent_count() {
             self.current_opponent()
         } else {
@@ -1568,7 +1594,11 @@ impl Game {
         let staff = staff_target;
         if battle
             && !self.resolving_round
-            && (id <= 12 || valid_food || staff || own_feeding && self.party[target].hp > 0)
+            && (id <= 12
+                || id == BEAST_TAIL
+                || valid_food
+                || staff
+                || own_feeding && self.party[target].hp > 0)
         {
             self.submit_hero_item(id, target);
             return;
@@ -1723,14 +1753,19 @@ impl Game {
                 _ => {}
             }
         }
-        self.battle_message = if staff {
+        if battle && id == BEAST_TAIL {
+            applied = true;
+        }
+        self.battle_message = if battle && id == BEAST_TAIL {
+            self.beast_tail_text()
+        } else if staff {
             let hero = self.hero_text("{HERO}");
-            let opening = announcement(0xaf + id, &hero, &upper(item.name), "");
+            let opening = announcement(0xaf + id, &hero, &String::from(item.name), "");
             format!("{opening}{staff_text}").trim().to_string()
         } else if at_opponent && id <= 12 {
             let hero = self.hero_text("{HERO}");
-            let foe = upper(species(self.enemy().species_id).name);
-            let opening = announcement(0xaf + id, &hero, &upper(item.name), &foe);
+            let foe = self.enemy_name();
+            let opening = announcement(0xaf + id, &hero, &String::from(item.name), &foe);
             let effect = if applied {
                 foe_line
             } else {
@@ -1739,16 +1774,16 @@ impl Game {
             format!("{opening}{effect}").trim().to_string()
         } else if own_feeding {
             let hero = self.hero_text("{HERO}");
-            let who = upper(self.party[target].display_name());
-            announcement(0xaf + id, &hero, &upper(item.name), &who)
+            let who = String::from(self.party[target].display_name());
+            announcement(0xaf + id, &hero, &String::from(item.name), &who)
                 .trim()
                 .to_string()
         } else if battle {
             self.battle_item_text(id, target, applied, feeding)
         } else if applied {
-            format!("USED {}.", upper(item.name))
+            format!("Used {}.", item.name)
         } else {
-            "THAT ITEM HAS NO EFFECT HERE.".into()
+            "That item has no effect here.".into()
         };
         if applied && self.rng.range(0, 99) < item.consume_chance {
             self.bag.remove(slot);
@@ -1756,9 +1791,10 @@ impl Game {
         if warp {
             self.return_to_farm();
             self.return_scene = Scene::Farm;
-            self.battle_message.push_str(" RETURNED TO THE FARM.");
+            self.battle_message.push_str(" returned to the farm.");
         }
         self.in_target_menu = false;
+        self.item_side = None;
         self.scene = Scene::Message;
         if battle && applied {
             self.return_scene = Scene::Battle;
@@ -1786,7 +1822,7 @@ impl Game {
             if self.enemy_hp == 0 {
                 continue;
             }
-            let name = upper(species(self.enemy().species_id).name);
+            let name = self.enemy_name();
             let rank = match s.status_id {
                 1..=27 => {
                     species(self.enemy().species_id).resistances[s.status_id as usize - 1].min(3)
@@ -1840,12 +1876,12 @@ impl Game {
     /// revives, else `$BB`. Feeding shows page 1 `$03` (`$04` for BadMeat).
     fn battle_item_text(&self, id: usize, target: usize, applied: bool, feeding: bool) -> String {
         let hero = self.hero_text("{HERO}");
-        let item = upper(ITEMS[id].name);
-        let foe = upper(species(self.enemy().species_id).name);
+        let item = String::from(ITEMS[id].name);
+        let foe = self.enemy_name();
         let who = self
             .party
             .get(target)
-            .map_or_else(|| foe.clone(), |m| upper(m.display_name()));
+            .map_or_else(|| foe.clone(), |m| String::from(m.display_name()));
         // `$58:$57A4`: meat (`$C2`-`$C6`) thrown at the opponents opens with
         // page 1 `$00` + their class (`$58E8`, `$5955`), and the result
         // (`$591E`) is `$03`/`$05`/`$07`, or `$04`/`$06`/`$08` for BadMeat.
@@ -1871,7 +1907,7 @@ impl Game {
                 .party
                 .iter()
                 .filter(|m| m.hp > 0)
-                .map(|m| upper(m.display_name()))
+                .map(|m| String::from(m.display_name()))
                 .collect();
             match id {
                 3 | 4 => lines(0x84, &everyone),
@@ -1919,7 +1955,7 @@ impl Game {
                 self.select_opponent(slot);
                 if self.enemy_ailments.has(mask) {
                     self.enemy_ailments.clear(mask);
-                    line = rom_line(message, &upper(species(self.enemy().species_id).name));
+                    line = rom_line(message, &self.enemy_name());
                     break;
                 }
             }
@@ -1931,7 +1967,7 @@ impl Game {
                 let max = self.enemy().stats.hp;
                 self.enemy_hp = if id == 0x31 { max } else { (max / 2).max(1) };
                 self.enemy_ailments = Ailments::NONE;
-                line = rom_line(0x9e, &upper(species(self.enemy().species_id).name));
+                line = rom_line(0x9e, &self.enemy_name());
             }
         }
         self.select_opponent(caster);
@@ -1955,7 +1991,13 @@ impl Game {
         id == 0x42 && self.who_wards(w).airborne()
     }
     /// `$50:$6ABC`: every slot's round-scoped states age at the round's end,
-    /// before the next command phase.
+    /// before the next command phase. Battle state 9 (`$60CB` waits five
+    /// frames in `DA33`, then `$6AAC` runs the `D9ED` steps): `$6B11` takes
+    /// slot `DB88` and `$6B25` ages its `DB07` states; `$6D0C` moves to the
+    /// next standing slot. After slot 7, `$6D22` resets `DD13` (a standing
+    /// party member 0, awaiting the menu; a standing opponent 1, its AI;
+    /// fainted `$FF`), returns to state 3 and counts the round in `DB76`
+    /// unless it is `$FF` (the port's `battle_round`).
     fn age_battle_round(&mut self) {
         for m in &mut self.party {
             m.wards.age_round();
@@ -2396,9 +2438,11 @@ impl Game {
         // In an arena match the row reads NO SP SK (`$4550`) and `$5C2F`
         // stores it like any other tactic: the monster attacks.
         if tactic == rules::TACTIC_COMMAND as u8 && !self.arena_battle() {
+            // `$50:$47FF`: the order menu opens on the slot's last order
+            // (`C1CD` bits 4-5).
             self.tactic_menu = Some(TacticMenu {
                 orders: true,
-                cursor: 0,
+                cursor: usize::from(self.story.get(0xc1cd + k as u16) >> 4 & 3),
             });
             return;
         }
@@ -2412,6 +2456,11 @@ impl Game {
     /// when there are several), SKIL opens the skill list and DEF guards
     /// with Defence (`$8D`). B returns to the tactic list on COMMAND.
     pub fn choose_order(&mut self, order: usize) {
+        // `$50:$48E2`: the order is remembered in `C1CD` bits 4-5 (bit 7,
+        // set when the battle loads, is dropped).
+        let at = 0xc1cd + self.active_index as u16;
+        let kept = self.story.get(at) & 0x0f;
+        self.story.set(at, kept | (order as u8 & 3) << 4);
         match order {
             0 | 1 => {
                 self.menu_choice = order;
@@ -2431,6 +2480,35 @@ impl Game {
     /// asks for ITEM before any monster).
     /// The opponent slot a battle item is thrown at, if any: a staff's
     /// target is an opponent slot, a `$31` item's an opponent as `4 + slot`.
+    /// `$54:$5405` (the hero's turn with `DB78` = `$D5`, `$52:$727A`):
+    /// page 4 text 0 and 1, then for each species among the opponents
+    /// standing (a slot repeating a standing slot's species is passed over)
+    /// whether it has been owned (`CA94`, text 2) or not (3). The holds
+    /// between them (`DA33`) grow with the message speed.
+    pub fn beast_tail_text(&self) -> String {
+        use crate::message::{HOLD_LONG, HOLD_SHORT};
+        let mut text = self.hero_text(BEAST_TAIL_TEXT[0]);
+        text.push(HOLD_LONG);
+        text.push_str(BEAST_TAIL_TEXT[1]);
+        text.push(HOLD_SHORT);
+        let mut shown: Vec<usize> = vec![];
+        for slot in 0..self.opponent_count() {
+            let opponent = self.opponent(slot);
+            if opponent.hp == 0 {
+                continue;
+            }
+            let id = ENEMIES[opponent.id].species_id;
+            if shown.contains(&id) {
+                continue;
+            }
+            shown.push(id);
+            let owned = self.caught_species.get(id).copied().unwrap_or(false);
+            let line = BEAST_TAIL_TEXT[if owned { 2 } else { 3 }];
+            text.push_str(&fill_text(line, species(id).name, "", ""));
+            text.push(HOLD_SHORT);
+        }
+        text
+    }
     fn hero_item_opponent(&self, id: usize, target: usize) -> Option<usize> {
         let slot = if is_battle_staff(id) {
             if target < self.opponent_count() {
@@ -2739,7 +2817,7 @@ impl Game {
     }
     pub fn actor_cannot_act(&mut self, result: &mut String) -> bool {
         let i = self.active_index;
-        let name = upper(self.party[i].display_name());
+        let name = String::from(self.party[i].display_name());
         let planned = self.party_planned_target(i);
         match self.turn_start(Who::Party(i), &name, planned) {
             Some(text) => {
@@ -2754,6 +2832,21 @@ impl Game {
             || self.scene == Scene::Farm
             || self.scene == Scene::Message && self.return_scene != Scene::Battle
     }
+    /// Bank `$50`'s battle states 3-8 in one call. State 3 (`$5FC1`) clears
+    /// `C8DA`, sets `DB79`-`DB82` to `$FF` (`$5D9F`, whose skip of the menu
+    /// when no one can act tests the slot number instead of `$2F76`'s
+    /// answer, so it never skips), resets the orders (`$600D`: `DCEC`/`DCED` = `$FF`,
+    /// except that an airborne monster not marked in `C1CD` and not
+    /// disobeying keeps its target byte for the landing) and clears `DB42`
+    /// on; `$5FF8` keeps `DD03`'s low nibble for a standing monster and sets
+    /// `$E0` on a fainted one. State 4 (`$6051`/`$6053` → `$4017`) is the
+    /// menu (`battle_menu.rs`); state 5 (`$606F`) runs the command AI
+    /// (`$58:$4000`) once the text is done; state 6 (`$50:$6079`, which seeds
+    /// `C899` from the link partner in link play) clears the action
+    /// counters and state 7 (`$50:$60B6`) runs the actions (`$52:$4000`)
+    /// until they move the battle to state 8, after each frame rewriting
+    /// the HP/MP digits (`$50:$79B4`) and copying each member's icon and
+    /// digit rows to the screen (`$50:$7627` → `$7656`).
     pub fn resolve_battle_round(&mut self) {
         // `$50:$6ABC` ages the last round's states before the next command
         // phase reads them (LifeSong's `$DB07` step, the guard, HighJump).
@@ -2802,9 +2895,12 @@ impl Game {
             }
             let ordered = self.planned_actions[i].kind != ActionKind::Tactic;
             tactic_driven[i] = !ordered;
-            // `$50:$4EC9`: under COMMAND an airborne monster or one in
-            // LifeSong's second turn (`$DB07` bit 4) skips the menu with
-            // `$DD13` = 2, so it never enters the command phase.
+            // The cartridge never orders an airborne monster or one in
+            // LifeSong's second turn (`$DB07` bit 4): PLAN's `$50:$5B07`
+            // passes over them and `$46C6` lets them act on their own.
+            // `$4EC9`'s `$DD13` = 2 sits on the order path for `C8DB` =
+            // `$80`, which nothing sets (PLAN stores `$81`, `$4192`), so it
+            // never runs. An order the port was given directly is dropped.
             if ordered && (self.party[i].wards.airborne() || self.party[i].wards.has(ST_SONG_TURN))
             {
                 continue;
@@ -2966,6 +3062,7 @@ impl Game {
         let mut summary = String::new();
         let mut ended = false;
         self.battle_anim.clear();
+        self.record_screen(0);
         for (turn, actor) in order.into_iter().map(usize::from).enumerate() {
             self.round_turn = turn;
             let hero = actor == usize::from(rules::HERO_ACTOR);
@@ -2986,7 +3083,7 @@ impl Game {
                 if let Some(slot) = used {
                     self.use_field_item(slot, action.target);
                 } else {
-                    self.battle_message = "THAT ITEM IS NO LONGER IN THE BAG.".into();
+                    self.battle_message = "That item is no longer in the bag.".into();
                 }
                 self.queue_hit_animations(None, false, summary.len(), &party_hp, &foe_hp);
                 if let Some(slot) = foe.filter(|_| used.is_some()) {
@@ -3005,9 +3102,7 @@ impl Game {
                     let (left, worn) = rules::iron_round(iron);
                     self.enemy_wards.iron = left;
                     if worn {
-                        summary.push_str(&iron_worn_text(&upper(
-                            species(self.enemy().species_id).name,
-                        )));
+                        summary.push_str(&iron_worn_text(&self.enemy_name()));
                         summary.push(' ');
                     }
                     continue;
@@ -3032,7 +3127,9 @@ impl Game {
                     let (left, worn) = rules::iron_round(iron);
                     self.party[actor].wards.iron = left;
                     if worn {
-                        summary.push_str(&iron_worn_text(&upper(self.party[actor].display_name())));
+                        summary.push_str(&iron_worn_text(&String::from(
+                            self.party[actor].display_name(),
+                        )));
                         summary.push(' ');
                     }
                     continue;
@@ -3114,7 +3211,7 @@ impl Game {
                         }
                     }
                     if let Some(own) = own {
-                        let name = upper(self.party[actor].display_name());
+                        let name = String::from(self.party[actor].display_name());
                         if !silent {
                             ignored = rom_text(0xb4, &name, "", "");
                         }
@@ -3145,7 +3242,7 @@ impl Game {
                     let announcement = tendency_announcement(
                         round_flags[actor],
                         animation_skill,
-                        &upper(self.party[actor].display_name()),
+                        &String::from(self.party[actor].display_name()),
                     );
                     match action.kind {
                         ActionKind::None => self.battle_message.clear(),
@@ -3154,7 +3251,7 @@ impl Game {
                             if let Some(slot) = self.bag.iter().position(|&id| id == action.id) {
                                 self.use_field_item(slot, action.target);
                             } else {
-                                self.battle_message = "THAT ITEM IS NO LONGER IN THE BAG.".into();
+                                self.battle_message = "That item is no longer in the bag.".into();
                             }
                         }
                         ActionKind::Run => {
@@ -3206,6 +3303,9 @@ impl Game {
         if !ended {
             let mut result = String::new();
             self.finish_battle_round(&mut result);
+            if !result.trim().is_empty() {
+                self.record_screen(summary.len());
+            }
             summary.push_str(&result);
             ended = self.battle_ended();
         }
@@ -3227,12 +3327,15 @@ impl Game {
         self.resolving_round = false;
         self.scene = Scene::Message;
         self.battle_message = summary;
+        self.place_turn_hits();
         self.menu_choice = 0;
         self.save_game();
     }
-    /// `$50:$696D`: the encounter's group class (`$DB4C`) from the opponent
-    /// count and species: 0 one, 1 two alike, 2 two different, 1 three alike,
-    /// 3 (first two alike), 4 (last two alike) or 5 (all different).
+    /// `$50:$696D` → `$6974`: the encounter's group class (`$DB4C`) from the
+    /// opponent count (`DA02`) and species (`DC40`-`DC42`): 0 one, 1 two
+    /// alike, 2 two different, 1 three alike, 3 (first two alike), 4 (last
+    /// two alike) or 5 (all different). Link play (`$6952`) names the other
+    /// player instead.
     pub fn encounter_class(&self) -> u8 {
         let ids: Vec<usize> = (0..self.opponent_count())
             .map(|i| ENEMIES[self.opponent(i).id].species_id)
@@ -3254,33 +3357,79 @@ impl Game {
             },
         }
     }
-    /// Opens a battle with its encounter line (`$00`-`$02` by the class)
+    /// The encounter lines (`$50:$69C4`, battle state 1, `$5F93`, after
+    /// state 0 `$5F6D` classes the group and holds `DA33` = 5; a battle
+    /// without a party, `CA8D` = 0, which the port never starts, would print
+    /// `$0C00` and end at `$640A`): one by the class, printed through
+    /// `$6AA0`/`$6AA3` (`C823`, `$4C00`),
+    /// with the opponents' names from `$7D7F` (`$6A65`: slot 4; `$6A71`:
+    /// slots 4 and 5; `$6A88`: 5; `$6A94`: 6). A three-opponent group of two
+    /// kinds or more (class 3 to 5) sets `$DB4D` (`$6A57`) and, after the
+    /// first line closes and `DA33` = 5 frames, `$6A26` adds the rest before
+    /// `$6A4F` moves on: class 3 (X X Y) `$01` X then `$00` Y,
+    /// class 4 (X Y Y) `$00` X then `$01` Y, class 5 `$02` X and Y then
+    /// `$00` Z.
+    pub fn encounter_lines(&self) -> String {
+        let name = |slot: usize| {
+            if slot < self.opponent_count() {
+                String::from(species(ENEMIES[self.opponent(slot).id].species_id).name)
+            } else {
+                String::new()
+            }
+        };
+        let (first, second) = match self.encounter_class() {
+            0 => (rom_text(0, &name(0), "", ""), None),
+            1 => (rom_text(1, &name(0), "", ""), None),
+            2 => (rom_text(2, &name(0), &name(1), ""), None),
+            3 => (
+                rom_text(1, &name(0), "", ""),
+                Some(rom_text(0, &name(2), "", "")),
+            ),
+            4 => (
+                rom_text(0, &name(0), "", ""),
+                Some(rom_text(1, &name(1), "", "")),
+            ),
+            _ => (
+                rom_text(2, &name(0), &name(1), ""),
+                Some(rom_text(0, &name(2), "", "")),
+            ),
+        };
+        match second {
+            Some(second) => format!("{first}{}{second}", crate::message::HOLD_STATE),
+            None => first,
+        }
+    }
+    /// Opens a battle with its encounter lines ([`Game::encounter_lines`])
     /// and, outside fixed battles (`$50:$5D29`, `$DB73` = 0), the surprise
     /// rolls: `$C899 & $1F = $1F` lets the party strike first (`$03`-`$08`),
     /// else `$C89A & $1F = $1F` is an ambush (`$09`-`$0E`) whose opening round
-    /// the opponents play alone.
+    /// the opponents play alone. Battle state 2 (`$5FAE`) prints the
+    /// surprise line the frame after the last encounter line starts, and
+    /// `$05B6` restarts the window over it: only the surprise line shows.
     pub fn open_encounter(&mut self, surprise: bool) {
         let class = self.encounter_class();
-        let names: Vec<String> = (0..self.opponent_count())
-            .map(|i| upper(species(ENEMIES[self.opponent(i).id].species_id).name))
-            .collect();
-        let first = names.first().cloned().unwrap_or_default();
-        let second = names
-            .iter()
-            .find(|n| **n != first)
-            .cloned()
-            .unwrap_or_default();
+        let first = if self.opponent_count() > 0 {
+            String::from(species(ENEMIES[self.opponent(0).id].species_id).name)
+        } else {
+            String::new()
+        };
         let c = class.min(2);
-        let mut text = rom_text(c, &first, &second, "");
+        let mut text = self.encounter_lines();
+        // The last line's start: the earlier one shows in full.
+        let shown = text
+            .rfind(crate::message::HOLD_STATE)
+            .map_or(0, |at| at + crate::message::HOLD_STATE.len_utf8());
         self.first_round = 2;
         if surprise {
             let word = self.rng.word();
             let (c899, c89a) = (word as u8, (word >> 8) as u8);
             if c899 & 0x1f == 0x1f {
+                text.truncate(shown);
                 text.push_str(&rom_line(3 + (c89a & 1) * 3 + c, &first));
                 self.first_round = 0;
             } else if c89a & 0x1f == 0x1f {
-                text = rom_text(9 + (c899 & 1) * 3 + c, &first, &second, "");
+                text.truncate(shown);
+                text.push_str(&rom_text(9 + (c899 & 1) * 3 + c, &first, "", ""));
                 self.first_round = 1;
             }
         }
@@ -3347,8 +3496,7 @@ impl Game {
             return;
         }
         let planned_target = self.planned_enemy_target.take();
-        let foe = *self.enemy();
-        let name = upper(species(foe.species_id).name);
+        let name = self.enemy_name();
         let me = Who::Enemy(self.current_opponent());
         // The turn start (`$53:$4546`) comes first; a confused strike keeps
         // the planned target even when it fainted.
@@ -3411,7 +3559,7 @@ impl Game {
                     };
                     (selected, target)
                 };
-            let target_name = upper(self.party[target].display_name());
+            let target_name = String::from(self.party[target].display_name());
             use crate::skill_effects::Reaction;
             let me = Who::Enemy(self.current_opponent());
             let landing = |g: &Self, id: usize| g.lands_high_jump(me, id);
@@ -3429,7 +3577,7 @@ impl Game {
                 if let Some(message) = blocked {
                     result.push_str(&format!(
                         " {}",
-                        rom_text(message, &name, &upper(s.name), "")
+                        rom_text(message, &name, &String::from(s.name), "")
                     ));
                 } else {
                     let cost = if landing {
@@ -3442,7 +3590,12 @@ impl Game {
                     if landing {
                         result.push_str(&format!(" {}", rom_text(0x33, &name, "", "")));
                     } else {
-                        result.push_str(&announcement(id, &name, &upper(s.name), &target_name));
+                        result.push_str(&announcement(
+                            id,
+                            &name,
+                            &String::from(s.name),
+                            &target_name,
+                        ));
                     }
                     // Every target's step (`target_step`) draws before its
                     // handler; strikes draw inside `physical_hit`.
@@ -3490,7 +3643,7 @@ impl Game {
                                     s.flags8,
                                     true,
                                 ) {
-                                    result.push_str(&iron_text(&upper(
+                                    result.push_str(&iron_text(&String::from(
                                         self.party[victim].display_name(),
                                     )));
                                     continue;
@@ -3506,7 +3659,7 @@ impl Game {
                                     fear,
                                 );
                                 self.party[victim].hp = (self.party[victim].hp - damage).max(0);
-                                let who = upper(self.party[victim].display_name());
+                                let who = String::from(self.party[victim].display_name());
                                 result.push_str(&damage_line(&who, damage, true));
                                 if self.party[victim].hp == 0 {
                                     result.push_str(&knockout_line(&who, true));
@@ -3553,7 +3706,7 @@ impl Game {
                                 self.strike_pass = 0;
                                 result.push_str(&self.enemy_counter_text(victim, hit));
                                 self.party[victim].hp = (self.party[victim].hp - hit.damage).max(0);
-                                let who = upper(self.party[victim].display_name());
+                                let who = String::from(self.party[victim].display_name());
                                 if hit.critical {
                                     result.push_str(&critical_line());
                                 }
@@ -3651,10 +3804,7 @@ impl Game {
                             self.target_step();
                             self.enemy_hp =
                                 (self.enemy_hp + s.enemy_min).min(self.enemy().stats.hp);
-                            result.push_str(&rom_line(
-                                0x84,
-                                &upper(species(self.enemy().species_id).name),
-                            ));
+                            result.push_str(&rom_line(0x84, &self.enemy_name()));
                         }
                         self.select_opponent(caster);
                     } else if s.category >> 4 == 3 && is_stat_skill(id) {
@@ -3681,7 +3831,7 @@ impl Game {
                     let hit = self.enemy_physical_hit(target, 0x3a);
                     result.push_str(&self.enemy_counter_text(target, hit));
                     self.party[target].hp = (self.party[target].hp - hit.damage).max(0);
-                    let who = upper(self.party[target].display_name());
+                    let who = String::from(self.party[target].display_name());
                     if hit.critical {
                         result.push_str(&critical_line());
                     }
@@ -3787,7 +3937,7 @@ impl Game {
                 " {}",
                 rom_text(
                     if heavy { 0xe2 } else { 0xe1 },
-                    &upper(m.display_name()),
+                    &String::from(m.display_name()),
                     &poison.to_string(),
                     ""
                 )
@@ -3804,7 +3954,7 @@ impl Game {
                 let heavy = !self.enemy_ailments.has(Ailments::POISON);
                 let poison = rules::poison_damage(self.enemy().stats.hp, heavy, word);
                 self.enemy_hp = (self.enemy_hp - poison).max(0);
-                let name = upper(species(self.enemy().species_id).name);
+                let name = self.enemy_name();
                 result.push_str(&format!(
                     " {}",
                     rom_text(
@@ -3860,20 +4010,33 @@ impl Game {
         match self.menu_choice {
             1 => {
                 let skills = available_skills(&self.party[actor]);
-                if skills.is_empty() {
-                    // Page 1 `$14`.
-                    self.battle_message =
-                        page1_text(0x14, &upper(self.party[actor].display_name()));
+                if !self.has_battle_skill(actor) {
+                    // `$50:$4937` → `$4945`: page 2 line 2, then the order
+                    // menu again (`$4E8A`).
+                    self.battle_message = fill_text(
+                        BATTLE_TEXT_2[2],
+                        &String::from(self.party[actor].display_name()),
+                        "",
+                        "",
+                    );
                     self.scene = Scene::Message;
                     self.return_scene = Scene::Battle;
                 } else {
+                    // `$50:$47FF`: the list opens on the slot's last skill
+                    // (`C1CD` bits 0-1, the page in bit 2).
                     self.in_skill_menu = true;
-                    self.skill_choice = self.skill_choice.min(skills.len() - 1);
+                    let last = usize::from(self.story.get(0xc1cd + actor as u16) & 7);
+                    self.skill_choice = last.min(skills.len().saturating_sub(1));
                 }
                 return;
             }
             2 => {
                 self.return_scene = Scene::Battle;
+                if let Some(text) = self.battle_item_refusal() {
+                    self.battle_message = text;
+                    self.scene = Scene::Message;
+                    return;
+                }
                 self.scene = Scene::Inventory;
                 self.item_choice = 0;
                 self.in_target_menu = false;
@@ -3897,9 +4060,9 @@ impl Game {
                 result.push_str(
                     announcement(
                         0x3a,
-                        &upper(self.party[actor].display_name()),
+                        &String::from(self.party[actor].display_name()),
                         "",
-                        &upper(species(self.enemy().species_id).name),
+                        &self.enemy_name(),
                     )
                     .trim_start(),
                 );
@@ -3911,7 +4074,7 @@ impl Game {
                     self.struck(Who::Enemy(self.current_opponent()), 0x3a, &mut woke);
                 }
                 result.push_str(&self.party_counter_text(actor, hit));
-                let name = upper(species(self.enemy().species_id).name);
+                let name = self.enemy_name();
                 if hit.critical {
                     result.push_str(&critical_line());
                 }
@@ -3970,6 +4133,11 @@ impl Game {
                     foe_level,
                 ) {
                     self.dismiss_guest();
+                    // `$50:$5808` → `$590C`: the members standing learn from
+                    // the escape.
+                    for m in self.party.iter_mut().take(3).filter(|m| m.hp > 0) {
+                        m.tendencies = rules::escape_training(m.tendencies, m.level);
+                    }
                     self.battle_message = result;
                     self.scene = Scene::Message;
                     self.return_scene = self.gate_field_scene();

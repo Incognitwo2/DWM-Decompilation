@@ -17,6 +17,8 @@ enum LetterSheet {
     Shop,
     /// `$2E:$10` at `$8800` (the farm menu, `$12:$442D`).
     Farm,
+    /// `$2E:$1E`-`$20` at `$9000`/`$8800`/`$8A00` (the naming screen).
+    Naming,
 }
 impl Canvas<'_> {
     fn ui_color(&self, index: u8) -> Color {
@@ -87,6 +89,7 @@ impl Canvas<'_> {
                 '♂' => 0xa7,
                 '♀' => 0xa8,
                 '★' => 0xac,
+                '…' => 0x61,
                 _ => 0x64,
             };
             if x + i as i32 * 8 + 8 <= 160 {
@@ -122,6 +125,7 @@ impl Canvas<'_> {
                 // Shop sheet tiles `$A4`–`$AB`.
                 LetterSheet::Shop => (ROM_SHOP_LETTERS, ""),
                 LetterSheet::Farm => (ROM_FARM_LETTERS, ""),
+                LetterSheet::Naming => (ROM_NAME_FONT, ""),
             };
             let own = match sheet {
                 LetterSheet::Field => letters.find(ch),
@@ -131,6 +135,7 @@ impl Canvas<'_> {
                     .find(ch)
                     .map(|i| 0x10 + i)
                     .or((ch == 'X').then_some(0x22)),
+                LetterSheet::Naming => None,
             };
             if let Some(tile) = own {
                 self.ui_tile(x, y, tiles, tile);
@@ -175,6 +180,7 @@ impl Canvas<'_> {
                 (LetterSheet::Farm, 0x90..=0xaf) => {
                     self.ui_tile(tx, ty, ROM_FARM_LETTERS, t - 0x80)
                 }
+                (LetterSheet::Naming, 0..=0xa3) => self.ui_tile(tx, ty, ROM_NAME_FONT, t),
                 _ => {}
             }
         }
@@ -199,6 +205,27 @@ impl Canvas<'_> {
             }
         }
     }
+    /// Digits from the shared window sheet (`$F0`-`$F9`); spaces stay blank.
+    fn window_digits(&mut self, x: i32, y: i32, text: &str) {
+        for (i, ch) in text.chars().enumerate() {
+            if let Some(d) = ch.to_digit(10) {
+                self.ui_tile(x + i as i32 * 8, y, ROM_WINDOW_TILES, 0x20 + d as usize);
+            }
+        }
+    }
+    /// A battle menu cursor `$E8` that blinks (`$50:$784D`).
+    fn battle_cursor(&mut self, g: &Game, x: i32, y: i32) {
+        if g.battle_cursor.shown() {
+            self.ui_tile(x, y, ROM_WINDOW_TILES, 0x18);
+        }
+    }
+    /// PLAN's 6x3 name window (`$50:$6F49`): four letters fit; a longer
+    /// species name (the port's records may have no name) widens it.
+    fn name_window(&mut self, x: i32, y: i32, name: &str) {
+        let cols = (name.chars().count() as i32 + 2).clamp(6, 10);
+        self.window(x, y, cols, 3);
+        self.ui_text(x + 8, y + 8, truncate(name, 8));
+    }
     /// Rows `rows` of the five-row text window at `y` without its top and
     /// bottom borders (`$06:$6939`: `$FE`, blanks, `$FF`).
     fn text_window_rows(&mut self, y: i32, rows: std::ops::Range<i32>) {
@@ -221,22 +248,82 @@ impl Canvas<'_> {
         let mut backdrop = g.clone();
         backdrop.scene = g.return_scene;
         self.map(&backdrop);
-        // `$07:$704D`: 12×5, labels in columns 2 and 7 of rows 1 and 3. The
-        // port's options page reuses the frame with native labels.
+        // `$07:$704D`: 12×5, labels in columns 2 and 7 of rows 1 and 3.
         self.window(0, 0, 12, 5);
+        self.rom_window(7, 0x704d, LetterSheet::Field);
         if !g.field_options {
-            self.rom_window(7, 0x704d, LetterSheet::Field);
+            let i = g.field_menu_choice as i32;
+            self.menu_text(8 + (i / 2) * 40, 8 + (i % 2) * 16, LetterSheet::Field, ">");
+            return;
         }
-        let labels = if g.field_options {
-            ["SAVE", "MAP", "FARM", "BACK"]
-        } else {
-            ["", "", "", ""]
-        };
-        for (i, label) in labels.iter().enumerate() {
-            let (x, y) = (16 + (i / 2) as i32 * 40, 8 + (i % 2) as i32 * 16);
-            self.menu_text(x, y, LetterSheet::Field, label);
-            if i == g.field_menu_choice {
-                self.menu_text(x - 8, y, LetterSheet::Field, ">");
+        // OPTN (`$07:$5CB0`): the list `$7A61` (11×11 from column 5), its
+        // cursor in column 6 of rows 3, 5, 7 and 9.
+        self.rom_window(7, 0x7a61, LetterSheet::Field);
+        // An open entry keeps the dimmed cursor `$E9`.
+        let y = 24 + g.field_menu_choice as i32 * 16;
+        if g.optn != Optn::List {
+            self.ui_tile(48, y, ROM_WINDOW_TILES, 0x19);
+        }
+        match g.optn {
+            Optn::List => self.menu_text(48, y, LetterSheet::Field, ">"),
+            // TEXT SPD (`$5D4D`): `$7AE7` (18×5 at row 11), FAST to SLOW
+            // over the digits 1-8 in columns 4-18 of row 14, the cursor
+            // before one.
+            Optn::Speed(speed) => {
+                self.rom_window(7, 0x7ae7, LetterSheet::Field);
+                self.menu_text(24 + i32::from(speed) * 16, 112, LetterSheet::Field, ">");
+            }
+            // CH ORDER (`$5DBD`): `$7B48` and `$7B89` (8×7 at row 11,
+            // columns 4 and 12). The rest keep their old numbers (column 5,
+            // names from 7, the cursor in 6); the placed ones take their
+            // new places (column 13, names from 15). Once all are placed
+            // the cursor goes.
+            Optn::Order {
+                placed,
+                count,
+                cursor,
+            } => {
+                self.window(32, 88, 8, 7);
+                self.window(96, 88, 8, 7);
+                let rest = g.ch_order_rest(placed, count);
+                for (row, &i) in rest.iter().enumerate() {
+                    let y = 96 + row as i32 * 16;
+                    self.window_digits(40, y, &(i + 1).to_string());
+                    if let Some(m) = g.party.get(usize::from(i)) {
+                        self.ui_text(56, y, truncate(m.display_name(), 4));
+                    }
+                    if row == usize::from(cursor) {
+                        self.menu_text(48, y, LetterSheet::Field, ">");
+                    }
+                }
+                for (row, &i) in placed[..usize::from(count)].iter().enumerate() {
+                    let y = 96 + row as i32 * 16;
+                    self.window_digits(104, y, &(row + 1).to_string());
+                    if let Some(m) = g.party.get(usize::from(i)) {
+                        self.ui_text(120, y, truncate(m.display_name(), 4));
+                    }
+                }
+            }
+            // CH PLAN (`$6385`): the name window `$7CD7` (6×3 at row 6) and
+            // the tactics `$7C69` (11×9 at row 9), the cursor in column 1
+            // of rows 10-16 (`$644C`), as battle PLAN draws them.
+            Optn::Plan { member, cursor } => {
+                let name = g
+                    .party
+                    .get(usize::from(member))
+                    .map_or(String::new(), |m| m.display_name().to_string());
+                self.name_window(0, 48, &name);
+                self.window(0, 72, 11, 9);
+                for (row, label) in ["CHARGE", "MIXED", "CAUTIOUS", "COMMAND"]
+                    .iter()
+                    .enumerate()
+                {
+                    let y = 80 + row as i32 * 16;
+                    self.ui_text(16, y, *label);
+                    if row == usize::from(cursor) {
+                        self.menu_text(8, y, LetterSheet::Field, ">");
+                    }
+                }
             }
         }
     }
@@ -306,19 +393,7 @@ impl Canvas<'_> {
             self.ui_text(8, 120, truncate(error, 18));
             return;
         }
-        if g.story.naming {
-            self.window(0, 80, 20, 8);
-            self.ui_text(8, 88, "Your name?");
-            self.ui_text(
-                8,
-                104,
-                if g.story.name_edit.is_empty() {
-                    &g.story.name
-                } else {
-                    &g.story.name_edit
-                },
-            );
-            self.ui_text(8, 128, "Enter to confirm");
+        if g.naming.is_some() {
             return;
         }
         if let Some(f) = &g.farm
@@ -1083,8 +1158,8 @@ impl Canvas<'_> {
         self.0.text(x, y, s.as_ref(), INK);
     }
     fn center(&mut self, y: i32, s: &str, c: Color) {
-        self.0
-            .text(((160 - s.len() as i32 * 5) / 2).max(2), y, s, c);
+        let width = self.0.text_width(s);
+        self.0.text(((160 - width) / 2).max(2), y, s, c);
     }
     fn menu_background(&mut self, title: &str) {
         self.fill(0, 0, 160, 144, PAPER);
@@ -1255,6 +1330,8 @@ impl Canvas<'_> {
             for (row, line) in crate::intro::LINK_NOTICE[page].lines().enumerate() {
                 self.ui_text(8, 112 + row as i32 * 16, line);
             }
+        } else if f.save_error {
+            self.center(137, "SAVE PATH UNAVAILABLE", self.ui_color(3));
         }
     }
     fn map(&mut self, g: &Game) {
@@ -1377,6 +1454,36 @@ impl Canvas<'_> {
         self.fill(0, 132, 160, 12, Color(240, 236, 208));
         self.text(3, 141, truncate(&g.status, 30));
     }
+    /// The battle screen. The cartridge composes it in a 32x18 shadow map at
+    /// `C500` (bank `$50`: `$774E` clears it to `$E0`, `$758E` turns a map
+    /// offset into its address, `$75F0` writes a window stream there: an
+    /// offset, then tiles with `$D8` ending a row and `$D9` the window) and
+    /// copies it to the screen at the scroll base `D9F8` (`$768E`, bank
+    /// entry 5, a row at a time through `$76B2`; `$7597`, `$757A` and
+    /// `$756B` wrap the VRAM address, `$75AE` writes a stream there
+    /// directly). The port draws each frame from [`Game`] instead.
+    ///
+    /// - `$79AE` draws the text window `$2E07`; `$79B4` → `$79BB` the status
+    ///   window: `$79CB` picks its stream by party size (table `$7A7F`),
+    ///   `$7B8F` puts `$E1`/`$E2` (H/M) and the icon tile `$DA` + slot in
+    ///   each member's columns (offsets from `$7BEE` through `$7C06`, the
+    ///   rule's corner tiles from `$7C00` through `$7C1C`) and loads each
+    ///   icon (`$7C4D`, `DA0A` caching it, `$7CED`), and `$79EB` prints HP
+    ///   and MP (`DBA3` on, `$2071`) in rows 3 and 4. `$7627`/`$7656` copy
+    ///   just those rows to the screen after an action.
+    /// - `$794C` numbers the opponents' 6x6 portrait cells (`$7996`) at
+    ///   offsets `$C7`, `$C4`/`$CA` or `$C1`/`$C7`/`$CD` (one to three).
+    /// - Names: `$7700` prints the name in `C180` four tiles wide at once
+    ///   through `$41:$4102` (`$50:$76C7` prints any text there); `$50:$7D2E` →
+    ///   `$50:$7D32` copies a member's name from its roster record (`CAC2`,
+    ///   `$2229`), `$7D7F` an opponent's species name (see
+    ///   [`Game::opponent_name`]). Link play's copies (`$7D48`, `$7D9D`)
+    ///   are not ported.
+    /// - Cursors: `$50:$776E` moves a paged list's cursor (left/right turn the
+    ///   page, the last page shortened by `$1DFB`), `$77F7` within a list
+    ///   and `$782E` over the grid; `$784D` draws `$E8` blinking on
+    ///   `D9FB` bit 4 (`$7848` restarts it) or `$E9` once pressed;
+    ///   `$78E9`/`$790B` place it and the page arrows.
     fn battle_background(&mut self, g: &Game) {
         // `$51:$40BC` assigns BG palette 7 to the whole map (`$17:$4192`), and
         // `$17:$4102` copies its colours 1/3 into every BG palette. Blank battle
@@ -1384,13 +1491,36 @@ impl Canvas<'_> {
         self.fill(0, 0, 160, 144, self.ui_color(1));
         // `$5F:$4C02` shakes by writing the shadow SCY (`$FFBB`).
         let dy = -g.battle_anim.scroll_y();
-        self.window(0, dy, 20, 6);
+        // The status window is six columns a member wide: the name in row
+        // 1, the `$EC`/`$EB`/`$ED` rule in row 2, then `$E1` (H) and `$E2`
+        // (M) with three right-aligned digits in rows 3 and 4.
+        let members = g.party.len().clamp(1, 3) as i32;
+        let cols = 2 + members * 6;
+        self.window(0, dy, cols, 6);
+        self.ui_tile(0, 16 + dy, ROM_WINDOW_TILES, 0x1c);
+        for col in 1..cols - 1 {
+            self.ui_tile(col * 8, 16 + dy, ROM_WINDOW_TILES, 0x1b);
+        }
+        self.ui_tile((cols - 1) * 8, 16 + dy, ROM_WINDOW_TILES, 0x1d);
+        // While a round's text shows, the values its lines have reached.
+        let screen = g.screen_state();
         for (i, m) in g.party.iter().take(3).enumerate() {
             let x = 8 + i as i32 * 48;
-            self.ui_text(x, 8 + dy, truncate(m.display_name(), 5));
-            self.ui_text(x, 16 + dy, format!("H{:>3}", m.hp));
-            self.ui_text(x, 24 + dy, format!("M{:>3}", m.mp));
-            self.ui_text(x, 32 + dy, format!("L{:>3}", m.level));
+            self.ui_text(x, 8 + dy, truncate(m.display_name(), 4));
+            let (hp, mp) = screen
+                .and_then(|s| s.party.get(i).copied())
+                .unwrap_or((m.hp, m.mp));
+            // `$50:$7B8F` puts tile `$DA` + slot after the name; `$7C4D`
+            // loads its icon (`$7C2A`).
+            let icon = crate::battle_menu::status_icon(hp == 0, m.ailments);
+            if icon != 0 {
+                self.ui_tile(x + 32, 8 + dy, ROM_BATTLE_STATUS_ICONS, icon);
+            }
+            for (row, (letter, value)) in [(0x11, hp), (0x12, mp)].into_iter().enumerate() {
+                let y = 24 + row as i32 * 8 + dy;
+                self.ui_tile(x, y, ROM_WINDOW_TILES, letter);
+                self.window_digits(x + 8, y, &format!("{:>3}", value.clamp(0, 999)));
+            }
         }
         // `$51:$6959` places 6x6-tile portraits at map offsets $C7 (one foe),
         // $C4/$CA (two), or $C1/$C7/$CD (three): row 6, columns below.
@@ -1401,8 +1531,11 @@ impl Canvas<'_> {
         };
         for (i, &column) in columns.iter().enumerate().take(g.opponent_count()) {
             let foe = g.opponent(i);
+            let hp = screen
+                .and_then(|s| s.foes.get(i).copied())
+                .unwrap_or(foe.hp);
             // `$5F:$4B6A` blinks the struck portrait by erasing its tiles.
-            if foe.hp > 0 && g.battle_anim.hidden_slot() != Some(i) {
+            if hp > 0 && g.battle_anim.hidden_slot() != Some(i) {
                 self.monster_portrait(column * 8, 48 + dy, ENEMIES[foe.id].species_id);
             }
         }
@@ -1465,56 +1598,62 @@ impl Canvas<'_> {
             self.ui_text(120, if yes { 72 } else { 88 }, ">");
             return;
         }
-        self.window(0, 104, 14, 5);
-        // `$50:$6ED2`: FIGHT and ITEM above PLAN and RUN.
-        for (id, label, x, y) in [
-            (0, "FIGHT", 16, 112),
-            (2, "ITEM", 72, 112),
-            (1, "PLAN", 16, 128),
-            (3, "RUN", 72, 128),
-        ] {
-            self.ui_text(x, y, label);
-            if g.menu_choice == id {
-                self.ui_text(x - 8, y, ">");
-            }
-        }
-        self.window(112, 104, 6, 5);
-        self.ui_text(120, 112, "WHO");
-        self.ui_text(128, 128, format!("{}", g.active_index + 1));
-        if g.in_skill_menu {
-            self.window(0, 80, 20, 8);
-            self.ui_text(8, 88, "SKIL          MP");
-            let skills = available_skills(&g.party[g.active_index]);
-            let first = g.skill_choice.saturating_sub(3);
-            for (row, &id) in skills.iter().skip(first).take(4).enumerate() {
-                let y = 104 + row as i32 * 8;
-                self.ui_text(16, y, truncate(SKILLS[id].name, 12));
-                self.ui_text(128, y, format!("{:>3}", SKILLS[id].mp_cost));
-                if first + row == g.skill_choice {
-                    self.ui_text(8, y, ">");
+        // `$50:$6ED2`, 13x5 at row 13: FIGHT and ITEM (columns 2 and 8)
+        // above PLAN and RUN. PLAN's lists replace it, leaving the
+        // portraits around them.
+        if g.tactic_menu.is_none() {
+            self.window(0, 104, 13, 5);
+            let grid = !g.in_skill_menu && !g.in_target_menu && g.story.get(0xf7f0) == 0;
+            for (id, label, x, y) in [
+                (0, "FIGHT", 16, 112),
+                (2, "ITEM", 64, 112),
+                (1, "PLAN", 16, 128),
+                (3, "RUN", 64, 128),
+            ] {
+                self.ui_text(x, y, label);
+                if g.menu_choice == id {
+                    // A pressed (`$C8DA` bit 7) shows `$E9`, without the blink.
+                    if grid {
+                        self.battle_cursor(g, x - 8, y);
+                    } else {
+                        self.ui_tile(x - 8, y, ROM_WINDOW_TILES, 0x19);
+                    }
                 }
             }
+        }
+        // The target lists replace the skill list.
+        if g.in_skill_menu && !g.in_target_menu && g.story.get(0xf7f0) == 0 {
+            // `$50:$70C9`'s SKIL: the 11x9 list at row 9, four names a page
+            // in column 2 of rows 10-16 (no costs).
+            let skills = available_skills(&g.party[g.active_index]);
+            let names: Vec<&str> = skills.iter().map(|&id| SKILLS[id].name).collect();
+            self.battle_list(g, &names, g.skill_choice);
         }
         if g.in_target_menu {
-            self.window(0, 80, 20, 8);
-            self.ui_text(8, 88, "WHO?");
-            for (i, m) in g.party.iter().enumerate() {
-                let y = 104 + i as i32 * 8;
-                self.ui_text(16, y, truncate(m.display_name(), 10));
-                self.ui_text(104, y, format!("H{:>3}", m.hp));
-                if i == g.target_choice {
-                    self.ui_text(8, y, ">");
-                }
-            }
+            // The ally list (`$50:$7383`): 7x9 at row 9, "WHO", a rule,
+            // then 4-letter names in column 2 of rows 12, 14 and 16.
+            let names: Vec<String> = g
+                .party
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    if g.ally_list_shows(i) {
+                        truncate(m.display_name(), 4)
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect();
+            self.who_window(g, 72, &names, Some(g.target_choice));
         }
         if let Some(menu) = g
             .tactic_menu
-            .filter(|_| !g.in_skill_menu && !g.in_target_menu)
+            .filter(|_| !g.in_skill_menu && !g.in_target_menu && g.story.get(0xf7f0) == 0)
         {
             let name = g
                 .party
                 .get(g.active_index)
-                .map_or(String::new(), |m| truncate(m.display_name(), 7));
+                .map_or(String::new(), |m| m.display_name().to_string());
             if menu.orders {
                 // `$50:$70C9` below the name window `$6F49` (tile rows 8
                 // and 11): ATK, SKIL and DEF.
@@ -1523,11 +1662,10 @@ impl Canvas<'_> {
                     let y = 96 + row as i32 * 16;
                     self.ui_text(16, y, *label);
                     if menu.cursor == row {
-                        self.ui_text(8, y, ">");
+                        self.battle_cursor(g, 8, y);
                     }
                 }
-                self.window(0, 64, 9, 3);
-                self.ui_text(8, 72, name);
+                self.name_window(0, 64, &name);
             } else {
                 // `$50:$6F60`: 11x9 at tile row 9, from text `$0B00`, with
                 // the monster's name beside it.
@@ -1542,30 +1680,79 @@ impl Canvas<'_> {
                     let y = 80 + row as i32 * 16;
                     self.ui_text(16, y, *label);
                     if menu.cursor == row {
-                        self.ui_text(8, y, ">");
+                        self.battle_cursor(g, 8, y);
                     }
                 }
-                self.window(88, 72, 9, 3);
-                self.ui_text(96, 80, name);
+                // The name window sits above the list, at row 6.
+                self.name_window(0, 48, &name);
             }
         }
         if g.story.get(0xf7f0) != 0 {
-            self.window(0, 96, 20, 6);
-            self.ui_text(8, 104, "WHICH ENEMY?");
-            for (row, slot) in g.living_opponents().into_iter().enumerate() {
-                self.ui_text(
-                    16,
-                    112 + row as i32 * 8,
-                    truncate(species(ENEMIES[g.opponent(slot).id].species_id).name, 15),
-                );
-                if g.target_choice == slot {
-                    self.ui_text(8, 112 + row as i32 * 8, ">");
-                }
+            let slots = g.living_opponents();
+            let at = slots.iter().position(|&s| s == g.target_choice);
+            self.foe_window(g, &slots, at);
+        }
+    }
+    /// The opponent list: 13x7 at row 11, names in column 2 of rows 12,
+    /// 14 and 16, the cursor in column 1.
+    fn foe_window(&mut self, g: &Game, slots: &[usize], cursor: Option<usize>) {
+        self.window(0, 88, 13, 7);
+        for (row, &slot) in slots.iter().take(3).enumerate() {
+            let y = 96 + row as i32 * 16;
+            // `$50:$53DC`/`$556A` draw the names through `$7D2E`.
+            self.ui_text(16, y, truncate(&g.opponent_name(slot), 10));
+            if cursor == Some(row) {
+                self.battle_cursor(g, 8, y);
             }
         }
     }
+    /// A "WHO" window from row `y / 8`: the title, a rule, then a line
+    /// every other row from column 2.
+    fn who_window(&mut self, g: &Game, y: i32, lines: &[String], cursor: Option<usize>) {
+        let rows = lines.len().min(3) as i32;
+        self.window(0, y, 7, 3 + rows * 2);
+        self.ui_text(16, y + 8, "WHO");
+        for col in 0..7 {
+            let tile = match col {
+                0 => 0x1c,
+                6 => 0x1d,
+                _ => 0x1b,
+            };
+            self.ui_tile(col * 8, y + 16, ROM_WINDOW_TILES, tile);
+        }
+        for (row, line) in lines.iter().take(3).enumerate() {
+            let ly = y + 24 + row as i32 * 16;
+            self.ui_text(16, ly, line);
+            if cursor == Some(row) {
+                self.battle_cursor(g, 8, ly);
+            }
+        }
+    }
+    /// The battle SKIL and ITEM list (11x9 at row 9): four names a page in
+    /// column 2 of rows 10-16, the cursor in column 1, and on a list of
+    /// more than one page its number and `$E7` in columns 9-10 of the
+    /// bottom border.
+    fn battle_list(&mut self, g: &Game, names: &[&str], choice: usize) {
+        self.window(0, 72, 11, 9);
+        let page = choice / 4;
+        for (row, name) in names.iter().skip(page * 4).take(4).enumerate() {
+            let y = 80 + row as i32 * 16;
+            self.ui_text(16, y, truncate(name, 9));
+            if page * 4 + row == choice {
+                self.battle_cursor(g, 8, y);
+            }
+        }
+        if names.len() > 4 {
+            // The two tiles replace the border's.
+            self.fill(72, 136, 16, 8, self.ui_color(1));
+            self.window_digits(72, 136, &(page + 1).min(9).to_string());
+            self.ui_tile(80, 136, ROM_WINDOW_TILES, 0xe7 - 0xd0);
+        }
+    }
     fn message(&mut self, g: &Game) {
-        if g.return_scene == Scene::Battle {
+        // The battle screen stays up through the closing pages (victory,
+        // experience, joining) until the battle fades out (`$50:$6418`).
+        if g.return_scene == Scene::Battle || g.story.get(crate::story::BATTLE_SCREEN) != 0 {
             self.battle_background(g);
         } else if matches!(g.return_scene, Scene::Farm | Scene::Dungeon) {
             let mut backdrop = g.clone();
@@ -1574,39 +1761,87 @@ impl Canvas<'_> {
         } else {
             self.fill(0, 0, 160, 144, PAPER);
         }
-        self.window(0, 96, 20, 6);
-        for (row, line) in g
-            .message_lines()
-            .iter()
-            .skip(g.message_page * 3)
-            .take(3)
-            .enumerate()
-        {
-            self.ui_text(8, 104 + row as i32 * 8, line);
+        // Window `$2E07`: 20x5 at row 13, lines on rows 14 and 16, typed
+        // a letter every other frame.
+        self.window(0, 104, 20, 5);
+        let mut remaining = g.message_typed();
+        for (row, line) in g.message_page_lines().iter().enumerate() {
+            let visible = truncate(line, remaining);
+            remaining -= visible.chars().count();
+            self.ui_text(8, 112 + row as i32 * 16, visible);
         }
-        let last = (g.message_page + 1) * 3 >= g.message_lines().len();
-        match g.pending_join.as_ref().filter(|_| last) {
-            Some(join) if matches!(join.stage, JoinStage::Release | JoinStage::Swap) => {
-                let choices = g.join_choices();
-                let shown = 5usize;
-                let top = join.cursor.saturating_sub(shown - 1);
-                self.window(96, 0, 8, shown as i32 * 2 + 2);
-                for (row, name) in choices.iter().enumerate().skip(top).take(shown) {
-                    let y = 8 + (row - top) as i32 * 16;
-                    self.ui_text(112, y, truncate(name, 5));
-                    if row == join.cursor {
-                        self.ui_text(104, y, ">");
-                    }
+        if !g.message_page_typed() {
+            return;
+        }
+        let last = g.message_last_page();
+        if let Some(join) = g.pending_join.as_ref().filter(|_| last)
+            && matches!(join.stage, JoinStage::Release | JoinStage::Swap)
+        {
+            let choices = g.join_choices();
+            let shown = 5usize;
+            let top = join.cursor.saturating_sub(shown - 1);
+            self.window(96, 0, 8, shown as i32 * 2 + 2);
+            for (row, name) in choices.iter().enumerate().skip(top).take(shown) {
+                let y = 8 + (row - top) as i32 * 16;
+                self.ui_text(112, y, truncate(name, 5));
+                if row == join.cursor {
+                    self.ui_text(104, y, ">");
                 }
-                self.ui_text(64, 128, "A OK  B BACK");
             }
-            Some(join) if join.stage == JoinStage::Name => {
-                self.window(96, 56, 8, 4);
-                self.ui_text(104, 64, format!("{}_", join.monster.nickname));
-                self.ui_text(64, 128, "ENTER  DONE");
+        }
+        // ROM0 `$064C`: a page waiting for a button blinks `$EA` against the
+        // border's `$EE` in column 10 of the bottom row (`C8A4` bit 4).
+        if !g.message_runs_on() && g.message_frames & 16 == 0 {
+            self.ui_tile(80, 136, ROM_WINDOW_TILES, 0xea - 0xd0);
+        }
+    }
+    /// The naming screen (`$09:$6120`, src/naming.rs).
+    fn naming(&mut self, g: &Game, n: &crate::naming::NameEntry) {
+        self.fill(0, 0, 160, 144, self.ui_color(1));
+        // `$6120` sets object `$0403` at ($21, $19) to the monster (`C8F4`),
+        // stepping its frame on `C8A4` bit 4.
+        let frame = usize::from(g.story.frame & 16 != 0);
+        match n.species {
+            Some(species) => self.rom_sprite(16, 8, species, frame, true, false),
+            None => self.rom_sprite(16, 8, 0x5e, frame, false, false),
+        }
+        // `$627B`: the gender sign at column 4, row 3.
+        if n.species.is_some() {
+            self.ui_text(32, 24, if n.female { "♀" } else { "♂" });
+        }
+        // `$7CA5` and the name's tiles 0-3 (`$625D`); `$6AC8` underlines
+        // the next letter's place.
+        self.rom_window(9, 0x7ca5, LetterSheet::Naming);
+        self.ui_text(64, 16, n.text());
+        if n.name.len() < crate::naming::NAME_LENGTH {
+            self.ui_tile(64 + n.name.len() as i32 * 8, 24, ROM_NAME_FONT, 0xa0);
+        }
+        self.rom_window(9, 0x7dc9, LetterSheet::Naming);
+        // `$69F6`: the cell's underline, blinking while the grid has input.
+        if n.state != 3 || n.blink & 0x10 == 0 {
+            let column = i32::from(n.column);
+            let x = if column < 13 { 1 + column } else { 2 + column } * 8;
+            let y = 56 + i32::from(n.row) * 16;
+            let width = match n.code() {
+                crate::naming::BACK => 4,
+                crate::naming::END => 3,
+                _ => 1,
+            };
+            for i in 0..width {
+                self.ui_tile(x + i * 8, y, ROM_NAME_FONT, 0xa0);
             }
-            Some(_) => self.ui_text(64, 128, "A YES  B NO"),
-            None => self.ui_text(144, 128, ">"),
+        }
+        // The question in window `$2E07` (row 13) and the YES/NO box `$6EB0`
+        // with its cursor in column 15 (`$67D7`).
+        if let Some((pages, page, _)) = &n.text {
+            self.window(0, 104, 20, 5);
+            for (row, line) in pages[*page].lines().take(2).enumerate() {
+                self.ui_text(8, 112 + row as i32 * 16, line);
+            }
+        }
+        if n.asking {
+            self.rom_window(9, 0x6eb0, LetterSheet::Naming);
+            self.ui_tile(120, 72 + i32::from(n.yes) * 16, ROM_WINDOW_TILES, 0x18);
         }
     }
     /// Pulio's farm windows (`$12:$442D`, src/farm.rs) in drawing order;
@@ -1644,7 +1879,7 @@ impl Canvas<'_> {
         };
         let name = |s: u8| {
             g.farm_monster(s)
-                .map(|m| upper(m.display_name()))
+                .map(|m| String::from(m.display_name()))
                 .unwrap_or_default()
         };
         for w in &f.windows {
@@ -1664,7 +1899,7 @@ impl Canvas<'_> {
                         self.ui_text(
                             120,
                             24 + i as i32 * 16,
-                            truncate(&upper(m.display_name()), 4),
+                            truncate(&String::from(m.display_name()), 4),
                         );
                     }
                     let v = f.cursor(c);
@@ -1679,7 +1914,7 @@ impl Canvas<'_> {
                     self.rom_window(0x12, 0x759a, LetterSheet::Farm);
                     if let Some(m) = g.farm_monster(slot) {
                         self.menu_text(80, 88, LetterSheet::Farm, format!("L{:<2}", m.level));
-                        self.ui_text(104, 88, truncate(&upper(m.display_name()), 4));
+                        self.ui_text(104, 88, truncate(&String::from(m.display_name()), 4));
                         self.ui_text(136, 88, if m.female { "♀" } else { "♂" });
                         if g.party.iter().any(|p| p.slot == slot) {
                             self.menu_text(144, 88, LetterSheet::Farm, "P");
@@ -1772,7 +2007,7 @@ impl Canvas<'_> {
     /// `$07:$70F7` and `$71AF`: one monster's INFO page.
     fn info_page(&mut self, m: &crate::game::PartyMonster) {
         self.rom_window(7, 0x70f7, LetterSheet::Field);
-        self.ui_text(64, 8, truncate(&upper(m.display_name()), 4));
+        self.ui_text(64, 8, truncate(&String::from(m.display_name()), 4));
         if m.plus > 0 {
             self.menu_text(104, 8, LetterSheet::Field, format!("+{}", m.plus.min(9)));
         }
@@ -1808,7 +2043,7 @@ impl Canvas<'_> {
         self.rom_window(7, 0x70ad, LetterSheet::Field);
         for (i, m) in g.party.iter().take(3).enumerate() {
             let y = 24 + i as i32 * 16;
-            self.ui_text(16, y, truncate(&upper(m.display_name()), 4));
+            self.ui_text(16, y, truncate(&String::from(m.display_name()), 4));
             if i == g.party_choice {
                 self.menu_text(8, y, LetterSheet::Field, ">");
             }
@@ -1905,7 +2140,7 @@ impl Canvas<'_> {
         let item = g.bag.get(g.item_choice).copied();
         if g.scene == Scene::Inventory
             && g.return_scene == Scene::Battle
-            && item.is_some_and(crate::join_score::either_side)
+            && item.is_some_and(|id| crate::join_score::either_side(id) || id == 37)
         {
             for (row, target) in g.battle_item_targets(item.unwrap()).into_iter().enumerate() {
                 let y = 36 + row as i32 * 14;
@@ -1914,11 +2149,7 @@ impl Canvas<'_> {
                     format!("{} H{}", truncate(m.display_name(), 9), m.hp)
                 } else {
                     let o = g.opponent(target - 4);
-                    format!(
-                        "{} H{}",
-                        truncate(species(ENEMIES[o.id].species_id).name, 9),
-                        o.hp
-                    )
+                    format!("{} H{}", truncate(&g.opponent_name(target - 4), 9), o.hp)
                 };
                 self.ui_text(16, y, line);
                 if row == g.target_choice {
@@ -1941,6 +2172,10 @@ impl Canvas<'_> {
         }
     }
     fn inventory(&mut self, g: &Game) {
+        if g.return_scene == Scene::Battle {
+            self.battle_items(g);
+            return;
+        }
         self.menu_background(&format!("ITEM {}/20", g.bag.len()));
         if g.in_target_menu {
             self.ui_text(8, 24, "WHO?");
@@ -1958,6 +2193,48 @@ impl Canvas<'_> {
             }
         }
         self.ui_text(8, 128, "Z USE D DROP X BACK");
+    }
+    /// Battle ITEM (`$50:$4FBB`) over the battle screen: the 11x9 list,
+    /// then for items either side can take WHO (`US`/`FOE`, 7x7 at row
+    /// 11) before the member or opponent list.
+    fn battle_items(&mut self, g: &Game) {
+        self.battle_background(g);
+        // The target windows replace the list.
+        if g.item_side.is_none() && !g.in_target_menu {
+            let names: Vec<&str> = g.bag.iter().map(|&id| ITEMS[id].name).collect();
+            self.battle_list(g, &names, g.item_choice);
+        }
+        if let Some(side) = g.item_side {
+            let lines = ["US".to_string(), "FOE".to_string()];
+            self.who_window(g, 88, &lines, Some(side));
+            return;
+        }
+        if !g.in_target_menu {
+            return;
+        }
+        let Some(&id) = g.bag.get(g.item_choice) else {
+            return;
+        };
+        let party = g.party.len();
+        if g.target_choice >= party {
+            let targets = g.battle_item_targets(id);
+            let slots: Vec<usize> = targets.iter().filter(|&&t| t >= 4).map(|t| t - 4).collect();
+            self.foe_window(g, &slots, Some(g.target_choice - party));
+        } else {
+            let names: Vec<String> = g
+                .party
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    if g.ally_list_shows(i) {
+                        truncate(m.display_name(), 4)
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect();
+            self.who_window(g, 72, &names, Some(g.target_choice));
+        }
     }
     fn overview(&mut self, g: &Game) {
         self.menu_background(&format!("FLOOR {} OVERVIEW", g.dungeon_depth));
@@ -2310,6 +2587,7 @@ pub fn recorded_cinema_screen(recording: crate::cinema::Recording, frames: usize
     out
 }
 pub fn draw(g: &mut Game, platform: &mut Platform) {
+    platform.clear();
     if g.scene == Scene::Message {
         g.sync_message_page();
     }
@@ -2395,6 +2673,9 @@ pub fn draw(g: &mut Game, platform: &mut Platform) {
     }
     if g.story.enabled && g.scene != Scene::Title {
         c.story_overlay(g);
+    }
+    if let Some(n) = &g.naming {
+        c.naming(g, n);
     }
     c.0.present();
 }

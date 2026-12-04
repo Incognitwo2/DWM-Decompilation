@@ -72,6 +72,10 @@ impl Game {
     /// Battle targets of an item: the party, then for `$31` items the living
     /// opponents as `4 + slot` (the `DB89` numbering).
     pub fn battle_item_targets(&self, id: usize) -> Vec<usize> {
+        // FireStaff (`$11`): the opponents' list alone (`$50:$5372`).
+        if id == 37 {
+            return self.living_opponents().into_iter().map(|s| 4 + s).collect();
+        }
         let mut targets: Vec<usize> = (0..self.party.len()).collect();
         if either_side(id) {
             targets.extend(self.living_opponents().into_iter().map(|s| 4 + s));
@@ -84,7 +88,7 @@ impl Game {
     /// it took effect and its line.
     pub(crate) fn item_on_opponent(&mut self, id: usize, power: i32) -> (bool, String) {
         let (max_hp, max_mp) = (self.enemy().stats.hp, self.enemy().stats.mp);
-        let name = upper(species(self.enemy().species_id).name);
+        let name = self.enemy_name();
         if self.enemy_hp == 0 {
             return (false, String::new());
         }

@@ -10,7 +10,7 @@
 use crate::{
     battle::fill_text,
     data::*,
-    game::{Ailments, Game, Scene, upper},
+    game::{Ailments, Game, Scene},
 };
 
 pub const HEAL: usize = 0x2b;
@@ -125,9 +125,9 @@ impl Game {
         if target >= self.party.len() {
             return;
         }
-        let caster = upper(self.party[actor].display_name());
-        let skill = upper(SKILLS[id].name);
-        let target_name = upper(self.party[target].display_name());
+        let caster = String::from(self.party[actor].display_name());
+        let skill = String::from(SKILLS[id].name);
+        let target_name = String::from(self.party[target].display_name());
         let message = if !FIELD_USABLE.contains(&id) {
             text(0x0a, "", "", "")
         } else {
@@ -162,7 +162,7 @@ impl Game {
     }
     /// `$14:$7D12` and its messages (`$07:$5AC8`, HealUs states `$0C`–`$0E`).
     fn apply_field_skill(&mut self, id: usize, target: usize) -> String {
-        let name = |g: &Game, i: usize| upper(g.party[i].display_name());
+        let name = |g: &Game, i: usize| String::from(g.party[i].display_name());
         match id {
             HEAL | HEAL_MORE | HEAL_ALL => {
                 self.field_heal(id, target);

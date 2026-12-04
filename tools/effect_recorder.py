@@ -32,11 +32,13 @@ identical recordings are stored once.
 """
 import copy
 import hashlib
-import os
-from concurrent.futures import ProcessPoolExecutor
 import json
+import multiprocessing
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+
+from atomic_output import read_cache, write_text_atomic
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -180,15 +182,17 @@ def encode(recording):
     return bytes(out)
 
 
-_WORKER = None
+_WORKER: Recorder | None = None
 
 
-def _work(args):
+def _start_worker(rom: bytes) -> None:
     global _WORKER
-    rom, skill, n, caster, target = args
-    if _WORKER is None:
-        _WORKER = Recorder(rom)
-    return encode(_WORKER.record(skill, n, caster, target))
+    _WORKER = Recorder(rom)
+
+
+def _work(args: tuple[int, int, int, int]) -> bytes:
+    assert _WORKER is not None
+    return encode(_WORKER.record(*args))
 
 
 def record_all(rom):
@@ -198,8 +202,13 @@ def record_all(rom):
     jobs = []
     for k, (cls, skill) in enumerate(keys(rom)):
         table[cls][skill] = k
-        jobs.append([(rom, skill, *place) for place in placements(cls)])
-    with ProcessPoolExecutor(os.cpu_count()) as pool:
+        jobs.append([(skill, *place) for place in placements(cls)])
+    # The single-threaded Linux build can fork workers without a socket server.
+    with ProcessPoolExecutor(
+        mp_context=multiprocessing.get_context('fork'),
+        initializer=_start_worker,
+        initargs=(rom,),
+    ) as pool:
         flat = list(pool.map(_work, [job for places in jobs for job in places], chunksize=8))
     key_places, blobs, seen = [], [], {}
     for places in jobs:
@@ -218,13 +227,15 @@ def recorded(rom, cache):
     """`record_all`, cached by ROM hash and the recorder's sources."""
     sources = [Path(__file__), ROOT / 'tools' / 'sm83.py', ROOT / 'tools' / 'battle_rng_trace.py']
     key = hashlib.sha256(rom + b''.join(p.read_bytes() for p in sources)).hexdigest()
-    if cache.exists():
-        saved = json.loads(cache.read_text())
-        if saved.get('key') == key:
+    saved = read_cache(cache, key, table=list, places=list, blobs=list)
+    if saved is not None:
+        try:
             return saved['table'], saved['places'], [bytes.fromhex(b) for b in saved['blobs']]
+        except (TypeError, ValueError):
+            pass
     table, places, blobs = record_all(rom)
-    cache.write_text(json.dumps({'key': key, 'table': table, 'places': places,
-                                 'blobs': [b.hex() for b in blobs]}))
+    write_text_atomic(cache, json.dumps({'key': key, 'table': table, 'places': places,
+                                         'blobs': [b.hex() for b in blobs]}))
     return table, places, blobs
 
 

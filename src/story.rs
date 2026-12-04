@@ -156,22 +156,35 @@ impl Story {
 }
 impl Game {
     pub fn start_opening(&mut self) {
-        self.start_sandbox_game();
-        self.party.clear();
-        self.reserve.clear();
-        self.caught_species.fill(false);
-        self.story = Story {
+        match self.preserve_unreadable_save() {
+            Ok(Some(path)) => eprintln!("Previous unreadable save preserved at {}", path.display()),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!(
+                    "Cannot start a new game using {}: {error}",
+                    self.save_path.display()
+                );
+                return;
+            }
+        }
+        let mut opening = self.new_sandbox_game();
+        opening.party.clear();
+        opening.reserve.clear();
+        opening.caught_species.fill(false);
+        opening.story = Story {
             enabled: true,
             name: "Terry".into(),
             ..Story::default()
         };
         // Start the dance on the carpet just north of Terry's bed.
-        self.visit_rom_room(47, 4, 11);
-        self.story.hero.sprite = 0x5e;
+        opening.visit_rom_room(47, 4, 11);
+        opening.story.hero.sprite = 0x5e;
         // The room's arrival started script 0 (`$01:$4C44`); field mode's
         // own entry (`$01:$404E`) fades in with `$FC`.
-        self.start_rom_fade(0xfc);
-        self.save_game();
+        opening.start_rom_fade(0xfc);
+        if !opening.save_enabled || opening.try_save_game() {
+            *self = opening;
+        }
     }
     pub fn selected_rom_screen(&self, index: usize) -> Option<&'static RomScreen> {
         let room = self.rom_location()?;
@@ -302,6 +315,39 @@ impl Game {
             self.story.active = false;
         }
     }
+    /// Menu 15 names the hero, or roster slot `RENAME_SLOT` - 1.
+    pub(crate) fn open_story_naming(&mut self) {
+        let target = match usize::from(self.story.get(RENAME_SLOT)) {
+            0 => crate::naming::NameTarget::Hero,
+            slot => crate::naming::NameTarget::Roster(slot - 1),
+        };
+        self.open_naming(target);
+    }
+    /// Menu 15's result: `C8F2` takes the name (`$67DD`). The Namer's
+    /// monster and the shrine's newborn are roster slots (`RENAME_SLOT`).
+    pub(crate) fn finish_story_naming(&mut self, n: &crate::naming::NameEntry) {
+        let name = n.text();
+        match n.target {
+            crate::naming::NameTarget::Roster(i) => {
+                if let Some(m) = self.roster_mut(i) {
+                    m.nickname = name;
+                }
+                // "Take X with you now?" (`$708`) reads `C180`.
+                let egg = usize::from(self.story.get(crate::breeding::BREED_EGG_SLOT));
+                if let Some(name) = egg
+                    .checked_sub(1)
+                    .and_then(|i| self.reserve.get(i))
+                    .map(|m| m.display_name().to_string())
+                {
+                    self.set_subject_text(0xc180, &name);
+                }
+            }
+            _ => self.story.name = name,
+        }
+        self.story.set(RENAME_SLOT, 0);
+        self.story.naming = false;
+        self.story.set(0xc83c, 0);
+    }
     pub fn story_waiting_for_direction(&self) -> bool {
         self.story.active && self.story.get(0xf501) == 1
     }
@@ -325,45 +371,8 @@ impl Game {
             }
             return true;
         }
-        if self.story.naming {
-            match key {
-                13 | 32 | 122 => {
-                    let rename = usize::from(self.story.get(RENAME_SLOT));
-                    if rename != 0 {
-                        // `$09:$6120` with `C8F2` = the Namer's monster.
-                        // The shrine names a farm newborn: slots past the
-                        // party are farm slots.
-                        let name = self.story.name_edit.clone();
-                        if let Some(m) = self.roster_mut(rename - 1)
-                            && !name.is_empty()
-                        {
-                            m.nickname = name;
-                        }
-                        self.story.set(RENAME_SLOT, 0);
-                        // "Take X with you now?" (`$708`) reads `C180`.
-                        let egg = usize::from(self.story.get(crate::breeding::BREED_EGG_SLOT));
-                        if let Some(name) = egg
-                            .checked_sub(1)
-                            .and_then(|i| self.reserve.get(i))
-                            .map(|m| m.display_name().to_string())
-                        {
-                            self.set_subject_text(0xc180, &name);
-                        }
-                    } else if !self.story.name_edit.is_empty() {
-                        self.story.name = self.story.name_edit.clone();
-                    }
-                    self.story.naming = false;
-                    self.story.set(0xc83c, 0);
-                }
-                8 => {
-                    self.story.name_edit.pop();
-                }
-                97..=121 if self.story.name_edit.len() < 4 => self
-                    .story
-                    .name_edit
-                    .push((key as u8 as char).to_ascii_uppercase()),
-                _ => {}
-            }
+        if self.naming.is_some() {
+            self.naming_input(key);
             return true;
         }
         if self.story.pages.is_empty() && self.library_page().is_some() {
@@ -459,6 +468,7 @@ impl Game {
             }
             return;
         }
+        self.tick_naming();
         let fading = self.story.get(0xc850) != 0;
         self.story.set(crate::effects::FADE_STEPPED, 0);
         let counted = self.tick_story_frame();
@@ -512,7 +522,9 @@ impl Game {
                 self.run_story_chain(true);
             }
         }
+        self.tick_battle_cursor();
         self.tick_battle_animation();
+        self.tick_message();
         self.tick_camera();
         self.tick_actor_animations();
         if self.story.enabled {
@@ -983,12 +995,12 @@ impl Game {
                 0 => {
                     self.open_shop(a[1]);
                 }
+                // `$09:$6120`: the naming screen (src/naming.rs); the field
+                // waits while `story.naming` is set, and state 10 writes the
+                // name back.
                 15 => {
                     self.story.naming = true;
-                    // The Namer's monster starts from its current name.
-                    if self.story.get(RENAME_SLOT) == 0 {
-                        self.story.name_edit.clear();
-                    }
+                    self.open_story_naming();
                 }
                 4 => self.open_arena(),
                 // `$12:$442D`: Pulio's farm (src/farm.rs).
@@ -2052,7 +2064,7 @@ impl Game {
             .map(|(i, _)| i)
             .collect()
     }
-    fn roster_mut(&mut self, index: usize) -> Option<&mut PartyMonster> {
+    pub(crate) fn roster_mut(&mut self, index: usize) -> Option<&mut PartyMonster> {
         let party = self.party.len();
         if index < party {
             self.party.get_mut(index)
@@ -2472,7 +2484,6 @@ impl Game {
                     // `$6AA4`: `C8F4` = species + `$10` opens the naming.
                     let m = &self.party[slot];
                     self.story.set(0xc8f4, (m.species as u8).wrapping_add(0x10));
-                    self.story.name_edit = m.nickname.clone();
                     9
                 }
             }

@@ -83,6 +83,11 @@ impl Game {
         let first = 224 + class * 9 + round * 3;
         [first, first + 1, first + 2]
     }
+    /// `$50:$66D3`, after an arena battle (`$643D`, `D999` 0 or 1): the
+    /// next match's team `$E0` + 3 × (class × 3 + match) (`DA03`-`DA08`,
+    /// `DA02` = 2), its master `D7CA` from `$6778` (the same words as bank
+    /// `$04`'s `$5E22`, which the port reads) and `$6766`'s species + `$10`
+    /// for the field sprites (`D7CC`-`D7D1`, here the aliases at `$F790`).
     pub fn setup_arena_actors(&mut self) {
         let class = usize::from(self.story.get(0xd9ce)).min(9);
         let round = usize::from(self.story.get(0xd9cd)).min(2);
@@ -109,16 +114,21 @@ impl Game {
         self.story.set(0xf770, 1);
         self.story.services = true;
     }
+    /// `$50:$6435`-`$64DF`: in the arena hall (`C968` = `$5D`) the battle's
+    /// end loads the next team (`$66D3`) while `D999` is 0 or 1. A loss
+    /// (`DB55` = 1) at `D999` = 0 sets `D9CD` = `$FF` and warps to map 6
+    /// (`C96C`-`C972`); at `D999` 1 or 2 (the story's arena run, 2 after
+    /// its third match) it sets `D92B` = 8 and warps to map 0 (`$64AF`).
     pub fn finish_arena_match(&mut self, won: bool, result: &mut String) {
         self.story.set(0xf770, 0);
         self.story.services = false;
         self.story.set(0xc88b, u8::from(won));
         if won {
-            result.push_str(" YOUR TEAM WINS THE MATCH!");
+            result.push_str(" Your team wins the match!");
             self.visit_rom_room(93, 7, 5);
             self.setup_arena_actors();
         } else {
-            result.push_str(" YOUR TEAM WITHDRAWS FROM THE TOURNAMENT.");
+            result.push_str(" Your team withdraws from the tournament.");
             self.story.set(0xd9cd, 255);
             self.visit_rom_room(6, 14, 4);
         }

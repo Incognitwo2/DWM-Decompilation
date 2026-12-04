@@ -18,7 +18,7 @@
 //! battles) are not translated.
 #![forbid(unsafe_code)]
 
-use crate::game::{Game, Scene, upper};
+use crate::game::{Game, Scene};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HitAnimation {
@@ -180,6 +180,22 @@ pub struct BattleAnimation {
     pub hold: u8,
     /// The battle-end jingle and the line whose page plays it.
     pub end_cue: Option<(u8, String)>,
+    /// What the screen shows after each turn of the round, from its text
+    /// offset; the first entry is the round's start.
+    pub screen: Vec<ScreenState>,
+    /// Entries the text has reached.
+    pub screen_shown: usize,
+}
+
+/// The status window's HP and MP and the opponents still drawn. The
+/// cartridge writes a hit's HP after its line and animation (`$50` state
+/// 7, `D9ED` = 4): the status digits and a fallen opponent's portrait
+/// change in that frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScreenState {
+    pub offset: usize,
+    pub party: Vec<(i32, i32)>,
+    pub foes: Vec<i32>,
 }
 
 /// `$52:$7743`: music 2, then sound `$69` when every opponent has dropped
@@ -365,37 +381,7 @@ impl BattleAnimation {
 
 /// Starting byte offset of each wrapped message line, matching
 /// [`Game::message_lines`].
-fn line_starts(message: &str) -> Vec<usize> {
-    let text = upper(message);
-    let mut starts = vec![];
-    let mut at = 0;
-    while at < text.len() {
-        starts.push(at);
-        let remaining = &text[at..];
-        let mut split = remaining
-            .chars()
-            .take(18)
-            .map(char::len_utf8)
-            .sum::<usize>();
-        if split < remaining.len()
-            && remaining.as_bytes()[split] != b' '
-            && let Some(space) = remaining[..split].rfind(' ')
-            && space > 0
-        {
-            split = space;
-        }
-        at += split;
-        at += text[at..].len() - text[at..].trim_start_matches(' ').len();
-    }
-    starts
-}
-
 impl Game {
-    fn message_page_of(&self, offset: usize) -> usize {
-        let starts = line_starts(&self.battle_message);
-        let line = starts.iter().rposition(|&s| s <= offset).unwrap_or(0);
-        line / 3
-    }
     /// Whether the shown page still has animations to play: one runs, or
     /// one queued for the page has yet to start (on the next tick).
     pub fn battle_animation_pending(&self) -> bool {
@@ -417,6 +403,7 @@ impl Game {
         if end > 0 {
             self.battle_anim.end_cue = Some((jingle, text[..end].to_string()));
         }
+        self.battle_closing = Some(text[..end].to_string());
     }
     /// The jingle plays once its line's page is shown; it outlives the
     /// battle scene, as the result pages follow it.
@@ -429,19 +416,44 @@ impl Game {
             return;
         }
         self.sync_message_page();
-        let shown = self
-            .battle_message
-            .find(&text)
-            .is_none_or(|at| self.message_page_of(at) <= self.message_page);
+        // It plays once its line is typed out (`$52:$7743` runs after the
+        // last action's text), a frame after the page's own line sounds.
+        let shown = self.battle_message.find(&text).is_none_or(|at| {
+            let page = self.message_page_of(at);
+            page < self.message_page || (page == self.message_page && self.message_page_typed())
+        }) && !self
+            .battle_anim
+            .cues
+            .iter()
+            .any(|(offset, _, _)| self.message_page_of(*offset) <= self.message_page);
         if shown {
             self.play_music(2);
             self.play_sound(jingle);
             self.battle_anim.end_cue = None;
         }
     }
+    /// Advances the battle menus' cursor blink (`$50:$784D`), restarting it
+    /// when a menu opens or its cursor moves.
+    pub fn tick_battle_cursor(&mut self) {
+        let place = [
+            usize::from(self.scene == Scene::Battle)
+                | usize::from(self.scene == Scene::Inventory) << 1
+                | self.item_choice << 2
+                | self.item_side.map_or(0, |s| s + 1) << 16,
+            self.menu_choice,
+            self.active_index,
+            usize::from(self.in_skill_menu) << 16 | self.skill_choice,
+            usize::from(self.in_target_menu) << 16
+                | usize::from(self.story.get(0xf7f0) != 0) << 17
+                | self.target_choice,
+            self.tactic_menu
+                .map_or(usize::MAX, |t| usize::from(t.orders) << 16 | t.cursor),
+        ];
+        self.battle_cursor.advance(place);
+    }
     pub fn tick_battle_animation(&mut self) {
         self.tick_battle_end_cue();
-        if self.scene != Scene::Message || self.return_scene != Scene::Battle {
+        if !self.battle_text_up() {
             if !self.battle_anim.queue.is_empty()
                 || self.battle_anim.busy()
                 || self.battle_anim.effect.is_some()
@@ -453,6 +465,7 @@ impl Game {
             return;
         }
         self.sync_message_page();
+        self.tick_screen_state();
         let page = self.message_page;
         // A line's sound plays once its page is shown, one per frame.
         let cues = std::mem::take(&mut self.battle_anim.cues);
@@ -498,16 +511,21 @@ impl Game {
             return;
         }
         let queue = std::mem::take(&mut self.battle_anim.queue);
+        let shown = self.message_shown_offset();
+        let typed = self.message_page_typed();
         let mut rest = vec![];
         let mut next = None;
+        let mut waiting = false;
         for hit in queue {
             let hit_page = self.message_page_of(hit.offset);
             if hit_page < page {
                 continue;
             }
-            if next.is_none() && hit_page == page {
+            // A hit waits for its line to be typed; later ones queue behind.
+            if next.is_none() && !waiting && hit_page == page && (typed || hit.offset <= shown) {
                 next = Some(hit.kind);
             } else {
+                waiting |= hit_page == page;
                 rest.push(hit);
             }
         }
@@ -531,6 +549,107 @@ impl Game {
     /// Queues one action's cast animation (entry 6): its sprite effect
     /// ([`Game::spell_effect`]) or palette effect, and the animations for the
     /// HP it took (`$52:$5AD4` runs per damaged target).
+    /// Logs what the screen shows once the text reaches `offset`.
+    pub(crate) fn record_screen(&mut self, offset: usize) {
+        let state = ScreenState {
+            offset,
+            party: self.party.iter().map(|m| (m.hp, m.mp)).collect(),
+            foes: (0..self.opponent_count())
+                .map(|slot| self.opponent(slot).hp)
+                .collect(),
+        };
+        self.battle_anim.screen.push(state);
+        if self.battle_anim.screen.len() == 1 {
+            self.battle_anim.screen_shown = 1;
+        }
+    }
+    /// The values the battle screen draws: those the round's text has
+    /// reached while it shows, else the current ones.
+    pub fn screen_state(&self) -> Option<&ScreenState> {
+        if !self.battle_text_up() {
+            return None;
+        }
+        let shown = self.battle_anim.screen_shown.max(1);
+        self.battle_anim.screen.get(shown - 1)
+    }
+    /// Battle text over the battle screen: a round's, or the closing pages
+    /// of the last one.
+    pub fn battle_text_up(&self) -> bool {
+        self.scene == Scene::Message
+            && (self.return_scene == Scene::Battle || self.battle_closing.is_some())
+    }
+    /// Applies the logged turns whose page is typed out and whose
+    /// animations have run.
+    fn tick_screen_state(&mut self) {
+        let shown = self.message_shown_offset();
+        let typed = self.message_page_typed();
+        let page = self.message_page;
+        while let Some(next) = self.battle_anim.screen.get(self.battle_anim.screen_shown) {
+            let at = next.offset;
+            let on = self.message_page_of(at);
+            let held = self.battle_anim.busy()
+                || self
+                    .battle_anim
+                    .queue
+                    .iter()
+                    .any(|hit| hit.offset <= at && self.message_page_of(hit.offset) >= page);
+            if on > page || (on == page && at > shown && !typed) || held {
+                break;
+            }
+            self.battle_anim.screen_shown += 1;
+        }
+    }
+    /// Moves each turn's blinks and shakes to the end of its damage lines,
+    /// in order: `$52:$7C76` starts a hit after its line (`$82`/`$83`) has
+    /// printed. A turn's screen values change after its last hit, or once
+    /// its text is out when nothing is hit.
+    pub(crate) fn place_turn_hits(&mut self) {
+        let text = self.battle_message.to_ascii_uppercase();
+        let mut turns: Vec<usize> = self
+            .battle_anim
+            .screen
+            .iter()
+            .skip(1)
+            .map(|s| s.offset)
+            .collect();
+        turns.dedup();
+        for (k, &start) in turns.iter().enumerate() {
+            let end = turns
+                .get(k + 1)
+                .copied()
+                .unwrap_or(text.len())
+                .min(text.len());
+            let Some(turn) = text.get(start..end) else {
+                continue;
+            };
+            // "takes/receives N damage pts!" (`$82`/`$83`), broken anywhere.
+            let lines: Vec<usize> = turn
+                .match_indices("PTS!")
+                .filter(|(at, _)| {
+                    turn[..*at]
+                        .trim_end_matches(|c: char| c == ' ' || c.is_control())
+                        .ends_with("DAMAGE")
+                })
+                .map(|(at, m)| start + at + m.len())
+                .collect();
+            let mut next = lines.iter();
+            let mut last = None;
+            for hit in self.battle_anim.queue.iter_mut().filter(|h| {
+                h.offset == start && matches!(h.kind, HitAnimation::Blink(_) | HitAnimation::Shake)
+            }) {
+                if let Some(&at) = next.next() {
+                    hit.offset = at;
+                }
+                last = Some(hit.offset);
+            }
+            let applies = last.unwrap_or(start + turn.trim_end().len());
+            for state in self.battle_anim.screen.iter_mut().skip(1) {
+                if state.offset == start {
+                    state.offset = applies;
+                }
+            }
+        }
+    }
     pub(crate) fn queue_hit_animations(
         &mut self,
         skill: Option<usize>,
@@ -539,6 +658,7 @@ impl Game {
         party_before: &[i32],
         foes_before: &[i32],
     ) {
+        self.record_screen(offset);
         for (sound, text) in LINES.with(|l| std::mem::take(&mut *l.borrow_mut())) {
             self.battle_anim.cues.push((offset, sound, text));
         }
@@ -747,23 +867,9 @@ mod tests {
         g.battle_message = format!("{opening} {opening} {opening} {collapse}");
         g.tick_battle_animation();
         assert!(g.audio_events.is_empty());
-        g.message_page = 1;
+        g.message_page = g.message_page_of(g.battle_message.find(&collapse).unwrap());
+        assert!(g.message_page > 0);
         g.tick_battle_animation();
         assert_eq!(g.audio_events, [AudioEvent::Sound(0x9c)]);
-    }
-
-    #[test]
-    fn line_starts_match_message_lines() {
-        let message = "SLIME ATTACKS! TERRY'S DRAKSLIME TAKES 4 DAMAGE. DRACKY IS DEFEATED.";
-        let g = Game {
-            battle_message: message.into(),
-            ..Game::default()
-        };
-        let lines = g.message_lines();
-        let starts = line_starts(message);
-        assert_eq!(starts.len(), lines.len());
-        for (start, line) in starts.iter().zip(&lines) {
-            assert!(upper(message)[*start..].starts_with(line.as_str()));
-        }
     }
 }

@@ -105,13 +105,22 @@ def emit(rom, destination):
     out.append('pub static ROM_FARM_LETTERS: &[u8] = '+asset('farm-letters.2bpp',decode_stream(rom,0x2e,0x10))+';')
     # $40C9 window streams: a tilemap offset, then tiles with $D8 ending each
     # row and $D9 the window.
+    # The naming screen ($09:$6120) loads $2E:$1E at $9000 (tiles $00-$7F:
+    # the font, with the name's own four tiles first and digits at $04),
+    # $2E:$1F at $8800 and $2E:$20 (the underline) at $8A00.
+    out.append('pub static ROM_NAME_FONT: &[u8] = '+asset('name-font.2bpp',decode_stream(rom,0x2e,0x1e)+decode_stream(rom,0x2e,0x1f)+decode_stream(rom,0x2e,0x20))+';')
+    # $50:$7C2A: the battle status icons, one tile each from $1577 streams
+    # $5B:$02-$09 (none, poison, PoisonAir, sleep, confusion, curse,
+    # paralysis, fainted), loaded at $8DA0 + $10 * slot by $7C4D.
+    out.append('pub static ROM_BATTLE_STATUS_ICONS: &[u8] = '+asset('battle-status-icons.2bpp',b''.join(decode_stream(rom,0x5b,k) for k in range(2,10)))+';')
     out.append('#[derive(Clone, Copy, Debug)] pub struct RomWindow { pub bank:u8, pub address:u16, pub column:u8, pub row:u8, pub width:u8, pub height:u8, pub tiles:&\'static [u8] }')
     out.append('pub static ROM_WINDOWS: &[RomWindow] = &[')
-    for bank,address in [(7,0x704D),(7,0x70AD),(7,0x70F7),(7,0x71AF),
+    for bank,address in [(7,0x704D),(7,0x70AD),(7,0x70F7),(7,0x71AF),(7,0x7A61),(7,0x7AE7),
                          (9,0x6EFA),(9,0x6F1F),(9,0x6F3C),(9,0x6F7D),(9,0x7033),(9,0x7044),
                          (0x12,0x710C),(0x12,0x71AA),(0x12,0x71F4),(0x12,0x759A),(0x12,0x7B42),
-                         (0x12,0x7B6C),(0x12,0x6F54),(0x12,0x7768),(0x12,0x77CD),(0x12,0x78AB)]:
-        at=bank*0x4000+address-0x4000
+                         (0x12,0x7B6C),(0x12,0x6F54),(0x12,0x7768),(0x12,0x77CD),(0x12,0x78AB),
+                         (9,0x7CA5),(9,0x7DC9),(9,0x6EB0),(0,0x2E07)]:
+        at=bank*0x4000+address-0x4000 if bank else address
         target=rom[at]|rom[at+1]<<8;at+=2;rows=[[]]
         while rom[at]!=0xd9:
             if rom[at]==0xd8:rows.append([])

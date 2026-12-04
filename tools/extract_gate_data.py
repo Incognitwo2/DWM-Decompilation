@@ -8,6 +8,9 @@ import hashlib
 import json
 from pathlib import Path
 
+from atomic_output import validate_output_path, write_text_atomic
+from extract_monsters import read_rom_input
+
 from extract_story import CHARMAP
 from rom_lz import decode_stream
 
@@ -15,6 +18,7 @@ ROM_MD5 = "1ca6579359f21d8e27b446f865bf6b83"
 BANK_SIZE = 0x4000
 BANK = 0x16
 ENEMY_BANK = 0x14
+GATE_COUNT = 32
 
 
 def bank_offset(address: int, bank: int = BANK) -> int:
@@ -30,6 +34,28 @@ def read_table(rom: bytes, address: int, rows: int, width: int, bank: int = BANK
         raise ValueError(f"table at 0x{address:04X} extends beyond ROM")
     return [list(rom[start + row * width:start + (row + 1) * width])
             for row in range(rows)]
+
+
+def encounter_pool_selection(rom: bytes) -> tuple[list[int], list[list[int]]]:
+    """Base pool and terminated depth thresholds for each gate."""
+    bases = [row[0] for row in read_table(rom, 0x6A22, GATE_COUNT, 1, 1)]
+    thresholds = []
+    for base, pointer in zip(bases, read_table(rom, 0x6A42, GATE_COUNT, 2, 1), strict=True):
+        address = int.from_bytes(bytes(pointer), "little")
+        if not 0x6A82 <= address < 0x6AAE:
+            raise ValueError(f"Encounter depth pointer outside its table: {address:#06x}")
+        start = bank_offset(address, 1)
+        limit = min(start + 16, bank_offset(0x6AAE, 1))
+        end = rom.find(b"\xff", start, limit)
+        if end == -1:
+            raise ValueError(f"Unterminated encounter depth bands at {address:#06x}")
+        row = list(rom[start:end])
+        if row != sorted(set(row)) or any(not 1 <= depth <= 99 for depth in row):
+            raise ValueError(f"Invalid encounter depth bands at {address:#06x}")
+        if base + len(row) >= 128:
+            raise ValueError(f"Encounter depth bands exceed the pool table at {address:#06x}")
+        thresholds.append([*row, 0xFF])
+    return bases, thresholds
 
 
 def boss_fights(rom: bytes, map_id: int) -> list[int]:
@@ -88,7 +114,8 @@ def main() -> int:
     parser.add_argument("rom", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    rom = args.rom.read_bytes()
+    validate_output_path(parser, args.output, args.rom)
+    rom = read_rom_input(parser, args.rom)
     md5 = hashlib.md5(rom).hexdigest()
     if md5 != ROM_MD5:
         parser.error(f"expected canonical USA ROM MD5 {ROM_MD5}, got {md5}")
@@ -160,6 +187,14 @@ def main() -> int:
     decoded["encounter_pools"]["chance_percentages"] = [0, 10, 20, 30, 40, 50, 70, 100]
     if decoded["encounter_pools"]["values"][0]["enemy_ids"][:3] != [2, 4, 3]:
         raise ValueError("unexpected first-gate encounter pool")
+    bases, thresholds = encounter_pool_selection(rom)
+    decoded["encounter_pool_selection"] = {
+        "bank": 1,
+        "base_address": "0x6A22",
+        "threshold_pointer_address": "0x6A42",
+        "base_pools": bases,
+        "depth_thresholds": thresholds,
+    }
     npc_rows = read_table(rom, 0x42D8, 8, 6, 0x0B)
     if any(row[0] != 15 or row[5] != 0xFF for row in npc_rows):
         raise ValueError("unexpected wandering-NPC records")
@@ -198,10 +233,10 @@ def main() -> int:
                                "values": damage}
     # $01:$5EA9 then names the members it just marked fainted: field text
     # $0217 + count ($0218 one, $0219 two), or $021A when none is left.
-    from extract_battle_text import decode as decode_text, word as text_word
+    from extract_battle_text import decode as decode_text, plain, word as text_word
     page = text_word(rom, 0x41, 0x4007 + 2 * 2)
     faints = [decode_text(rom, text_word(rom, 0x41, page + i * 2), 0x41)[0] for i in (0x18, 0x19, 0x1A)]
-    if faints != ["{0} faints.", "{0} faints. {1} faints.", "{hero}'s side is wiped out!"]:
+    if [plain(f) for f in faints] != ["{0} faints.", "{0} faints. {1} faints.", "{hero}'s side is wiped out!"]:
         raise ValueError("unexpected damage-floor faint text")
     decoded["floor_faint_text"] = {"bank": 0x41, "address": "page 2 $18-$1A", "text": faints}
     # $04:$69A9 (event $52): master team base by (party level sum + 1) / 20.
@@ -274,8 +309,7 @@ def main() -> int:
         },
         "tables": decoded,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    write_text_atomic(args.output, json.dumps(document, indent=2) + "\n")
     print(f"Decoded {len(gate_rows)} gate configurations and {len(decoded) - 1} "
           f"gate-generation tables to {args.output}")
     return 0

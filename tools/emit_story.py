@@ -1,5 +1,6 @@
 """Embed original event data and resolved dialogue, without a CPU interpreter."""
 import json
+from extract_gate_data import encounter_pool_selection
 from extract_story import ARG_COUNTS,CHARMAP,handler_exits,script_bank,script_pointer,text,text_sounds,text_subject_slots,text_tail
 from extract_graphics import word
 
@@ -37,17 +38,11 @@ def emit(rom,destination,maps):
             programs.append('&['+','.join(program)+']')
         out.append('['+','.join(programs)+'],')
     out.append('];')
-    out.append('pub static ROM_GATE_ENCOUNTER_BASES: [u8;32] = '+str(list(rom[0x6a22:0x6a42]))+';')
+    bases, thresholds = encounter_pool_selection(rom)
+    out.append('pub static ROM_GATE_ENCOUNTER_BASES: [u8;32] = '+str(bases)+';')
     out.append('pub static ROM_GATE_ENCOUNTER_DEPTHS: &[&[u8]] = &[')
-    for gate in range(32):
-        pc=word(rom,1,0x6a42+gate*2)
-        thresholds=[]
-        for index in range(16):
-            value=rom[pc+index]
-            thresholds.append(value)
-            if value==255:break
-        else:raise ValueError('Unterminated encounter depth bands')
-        out.append('&'+str(thresholds)+',')
+    for row in thresholds:
+        out.append('&'+str(row)+',')
     out.append('];')
     credits=[]
     for page in range(27):
@@ -87,6 +82,40 @@ def emit(rom,destination,maps):
         parents.append('['+','.join(f'({ord(h[0])-0x10+1 if h and h[0]<" " else 0},{json.dumps(h[1:] if h and h[0]<" " else h)})' for h in halves)+']')
     out.append('pub static ROM_LIBRARY_PARENTS: [[(u8,&str);2];215] = ['+','.join(parents)+'];')
     out.append('pub static ROM_LIBRARY_TEXT: [&str;215] = ['+','.join(json.dumps(library_text(0x420b,i)) for i in range(215))+'];')
+    # The naming screen ($09:$6120). A new roster record is named from bank
+    # $41 mode 3 (16 per family, $01:$4D4B; $688E picks one when the name is
+    # left empty) by the family in the species record's first byte
+    # ($03:$4461, $2B bytes each).
+    def mode_string(mode,i):
+        page=word(rom,0x41,0x4007+mode*2);at=0x41*16384+word(rom,0x41,page+i*2)-16384;out=[]
+        while rom[at]!=0xf0:out.append(rom[at]);at+=1
+        return out
+    def name_text(codes):
+        return ''.join('\u2026' if c==0x61 else CHARMAP[c] for c in codes)
+    out.append('pub static ROM_FAMILY_NAMES: [&str;160] = ['+','.join(json.dumps(name_text(mode_string(3,i))) for i in range(160))+'];')
+    out.append('pub static ROM_SPECIES_FAMILY: [u8;221] = '+str([rom[3*16384+0x4461+i*0x2b-16384] for i in range(221)])+';')
+    # $68EF refuses the names in $09:$6985 (8 bytes, $9F-padded, $FF ends);
+    # the entries with tiles the English letter page lacks cannot be typed.
+    forbidden=[];at=9*16384+0x6985-16384
+    while rom[at]!=0xff:
+        entry=[c for c in rom[at:at+8] if c!=0x9f];at+=8
+        if all(c in CHARMAP and len(CHARMAP[c])==1 or c==0x61 for c in entry):forbidden.append(name_text(entry))
+    out.append('pub static ROM_FORBIDDEN_NAMES: &[&str] = &['+','.join(json.dumps(n) for n in forbidden)+'];')
+    # Its questions, bank $41 mode 2: $F1 breaks the line, $FA waits for a
+    # press before the $F2 clear, $F7 waits at the end; $F9 $00/$10 print
+    # C180 (the name) and C190 (the species).
+    def question(i):
+        pages=[[]];wait=False;codes=mode_string(2,i);k=0
+        while k<len(codes):
+            c=codes[k];k+=1;wait=False
+            if c==0xf1:pages[-1].append('\n')
+            elif c==0xf9:pages[-1].append('{%d}'%(codes[k]>>4));k+=1
+            elif c==0xfa:pages.append([])
+            elif c==0xf7:wait=True
+            elif c==0xf2:pass
+            else:pages[-1].append(CHARMAP[c])
+        return '(&['+','.join(json.dumps(''.join(p).strip('\n')) for p in pages)+'],'+('true' if wait else 'false')+')'
+    out.append('pub static ROM_NAMING_TEXT: [(&[&str],bool);4] = ['+','.join(question(i) for i in (0x09,0x0a,0x0f,0x45))+'];')
     out.append('pub static ROM_SHOP_STOCK: &[&[usize]] = &[')
     for pc in [0x476b,0x4774,0x477d,0x4784,0x478c]:
         stock=[]
