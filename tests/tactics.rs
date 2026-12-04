@@ -183,7 +183,7 @@ fn skil_without_skills_returns_to_the_order_menu() {
     g.handle_key(13);
     assert_eq!(g.scene, Scene::Message);
     assert!(
-        g.battle_message.contains("SKILL TO USE"),
+        g.battle_message.says("SKILL TO USE"),
         "{}",
         g.battle_message
     );
@@ -218,7 +218,10 @@ fn plan_passes_over_a_monster_that_cannot_take_orders() {
     g.party[1].ailments = Ailments::from_legacy(1, 10);
     plan(&mut g);
     assert_eq!(g.scene, Scene::Message);
-    assert_eq!(g.battle_message, "NO MONSTERS THAT CAN GIVE COMMANDS!");
+    assert_eq!(
+        said(&g.battle_message),
+        "NO MONSTERS THAT CAN GIVE COMMANDS!"
+    );
     assert_eq!(g.round_acted, 0);
 }
 
@@ -247,9 +250,10 @@ fn only_plan_rounds_let_a_monster_ignore_its_orders() {
             let mut text = g.battle_message.clone();
             while g.scene == Scene::Message {
                 g.handle_key(13);
+                g.tick_story();
                 text.push_str(&g.battle_message);
             }
-            seen |= text.contains("IS NOT LISTENING");
+            seen |= text.says("IS NOT LISTENING");
         }
         seen
     };
@@ -303,8 +307,8 @@ fn scripted_fights_cannot_be_fled() {
     g.choose_battle();
     assert_eq!(g.return_scene, Scene::Battle);
     assert_eq!(
-        g.battle_message,
-        dwm_port::battle::rom_text(0xf5, "", "", "")
+        said(&g.battle_message),
+        said(&dwm_port::battle::rom_text(0xf5, "", "", ""))
     );
 }
 
@@ -358,7 +362,7 @@ fn opponents_keep_the_target_fixed_with_their_action() {
     g.enemy_turn(&mut text, false, Some(Some(0x3a)));
     assert_eq!(g.party[1].hp, 0);
     assert!(
-        text.contains(&g.party[0].display_name().to_uppercase()),
+        text.says(&g.party[0].display_name().to_uppercase()),
         "{text}"
     );
 }

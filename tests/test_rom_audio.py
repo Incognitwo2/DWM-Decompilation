@@ -3,14 +3,15 @@ import ctypes
 from pathlib import Path
 import sys
 import unittest
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
 from emit_audio import sound_asset
 
 
 class AudioIsolation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.rom = Path('Dragon_Warrior_Monsters.gbc').read_bytes()
+        cls.rom = (ROOT / 'Dragon_Warrior_Monsters.gbc').read_bytes()
         cls.lib = ctypes.CDLL('libgme.so.0')
         cls.lib.gme_open_data.argtypes = [ctypes.c_void_p, ctypes.c_long, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int]
         cls.lib.gme_open_data.restype = ctypes.c_char_p

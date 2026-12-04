@@ -74,7 +74,7 @@ fn staff_hits_lower_the_score() {
 }
 
 #[test]
-fn the_battle_item_menu_lists_opponents_after_the_party_for_either_side_items() {
+fn the_battle_item_menu_asks_us_or_foe_for_either_side_items() {
     let (mut g, _dir) = battle();
     g.resolving_round = false;
     g.start_formation(&[2, 3]);
@@ -84,9 +84,51 @@ fn the_battle_item_menu_lists_opponents_after_the_party_for_either_side_items() 
     assert_eq!(g.battle_item_targets(15), vec![0]);
     g.handle_key(b'i'.into());
     g.handle_key(13);
+    // WHO: US, then the party alone.
+    assert_eq!(g.item_side, Some(0));
+    g.handle_key(13);
     assert!(g.in_target_menu);
+    assert_eq!(g.target_choice, 0);
+    g.handle_key(b's'.into());
+    assert_eq!(g.target_choice, 0);
+    // B goes back to WHO; FOE lists the opponents after the party.
+    g.handle_key(27);
+    assert_eq!(g.item_side, Some(0));
+    g.handle_key(b's'.into());
+    g.handle_key(13);
+    assert_eq!(g.target_choice, 1);
+    g.handle_key(b's'.into());
+    assert_eq!(g.target_choice, 2);
     g.handle_key(b's'.into());
     assert_eq!(g.target_choice, 1);
+}
+
+#[test]
+fn battle_items_page_by_four() {
+    let (mut g, _dir) = battle();
+    g.resolving_round = false;
+    g.scene = Scene::Battle;
+    g.bag = vec![1, 2, 5, 6, 7, 15];
+    g.handle_key(b'i'.into());
+    for _ in 0..4 {
+        g.handle_key(b's'.into());
+    }
+    // Down wraps on the page; right turns it.
+    assert_eq!(g.item_choice, 0);
+    g.handle_key(dwm_port::input::RIGHT);
+    assert_eq!(g.item_choice, 4);
+    g.handle_key(b's'.into());
+    g.handle_key(b's'.into());
+    assert_eq!(g.item_choice, 4);
+    g.handle_key(dwm_port::input::RIGHT);
+    assert_eq!(g.item_choice, 0);
+    // A turn keeps the row, or the shorter page's last.
+    g.handle_key(b'w'.into());
+    assert_eq!(g.item_choice, 3);
+    g.handle_key(dwm_port::input::LEFT);
+    assert_eq!(g.item_choice, 5);
+    g.handle_key(dwm_port::input::RIGHT);
+    assert_eq!(g.item_choice, 1);
 }
 
 #[test]

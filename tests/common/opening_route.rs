@@ -24,7 +24,9 @@ pub fn settle(g: &mut Game) {
             };
             g.handle_key(key);
         }
-        if !g.story.pages.is_empty() || g.story.naming {
+        if let Some(key) = super::naming_key(g) {
+            g.handle_key(key);
+        } else if !g.story.pages.is_empty() {
             g.handle_key(13);
         }
         if g.story_waiting_for_direction() {
@@ -41,7 +43,10 @@ pub fn settle(g: &mut Game) {
         }
         g.tick_story();
     }
-    panic!("Event stalled at {:02x}:{:04x}", g.story.bank, g.story.pc);
+    panic!(
+        "Event stalled at {:02x}:{:04x} {:?}",
+        g.story.bank, g.story.pc, g.naming
+    );
 }
 fn path(g: &Game, target: impl Fn(i32, i32) -> bool) -> Vec<(i32, i32)> {
     let start = (g.player_x, g.player_y);

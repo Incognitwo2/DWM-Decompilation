@@ -3,6 +3,11 @@
 mod common;
 use common::*;
 use dwm_port::game::*;
+use std::{
+    fs,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink},
+    process::Command,
+};
 
 fn reload(g: &Game) -> Game {
     let mut loaded = Game::default();
@@ -13,6 +18,225 @@ fn reload(g: &Game) -> Game {
         "a reload writes the same save"
     );
     loaded
+}
+
+#[test]
+fn saving_leaves_an_existing_tmp_file_intact() {
+    let (mut g, dir) = new_game();
+    let existing = dir.0.join("dwm-save.dat.tmp");
+    fs::write(&existing, "previous save backup").unwrap();
+
+    g.player_x = 2;
+    g.save_game();
+
+    assert_eq!(resume(&g).player_x, 2);
+    assert_eq!(
+        fs::read_to_string(existing).unwrap(),
+        "previous save backup"
+    );
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[test]
+fn a_failed_save_removes_its_temporary_file() {
+    let (mut g, dir) = new_game();
+    let previous = fs::read(&g.save_path).unwrap();
+    let original = g.save_path.clone();
+    // The path passes the initial existence check, but rename to a path
+    // with a trailing slash requires an existing directory.
+    g.save_path = dir.0.join("missing-directory/");
+
+    assert!(g.autosave().is_err());
+
+    assert!(!g.save_path.exists());
+    assert_eq!(fs::read(original).unwrap(), previous);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn a_named_pipe_at_the_save_path_is_preserved() {
+    let (mut g, dir) = new_game();
+    g.save_path = dir.0.join("named-pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&g.save_path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    g.save_game();
+
+    assert!(fs::metadata(&g.save_path).unwrap().file_type().is_fifo());
+}
+
+#[test]
+fn writing_a_save_preserves_its_permissions() {
+    let (mut g, _dir) = new_game();
+    let mode = || fs::metadata(&g.save_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode() & 0o077, 0, "new saves should be private");
+
+    fs::set_permissions(&g.save_path, fs::Permissions::from_mode(0o640)).unwrap();
+    g.player_x = 2;
+    g.save_game();
+
+    assert_eq!(mode(), 0o640);
+    assert_eq!(resume(&g).player_x, 2);
+}
+
+#[test]
+fn saving_an_unchanged_checkpoint_leaves_its_file_in_place() {
+    let (mut g, _dir) = new_game();
+    let initial = fs::metadata(&g.save_path).unwrap();
+
+    g.save_game();
+    let unchanged = fs::metadata(&g.save_path).unwrap();
+    assert_eq!(unchanged.ino(), initial.ino());
+    assert_eq!(unchanged.modified().unwrap(), initial.modified().unwrap());
+
+    g.player_x = 2;
+    g.save_game();
+    assert_eq!(resume(&g).player_x, 2);
+}
+
+#[test]
+fn saving_through_a_symlink_updates_its_target() {
+    let (mut g, dir) = new_game();
+    for (target, link) in [
+        (g.save_path.clone(), dir.0.join("profile-link")),
+        (dir.0.join("new-profile"), dir.0.join("new-profile-link")),
+    ] {
+        symlink(target.file_name().unwrap(), &link).unwrap();
+        g.save_path = link;
+        g.player_x = 2;
+
+        g.save_game();
+
+        assert!(fs::symlink_metadata(&g.save_path).unwrap().is_symlink());
+        g.save_path = target;
+        assert_eq!(resume(&g).player_x, 2);
+    }
+}
+
+#[test]
+fn closing_the_title_preserves_the_save_even_with_a_loaded_party() {
+    let (mut g, _dir) = new_game();
+    let before = fs::read(&g.save_path).unwrap();
+    g.player_x = 2;
+    g.boot_front_end();
+
+    g.autosave().unwrap();
+
+    assert!(fs::read(&g.save_path).unwrap() == before);
+}
+
+#[test]
+fn sandbox_saves_restore_random_state_after_optional_roster_data() {
+    use dwm_port::rng::RomRng;
+
+    let (mut g, _dir) = new_game();
+    g.sleeping.push(g.party[0].clone());
+    for state in [0x4241, 0] {
+        g.rng.set_rom(RomRng { state });
+        g.save_game();
+
+        let mut loaded = Game {
+            save_path: g.save_path.clone(),
+            ..Game::default()
+        };
+        loaded.rng.set_rom(RomRng { state: 0x1234 });
+        assert!(loaded.load_game());
+        assert_eq!(loaded.rng, g.rng);
+        assert_eq!(loaded.sleeping, g.sleeping);
+        assert_eq!(loaded.encode_save(), g.encode_save());
+    }
+}
+
+#[test]
+fn resaving_an_old_sandbox_save_adds_a_random_checkpoint() {
+    use dwm_port::rng::RomRng;
+
+    let (mut g, _dir) = new_game();
+    let older = include_str!("fixtures/cpp_v12.save");
+    g.rng.set_rom(RomRng { state: 0 });
+    g.decode_save(older).unwrap();
+    assert_eq!(g.encode_save(), older);
+    g.save_game();
+
+    let mut loaded = Game {
+        save_path: g.save_path.clone(),
+        ..Game::default()
+    };
+    loaded.rng.set_rom(RomRng { state: 0xfedc });
+    assert!(loaded.load_game());
+    assert_eq!(loaded.rng, g.rng);
+}
+
+#[test]
+fn new_game_preserves_an_unreadable_save_before_replacing_it() {
+    let (mut g, dir) = new_game();
+    let unreadable = b"damaged save\xff";
+    fs::write(&g.save_path, unreadable).unwrap();
+
+    g.start_new_game();
+    assert!(resume(&g).story.enabled);
+
+    let paths: Vec<_> = fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path != &g.save_path)
+        .collect();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(fs::read(&paths[0]).unwrap(), unreadable);
+    assert_eq!(
+        fs::metadata(&paths[0]).unwrap().permissions().mode() & 0o077,
+        0
+    );
+
+    g.start_new_game();
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+}
+
+#[test]
+fn an_oversized_file_at_the_save_path_is_preserved() {
+    let (mut g, dir) = new_game();
+    let size = 8 * 1024 * 1024;
+    fs::File::create(&g.save_path)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+
+    assert!(!g.load_game());
+    g.start_new_game();
+
+    assert!(!g.story.enabled);
+    assert_eq!(fs::metadata(&g.save_path).unwrap().len(), size);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn loading_a_checkpoint_discards_stale_overlays() {
+    use dwm_port::naming::NameTarget;
+
+    let (saved, _dir) = new_game();
+    let mut game = Game {
+        save_path: saved.save_path.clone(),
+        save_enabled: false,
+        ..Game::default()
+    };
+    game.open_naming(NameTarget::Hero);
+    game.begin_encounter_wipe(Scene::Farm);
+
+    assert!(game.decode_save("invalid").is_err());
+    assert!(game.naming.is_some());
+    assert!(game.encounter_wipe.is_some());
+
+    game.decode_save(&saved.encode_save()).unwrap();
+    assert!(game.naming.is_none());
+    assert!(game.encounter_wipe.is_none());
+    assert_eq!(game.scene, Scene::Farm);
+    assert_eq!(game.save_path, saved.save_path);
+    assert!(!game.save_enabled);
 }
 
 #[test]

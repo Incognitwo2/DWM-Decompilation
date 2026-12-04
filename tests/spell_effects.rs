@@ -28,6 +28,15 @@ fn cast_on(g: &mut Game, name: &str, foes: &[usize], target: usize) {
     assert_eq!(g.scene, Scene::Message);
 }
 
+/// Prints the text at once and ends its waits, as the cartridge rounds
+/// were recorded (`tools/battle_rng_trace.py` stubs the text window).
+fn stub_text(g: &mut Game) {
+    g.sync_message_page();
+    g.typed_page = g.message_page;
+    g.message_frames = u16::MAX / 2;
+    g.message_wait = dwm_port::input::MESSAGE_WAIT_FRAMES;
+}
+
 /// Ticks (confirming pages that are done) until the effect starts.
 fn until_effect(g: &mut Game) {
     for _ in 0..4000 {
@@ -78,6 +87,7 @@ fn blaze_plays_its_fireball_on_the_target_beside_the_blink() {
     let mut xs = vec![];
     while let Some(effect) = g.battle_anim.effect {
         xs.extend(effect.sprites().chunks(4).map(|e| i32::from(e[1]) - 8));
+        stub_text(&mut g);
         g.tick_story();
         frames += 1;
         if blink_at.is_none() && g.battle_anim.active == Some(HitAnimation::Blink(1)) {
@@ -85,9 +95,11 @@ fn blaze_plays_its_fireball_on_the_target_beside_the_blink() {
         }
     }
     // The recording's 40 frames (`DA80` = 1 through `DD62` = 0), and the
-    // blink two frames after the effect starts, as in the cartridge's round.
+    // blink soon after the effect starts with the text printed at once: a
+    // frame later than the cartridge's stubbed round, for the `$F2` window
+    // the damage line opens.
     assert_eq!(frames, 40);
-    assert_eq!(blink_at, Some(2));
+    assert_eq!(blink_at, Some(3));
     assert!(!xs.is_empty());
     assert!(xs.iter().all(|x| (48..112).contains(x)), "{xs:?}");
 }
@@ -103,7 +115,11 @@ fn effects_do_not_hold_the_text() {
     }
     assert!(g.battle_anim.effect.is_some());
     let page = (g.battle_message.clone(), g.message_page, g.scene);
+    // A press types the page out; the `$EC` wait then moves it on.
     g.handle_key(13);
+    for _ in 0..dwm_port::input::MESSAGE_WAIT_FRAMES {
+        g.tick_story();
+    }
     assert_ne!((g.battle_message.clone(), g.message_page, g.scene), page);
 }
 

@@ -101,7 +101,7 @@ fn every_special_survives_full_rounds_and_saves() {
                     });
                 }
                 rounds += 1;
-                uses += usize::from(g.battle_message.contains(&upper(SKILLS[id].name)));
+                uses += usize::from(g.battle_message.says(&upper(SKILLS[id].name)));
                 check_bounds(&g, &context);
                 if g.in_battle() {
                     round_trip(&g, &context);

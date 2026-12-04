@@ -91,12 +91,12 @@ fn a_finished_coliseum_run_pays_its_reward_and_draws_three_new_teams() {
             shown += &g.story.pages.join(" ");
             g.handle_key(13);
         }
-        if g.scene != Scene::Farm || shown.contains("again") && g.story.pages.is_empty() {
+        if g.scene != Scene::Farm || shown.says("again") && g.story.pages.is_empty() {
             break;
         }
         g.tick_story();
     }
-    assert!(shown.contains("reward"), "{shown}");
+    assert!(shown.says("reward"), "{shown}");
     assert_eq!(g.bag, vec![0x15]);
     assert_eq!(g.story.get(0xd9cf), 2);
     assert_eq!(g.story.get(0xd9cd), 0);
@@ -242,18 +242,18 @@ fn the_medal_man_keeps_the_medals_and_gives_eggs_at_each_total() {
     assert!(g.story.flag(0x50) && !g.story.flag(0x51));
     let egg = g.reserve.last().unwrap();
     assert!(egg.egg && egg.species == 86, "ZapBird egg");
-    assert!(shown[0].contains("take them for you"), "{shown:?}");
-    assert!(shown[1].contains("total of 14 medals") && shown[1].contains("exceeded 13"));
-    assert!(shown[2].contains("ZapBird"), "{shown:?}");
+    assert!(shown[0].says("take them for you"), "{shown:?}");
+    assert!(shown[1].says("total of 14 medals") && shown[1].says("exceeded 13"));
+    assert!(shown[2].says("ZapBird"), "{shown:?}");
     assert_eq!(shown.len(), 3);
 
     // No medals: the next price, with C180/C1A0/C190 in the text's own order.
     let shown = visit_medal_man(&mut g);
     assert_eq!(shown.len(), 1, "{shown:?}");
     assert!(
-        shown[0].contains("total of 14 medal(s)")
-            && shown[0].contains("1 Trumpeter egg")
-            && shown[0].contains("exceed 18"),
+        shown[0].says("total of 14 medal(s)")
+            && shown[0].says("1 Trumpeter egg")
+            && shown[0].says("exceed 18"),
         "{shown:?}"
     );
     assert_eq!(g.story.get(0xd9e1), 1);
@@ -273,9 +273,8 @@ fn the_monster_namer_renames_the_picked_party_monster() {
     let mut picked = false;
     for _ in 0..200 {
         if g.story.naming {
-            for key in [8, 8, 8, 8, 8, 8, 8, 8, 98, 111, 98, 13] {
-                g.story_input(key);
-            }
+            type_name(&mut g, "BOB");
+            accept_name(&mut g);
             break;
         }
         if !g.story.pages.is_empty() {
@@ -669,8 +668,8 @@ fn npc_breeding_hands_back_to_the_speaker_facing_terry() {
     assert_eq!(rooms, [Some(6), Some(8), Some(6)]);
     assert_eq!((g.player_x, g.player_y), (5, 5));
     assert_eq!(g.story.hero.facing, 1);
-    assert!(shown.contains("send the\negg to the farm"), "{shown:?}");
-    assert!(!shown.contains("Come to me"), "{shown:?}");
+    assert!(shown.says("send the\negg to the farm"), "{shown:?}");
+    assert!(!shown.says("Come to me"), "{shown:?}");
     assert_eq!(g.story.get(0xd951), 0);
     assert!(!g.story.hero.hidden);
 }
@@ -804,13 +803,11 @@ fn shrine_breeding_plays_the_altar_scenes_between_its_menus() {
     assert!(shown.contains(&format!("{label} was\nborn.")), "{shown}");
     assert_eq!(rooms, [Some(9), Some(8), Some(9), Some(8), Some(9)]);
     assert_eq!(g.story.actor(2).map(|a| a.facing), Some(0));
-    for key in *b"moo" {
-        g.handle_key(key.into());
-    }
-    g.handle_key(13);
+    type_name(&mut g, "MOO");
+    accept_name(&mut g);
     shrine_field(&mut g, &mut shown, &mut rooms);
     assert_eq!(g.reserve[0].nickname, "MOO");
-    assert!(shown.contains("Take MOO\nwith you now?"), "{shown}");
+    assert!(shown.says("Take MOO\nwith you now?"), "{shown}");
     assert_eq!(g.scene, Scene::Breeding);
     shrine_pick(&mut g, 0); // yes: the party has room
     assert_eq!(g.party.last().map(|m| m.nickname.as_str()), Some("MOO"));
@@ -818,7 +815,7 @@ fn shrine_breeding_plays_the_altar_scenes_between_its_menus() {
     shrine_field(&mut g, &mut shown, &mut rooms);
     assert!(shown.ends_with("Anything else? | "), "{shown}");
     assert_eq!(g.scene, Scene::Breeding);
-    assert!(g.breed_pages.join(" ").contains("Anything else?"));
+    assert!(g.breed_pages.join(" ").says("Anything else?"));
     g.breeding_key(false, true, 0); // QUIT
     shown.clear();
     shrine_field(&mut g, &mut shown, &mut rooms);
@@ -855,7 +852,7 @@ fn shrine_eggs_can_wait_and_hatch_later_into_a_full_party() {
     g.breeding_key(true, false, 0);
     shrine_field_answering(&mut g, &mut shown, &mut rooms, true);
     assert!(
-        shown.contains("Then I'll send\nthe egg to the farm!"),
+        shown.says("Then I'll send\nthe egg to the farm!"),
         "{shown}"
     );
     assert_eq!(g.scene, Scene::Breeding);
@@ -867,7 +864,7 @@ fn shrine_eggs_can_wait_and_hatch_later_into_a_full_party() {
     shrine_pick(&mut g, 1); // HATCH EGG
     shrine_pick(&mut g, 0); // the only egg
     shrine_pick(&mut g, 0);
-    assert!(g.breed_pages.join(" ").contains("enough money"));
+    assert!(g.breed_pages.join(" ").says("enough money"));
     g.breeding_key(true, false, 0);
     g.set_gold(fee);
     shrine_pick(&mut g, 1);
@@ -881,7 +878,7 @@ fn shrine_eggs_can_wait_and_hatch_later_into_a_full_party() {
     shrine_field(&mut g, &mut shown, &mut rooms);
     assert!(g.story.naming);
     assert_eq!(rooms, [Some(9), Some(8), Some(9)]);
-    g.handle_key(13); // keep the species name
+    accept_name(&mut g); // keep the offered name
     shrine_field(&mut g, &mut shown, &mut rooms);
     let newborn = g.reserve[0].clone();
     assert!(!newborn.egg);
@@ -894,8 +891,8 @@ fn shrine_eggs_can_wait_and_hatch_later_into_a_full_party() {
     g.breeding_key(true, false, 0); // "I sent X to the farm!"
     shown.clear();
     shrine_field(&mut g, &mut shown, &mut rooms);
-    assert!(!shown.contains("I'll send"), "{shown}");
-    assert!(shown.contains("Anything else?"), "{shown}");
+    assert!(!shown.says("I'll send"), "{shown}");
+    assert!(shown.says("Anything else?"), "{shown}");
     assert_eq!(g.scene, Scene::Breeding);
 }
 

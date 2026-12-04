@@ -30,7 +30,7 @@ fn call(g: &mut Game, id: usize) -> String {
         if g.called_guest {
             return text;
         }
-        assert!(text.contains("THE PRAYER ISN'T HEARD"), "{text}");
+        assert!(text.says("THE PRAYER ISN'T HEARD"), "{text}");
     }
     panic!("no call succeeded");
 }
@@ -39,7 +39,7 @@ fn call(g: &mut Game, id: usize) -> String {
 fn the_called_monster_joins_slot_3_with_its_fixed_stats() {
     let (mut g, _dir) = battle_game();
     let text = call(&mut g, 0x84);
-    assert_eq!(text.trim(), "WOW! TATSU JOINED THE BATTLE!");
+    assert_eq!(said(&text), "WOW! TATSU JOINED THE BATTLE!");
     assert_eq!(g.guest_index(), Some(1));
     assert_eq!(g.members(), 1);
     let guest = &g.party[1];
@@ -50,7 +50,7 @@ fn the_called_monster_joins_slot_3_with_its_fixed_stats() {
     // A side calls once (`$DB00` bit 2): `$BB`.
     let mut again = String::new();
     g.special_skill(0x85, Party(0), Enemy(0), &mut again);
-    assert_eq!(again.trim(), "BUT NOTHING HAPPENS!");
+    assert_eq!(said(&again), "BUT NOTHING HAPPENS!");
     assert_eq!(g.party.len(), 2);
 }
 
@@ -124,7 +124,7 @@ fn an_opponents_demagic_sends_the_called_monster_away() {
     let mut text = String::new();
     g.special_skill(0x80, Enemy(0), Party(0), &mut text);
     assert_eq!(
-        text.trim(),
+        said(&text),
         format!("THE SPELL ON {member} IS BROKEN! TATSU DISAPPEARS!")
     );
     assert!(!g.called_guest);
@@ -141,7 +141,7 @@ fn thickfog_sweeps_both_sides_and_the_casters_own_call() {
     let member = g.party[0].display_name().to_ascii_uppercase();
     let foe = species(g.enemy().species_id).name.to_ascii_uppercase();
     assert_eq!(
-        text.trim(),
+        said(&text),
         format!("THE SPELL ON {foe} IS BROKEN! THE SPELL ON {member} IS BROKEN! TATSU DISAPPEARS!")
     );
     assert!(!g.called_guest);
@@ -163,7 +163,7 @@ fn demagic_spares_the_slots_before_its_target() {
     }
     let mut text = String::new();
     g.special_skill(0x80, Party(0), Enemy(1), &mut text);
-    assert_eq!(text.matches("IS BROKEN!").count(), 2, "{text}");
+    assert_eq!(said(&text).matches("IS BROKEN!").count(), 2, "{text}");
     let barriers: Vec<bool> = (0..3).map(|s| g.opponent(s).wards.barrier).collect();
     assert_eq!(barriers, [true, false, false]);
     // `$647C`/`$64BA`: DEF goes back to base too.

@@ -54,7 +54,7 @@ fn party_high_jump_takes_two_rounds_and_lands_harder() {
         target: 0,
     });
     let jump = g.battle_message.clone();
-    assert!(jump.contains("FLIES HIGH IN THE SKY"), "{jump}");
+    assert!(jump.says("FLIES HIGH IN THE SKY"), "{jump}");
     assert!(g.party[0].wards.has(ST_AIRBORNE));
     assert_eq!(g.party[0].mp, 15, "the jump pays the MP");
     assert_eq!(g.enemy_hp, 999, "the jump deals no damage");
@@ -68,8 +68,8 @@ fn party_high_jump_takes_two_rounds_and_lands_harder() {
         target: 0,
     });
     let land = g.battle_message.clone();
-    assert!(land.contains("DIVES DOWN WITH FORCE"), "{land}");
-    assert!(!land.contains("FLIES HIGH"), "{land}");
+    assert!(land.says("DIVES DOWN WITH FORCE"), "{land}");
+    assert!(!land.says("FLIES HIGH"), "{land}");
     assert!(!g.party[0].wards.airborne());
     assert_eq!(g.party[0].mp, 15, "landing costs nothing");
 }
@@ -81,7 +81,7 @@ fn strikes_cannot_reach_an_airborne_target() {
     for _ in 0..50 {
         let hit = g.enemy_physical_hit(0, 0x3a);
         assert!(hit.unreached && hit.dodged && hit.damage == 0);
-        assert!(g.enemy_counter_text(0, hit).contains("DOESN'T REACH"));
+        assert!(g.enemy_counter_text(0, hit).says("DOESN'T REACH"));
     }
     g.enemy_wards.states |= ST_LANDING;
     assert!(g.party_physical_hit(0, 0x3a).unreached);

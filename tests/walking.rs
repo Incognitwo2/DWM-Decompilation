@@ -278,7 +278,7 @@ fn runtime_routes_arrows_to_dialogue_choices_and_naming_before_walking() {
     use dwm_port::input::*;
     let (mut g, _dir) = field();
     let mut held = HeldMovement::default();
-    held.key_down(&mut g, RIGHT);
+    held.key_down_from(&mut g, InputSource::ControllerStick(1), RIGHT);
     assert_eq!(held.direction(), Some((1, 0)));
     g.story_say(0x24);
     while g.story.page + 1 < g.story.pages.len() {
@@ -288,7 +288,7 @@ fn runtime_routes_arrows_to_dialogue_choices_and_naming_before_walking() {
         g.tick_story();
     }
     let p = g.field_position();
-    held.key_down(&mut g, DOWN);
+    held.key_down_from(&mut g, InputSource::ControllerButton(1), DOWN);
     assert_eq!(g.story.answer, 1);
     assert_eq!(held.direction(), None);
     g.tick_walking(held.direction());
@@ -297,8 +297,11 @@ fn runtime_routes_arrows_to_dialogue_choices_and_naming_before_walking() {
     assert_eq!(g.story.get(0xc83c), 1);
     assert!(g.story.pages.is_empty());
     g.story.naming = true;
+    g.open_naming(dwm_port::naming::NameTarget::Hero);
+    g.tick_naming();
     held.key_down(&mut g, b'w' as i32);
-    assert_eq!(g.story.name_edit, "W");
+    // Up from the grid's top row wraps to its last (`$09:$634D`).
+    assert_eq!(g.naming.as_ref().map(|n| n.row), Some(4));
     assert_eq!(held.direction(), None);
 }
 

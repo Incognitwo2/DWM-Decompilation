@@ -108,7 +108,7 @@ fn reflection_sends_spells_back_to_the_caster() {
     g.enemy_hp = 999;
     g.use_skill(blaze, 0, false);
     assert_eq!(g.enemy_hp, 999, "{}", g.battle_message);
-    assert!(g.party[0].hp < 999 && g.battle_message.contains("REFLECTED"));
+    assert!(g.party[0].hp < 999 && g.battle_message.says("REFLECTED"));
     assert!(g.enemy_wards.has(ST_BOUNCE), "Bounce is permanent");
     g.enemy_wards.states = ST_MAGIC_BACK;
     g.scene = Scene::Battle;
@@ -130,7 +130,7 @@ fn suck_all_and_tail_wind_answer_breaths() {
     g.enemy_hp = 999;
     let mut text = String::new();
     g.enemy_turn(&mut text, false, Some(Some(fire)));
-    assert!(text.contains("ABSORBS"), "{text}");
+    assert!(text.says("ABSORBS"), "{text}");
     assert_eq!((g.party[0].hp, g.enemy_hp), (999, 999));
 }
 
@@ -148,7 +148,7 @@ fn cover_redirects_enemy_strikes_to_the_protector() {
         g.rng = Rng::seeded(seed);
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(None));
-        covered += usize::from(text.contains("PROTECTS"));
+        covered += usize::from(text.says("PROTECTS"));
     }
     assert!(covered > 0);
     assert_eq!(g.party[1].hp, 999, "the covered ally is never struck");
@@ -198,7 +198,7 @@ fn mouth_shut_blocks_breaths() {
     g.party[0].wards.states = ST_MOUTH_SHUT;
     g.use_skill(skill("FireAir"), 0, false);
     assert!(
-        g.battle_message.contains("MOUTH IS BOUND"),
+        g.battle_message.says("MOUTH IS BOUND"),
         "{}",
         g.battle_message
     );
@@ -216,7 +216,7 @@ fn calls_summon_into_a_free_enemy_slot_once() {
         g.rng = Rng::seeded(seed);
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(Some(0x84)));
-        if text.contains("JOINED") {
+        if text.says("JOINED") {
             joined = true;
             assert_eq!(g.opponent_count(), 2);
             let mut again = String::new();
@@ -224,7 +224,7 @@ fn calls_summon_into_a_free_enemy_slot_once() {
             g.enemy_mp = 99;
             g.enemy_turn(&mut again, false, Some(Some(0x84)));
             // `$52:$4C25`: a side that already called gets `$BB`.
-            assert!(again.contains("NOTHING HAPPENS"), "{again}");
+            assert!(again.says("NOTHING HAPPENS"), "{again}");
             break;
         }
     }
@@ -237,7 +237,7 @@ fn calls_summon_into_a_free_enemy_slot_once() {
         g.rng = Rng::seeded(seed);
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(Some(0x84)));
-        if !text.contains("ISN'T HEARD") {
+        if !text.says("ISN'T HEARD") {
             continue;
         }
         for again in 0..60 {
@@ -245,8 +245,8 @@ fn calls_summon_into_a_free_enemy_slot_once() {
             g.rng = Rng::seeded(1000 + again);
             let mut text = String::new();
             g.enemy_turn(&mut text, false, Some(Some(0x84)));
-            assert!(!text.contains("NOTHING HAPPENS"), "{text}");
-            if text.contains("JOINED") {
+            assert!(!text.says("NOTHING HAPPENS"), "{text}");
+            if text.says("JOINED") {
                 retried = true;
                 break;
             }
@@ -262,7 +262,7 @@ fn enemy_run_ends_a_lone_battle_without_rewards() {
     let exp = g.party[0].experience;
     let mut text = String::new();
     g.enemy_turn(&mut text, false, Some(Some(0xdb)));
-    assert!(text.contains("THE SLIME HAS FLED"), "{text}");
+    assert!(text.says("THE SLIME HAS FLED"), "{text}");
     assert_eq!(g.return_scene, Scene::Dungeon);
     assert_eq!(g.party[0].experience, exp);
 }
@@ -283,8 +283,8 @@ fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
             "a sleeper loses its turn even when it wakes: {text}"
         );
         match g.enemy_ailments.to_legacy().0 {
-            0 => woke |= text.contains("WAKES UP"),
-            1 => counted |= g.enemy_ailments.to_legacy().1 == 2 && text.contains("IS SLEEPING!"),
+            0 => woke |= text.says("WAKES UP"),
+            1 => counted |= g.enemy_ailments.to_legacy().1 == 2 && text.says("IS SLEEPING!"),
             other => panic!("{other}"),
         }
     }
@@ -319,7 +319,7 @@ fn sleep_follows_the_rom_wake_roll_on_its_own_turn() {
         (1, 3)
     );
     assert!(!g.affect_enemy(sleep, &mut text));
-    assert!(text.contains("ALREADY SLEEPING"));
+    assert!(text.says("ALREADY SLEEPING"));
 }
 
 #[test]
@@ -342,7 +342,7 @@ fn physical_hits_can_wake_sleepers_and_snap_confusion() {
         if g.enemy_hp < 999 {
             if g.enemy_ailments.to_legacy().0 == 0 {
                 woke += 1;
-                assert!(text.contains("WAKES UP"), "{text}");
+                assert!(text.says("WAKES UP"), "{text}");
             } else {
                 slept_on += 1;
             }
@@ -406,7 +406,7 @@ fn ailments_last_until_cured_and_poison_uses_the_rom_formula() {
     g.party[1].hp = 600;
     let mut text = String::new();
     g.finish_battle_round(&mut text);
-    assert!(text.contains("WIPED OUT"), "{text}");
+    assert!(text.says("WIPED OUT"), "{text}");
     assert!(!g.in_battle());
 }
 
@@ -462,7 +462,7 @@ fn stuns_skip_the_next_turn_even_across_the_round_end() {
     let hp = g.party[0].hp;
     let mut text = String::new();
     g.enemy_turn(&mut text, false, Some(None));
-    assert!(text.contains("CAN'T RESIST DANCING!"), "{text}");
+    assert!(text.says("CAN'T RESIST DANCING!"), "{text}");
     assert_eq!(g.party[0].hp, hp);
     assert_eq!(
         g.enemy_ailments.to_legacy().0,
@@ -495,9 +495,9 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
         g.party[0].hp = 999;
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(None));
-        if text.contains("A CURSE IS CAST") && text.contains("CAN'T MOVE!") {
+        if text.says("A CURSE IS CAST") && text.says("CAN'T MOVE!") {
             seen[0] = true;
-        } else if text.contains(" HP!") {
+        } else if text.says(" HP!") {
             seen[1] = true;
             assert_eq!(
                 g.enemy_hp,
@@ -505,16 +505,16 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
                 "{text}"
             );
             // `$D9EE` = 5: the monster still attacks after the HP curse.
-            assert!(text.contains("ATTACKS"), "{text}");
+            assert!(text.says("ATTACKS"), "{text}");
         } else if g.enemy_ailments.has(Ailments::CONFUSED) {
             assert!(
                 g.enemy_ailments.has(Ailments::CURSED),
                 "a curse that confuses stays"
             );
             seen[3] = true;
-        } else if text.contains(" MP!") {
+        } else if text.says(" MP!") {
             seen[2] = true;
-            assert!(text.contains("ATTACKS"), "{text}");
+            assert!(text.says("ATTACKS"), "{text}");
         } else {
             quiet += 1;
             assert_eq!(g.enemy_ailments, Ailments(Ailments::CURSED), "{text}");
@@ -536,7 +536,7 @@ fn curse_rolls_the_rom_outcomes_on_its_own_turn() {
         g.enemy_hp = max;
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(None));
-        assert!(!text.contains("HP FROM"), "{text}");
+        assert!(!text.says("HP FROM"), "{text}");
     }
 }
 
@@ -601,7 +601,7 @@ fn turn_start_follows_the_rom_order_and_cures_use_their_masks() {
     // Paralysis is checked before sleep: the sleep counter is untouched.
     g.enemy_ailments = Ailments(Ailments::PARALYZED | Ailments::ASLEEP | Ailments::SLEEP_COUNTER);
     let text = g.turn_start(me, "FOE", fx::Who::Party(0)).unwrap();
-    assert!(text.contains("PARALYZED"), "{text}");
+    assert!(text.says("PARALYZED"), "{text}");
     assert_eq!(g.enemy_ailments.sleep_counter(), 3);
     // Any skipped turn spends the stun bits too.
     g.enemy_ailments = Ailments(Ailments::ASLEEP | Ailments::stun(2));
@@ -655,7 +655,7 @@ fn confused_monsters_take_the_rom_confused_actions() {
         let text = g
             .turn_start(me, "FOE", fx::Who::Party(0))
             .expect("confusion replaces the planned action");
-        assert!(text.starts_with("FOE IS CONFUSED!"), "{text}");
+        assert!(said(&text).starts_with("FOE IS CONFUSED!"), "{text}");
         // Announcements from `$58:$5806`, results `$82`/`$B6`.
         for (needle, tag) in [
             ("ATTACKS WILDLY! BUT IT HITS ITSELF!", "self"),
@@ -667,21 +667,21 @@ fn confused_monsters_take_the_rom_confused_actions() {
             ("STARTS DANCING!", "dance"),
             ("DAMAGE PTS!", "strike"),
         ] {
-            if text.contains(needle) {
+            if text.says(needle) {
                 seen.insert(tag);
                 break;
             }
         }
-        if text.contains("STUMBLES") {
+        if text.says("STUMBLES") {
             assert!(g.enemy_ailments.has(Ailments::stun(2)));
         }
-        if text.contains("IS PARALYZED") {
+        if text.says("IS PARALYZED") {
             assert!(g.enemy_ailments.has(Ailments::PARALYZED));
         }
         assert!(
             g.enemy_ailments.has(Ailments::CONFUSED)
-                || text.contains("RETURNS TO NORMAL!")
-                || text.contains("TRIES TO ESCAPE!"),
+                || text.says("RETURNS TO NORMAL!")
+                || text.says("TRIES TO ESCAPE!"),
             "confusion only ends by a waking hit: {text}"
         );
     }
@@ -706,7 +706,7 @@ fn confused_monsters_take_the_rom_confused_actions() {
             .turn_start(fx::Who::Party(0), "ALLY", fx::Who::Enemy(0))
             .unwrap();
         assert!(
-            !text.contains("ESCAPE") && !text.contains("DANCING") && !text.contains("PARALYZED"),
+            !text.says("ESCAPE") && !text.says("DANCING") && !text.says("PARALYZED"),
             "{text}"
         );
     }
@@ -728,12 +728,12 @@ fn an_all_paralyzed_party_loses_right_after_the_action() {
         target: 0,
     });
     assert!(
-        g.battle_message.contains("TERRY'S SIDE IS WIPED OUT"),
+        g.battle_message.says("TERRY'S SIDE IS WIPED OUT"),
         "{}",
         g.battle_message
     );
     assert!(
-        !g.battle_message.contains("ENEMY TARGETS"),
+        !g.battle_message.says("ENEMY TARGETS"),
         "the opponent never acts: {}",
         g.battle_message
     );
@@ -742,7 +742,7 @@ fn an_all_paralyzed_party_loses_right_after_the_action() {
 
 #[test]
 fn ailment_messages_come_from_the_rom_table() {
-    let text = |id: u8, name: &str| battle::rom_text(id, name, "", "");
+    let text = |id: u8, name: &str| said(&battle::rom_text(id, name, "", ""));
     // Sleep: `$BD` on a sleeper, `$BC` on a failed roll (`$52:$4235`).
     let sleep = skill("Sleep");
     let immune = ENEMIES
@@ -756,11 +756,11 @@ fn ailment_messages_come_from_the_rom_table() {
     let name = upper(species(g.enemy().species_id).name);
     let mut out = String::new();
     assert!(!g.affect_enemy(sleep, &mut out));
-    assert_eq!(out.trim(), text(0xbc, &name));
+    assert_eq!(said(&out), text(0xbc, &name));
     g.enemy_ailments = Ailments(Ailments::ASLEEP);
     let mut out = String::new();
     assert!(!g.affect_enemy(sleep, &mut out));
-    assert_eq!(out.trim(), text(0xbd, &name));
+    assert_eq!(said(&out), text(0xbd, &name));
 
     // LegSweep never reaches a flier: `$C1` (`$52:$4B5C`).
     let flier = ENEMIES
@@ -771,14 +771,14 @@ fn ailment_messages_come_from_the_rom_table() {
     let name = upper(species(g.enemy().species_id).name);
     let mut out = String::new();
     assert!(!g.affect_enemy(skill("LegSweep"), &mut out));
-    assert_eq!(out.trim(), text(0xc1, &name));
+    assert_eq!(said(&out), text(0xc1, &name));
 
     // A boss is shielded from Beat (`$B8`) and Sacrifice (`$53:$67AD`).
     g.start_battle(Some(11), true);
     let name = upper(species(g.enemy().species_id).name);
     let mut out = String::new();
     assert!(!g.affect_enemy(skill("Beat"), &mut out));
-    assert_eq!(out.trim(), text(0xb8, &name));
+    assert_eq!(said(&out), text(0xb8, &name));
     let hp = g.enemy_hp;
     let mut out = String::new();
     g.special_skill(
@@ -788,7 +788,7 @@ fn ailment_messages_come_from_the_rom_table() {
         &mut out,
     );
     assert_eq!(g.enemy_hp, hp, "{out}");
-    assert!(out.contains(&text(0xb8, &name)), "{out}");
+    assert!(out.says(&text(0xb8, &name)), "{out}");
     assert_eq!(g.party[0].hp, 0, "the caster still falls: {out}");
 
     // Cures name their ailment (`$9C`) or say nothing happens (`$BB`).
@@ -797,14 +797,14 @@ fn ailment_messages_come_from_the_rom_table() {
     g.party[0].ailments = Ailments(Ailments::POISON);
     g.use_skill(skill("Antidote"), 0, false);
     assert!(
-        g.battle_message.contains(&text(0x9c, &ally)),
+        g.battle_message.says(&text(0x9c, &ally)),
         "{}",
         g.battle_message
     );
     g.scene = Scene::Battle;
     g.use_skill(skill("Antidote"), 0, false);
     assert!(
-        g.battle_message.contains(&text(0xbb, &ally)),
+        g.battle_message.says(&text(0xbb, &ally)),
         "{}",
         g.battle_message
     );

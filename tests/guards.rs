@@ -26,7 +26,7 @@ fn enemy_hits(guard: u8, seed: u32) -> Vec<PhysicalHit> {
 
 /// Guard announcements `$28`, `$54` and `$55` (`$58:$5806`).
 fn guard_line(text: &str) -> bool {
-    text.contains("DEFENDS ITSELF") || text.contains("PREPARES")
+    text.says("DEFENDS ITSELF") || text.says("PREPARES")
 }
 
 #[test]
@@ -73,13 +73,13 @@ fn blade_guard_counters_physical_hits_and_halves_them() {
             Some(0) => {
                 failed = true;
                 assert_eq!(g.enemy_hp, 999);
-                assert!(g.enemy_counter_text(0, hit).contains("CAN'T COUNTERATTACK"));
+                assert!(g.enemy_counter_text(0, hit).says("CAN'T COUNTERATTACK"));
             }
             Some(back) => {
                 countered = true;
                 assert_eq!(g.enemy_hp, 999 - back);
                 assert!(hit.damage <= back / 2 + 1 || hit.critical);
-                assert!(g.enemy_counter_text(0, hit).contains("COUNTERATTACKS"));
+                assert!(g.enemy_counter_text(0, hit).says("COUNTERATTACKS"));
             }
             // `$52:$6ECF` runs after the hit lands: a miss is not answered.
             None => assert!(hit.damage == 0 && !hit.critical, "BladeD must answer a hit"),
@@ -93,7 +93,7 @@ fn blade_guard_counters_physical_hits_and_halves_them() {
         g.enemy_hp = 999;
         let hit = g.enemy_physical_hit(0, 0x3a);
         if hit.counter.is_some_and(|n| n > 0) {
-            assert!(g.enemy_counter_text(0, hit).contains("COUNTERS FIERCELY"));
+            assert!(g.enemy_counter_text(0, hit).says("COUNTERS FIERCELY"));
         } else {
             assert_eq!(hit.counter, Some(0));
         }

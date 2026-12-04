@@ -133,7 +133,7 @@ fn save_prompt() -> (Game, TestDir) {
     assert_eq!(g.story.get(0xc0d8), 3);
     assert_eq!(g.cinema_frame(), 2);
     assert!(g.story.choice);
-    assert!(g.story.pages[0].contains("record"), "{:?}", g.story.pages);
+    assert!(g.story.pages[0].says("record"), "{:?}", g.story.pages);
     (g, dir)
 }
 
@@ -171,7 +171,38 @@ fn the_save_prompt_saves_on_yes_and_the_save_loads_into_the_field() {
 #[test]
 fn the_save_prompt_thanks_on_no() {
     let (mut g, _dir) = save_prompt();
+    let before = std::fs::read(&g.save_path).unwrap();
+    g.save_game();
+    assert!(std::fs::read(&g.save_path).unwrap() == before);
+
     let text = finish(&mut g, 120);
     assert!(text.starts_with("Thank you!"), "{text}");
     assert!(!g.audio_events.contains(&AudioEvent::Sound(0x59)));
+    g.save_game();
+    assert!(std::fs::read(&g.save_path).unwrap() == before);
+}
+
+#[test]
+fn the_save_prompt_reports_a_write_failure_and_can_retry() {
+    let (mut g, dir) = save_prompt();
+    g.save_path = dir.0.join("blocked-save");
+    std::fs::create_dir(&g.save_path).unwrap();
+
+    g.story.set(0xf502, 200);
+    g.handle_key(13);
+    g.tick_story();
+    assert_eq!(g.story.get(0xc0d8), 5);
+    assert!(g.story.pages[0].starts_with("Could not save."));
+
+    std::fs::remove_dir(&g.save_path).unwrap();
+    g.story.set(0xf502, 200);
+    g.handle_key(13);
+    g.tick_story();
+    assert_eq!(g.story.get(0xc0d8), 2);
+    g.handle_key(13);
+    g.tick_story();
+    assert_eq!(g.story.get(0xc0d8), 3);
+
+    assert!(finish(&mut g, 13).starts_with("Saved!"));
+    assert_eq!(resume(&g).scene, Scene::Farm);
 }

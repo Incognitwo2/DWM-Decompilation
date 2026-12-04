@@ -12,22 +12,29 @@ fn battle_game() -> (Game, TestDir) {
 
 #[test]
 fn rom_tables_decode_the_battle_and_result_pages() {
-    assert_eq!(BATTLE_TEXT[0x22], "{0} attacks!");
-    assert_eq!(BATTLE_TEXT[0x82], "{0} takes {1} damage pts!");
-    assert_eq!(BATTLE_TEXT_1[0x17], "Not enough MP!");
-    assert_eq!(RESULT_TEXT[0x0d], "{hero} receives {0} Exp pts!");
-    assert_eq!(battle::loose_result(0x97), "{hero}'s side is wiped out!");
+    use dwm_port::message::plain;
+    assert_eq!(BATTLE_TEXT[0x22], "\u{3}{0}\nattacks!");
+    assert_eq!(plain(BATTLE_TEXT[0x82]), "{0} takes {1} damage pts!");
+    assert_eq!(plain(BATTLE_TEXT_1[0x17]), "Not enough MP!");
+    assert_eq!(plain(RESULT_TEXT[0x0d]), "{hero} receives {0} Exp pts!");
+    assert_eq!(
+        plain(battle::loose_result(0x97)),
+        "{hero}'s side is wiped out!"
+    );
     // `$FF` opens a turn without a line.
     assert!(battle::announcement(0xa3, "A", "B", "C").is_empty());
     assert_eq!(
-        battle::announcement(0x3c, "GOLEM", "", "SLIME"),
-        " GOLEM CHARGES AT SLIME!"
+        said(&battle::announcement(0x3c, "GOLEM", "", "SLIME")),
+        "GOLEM CHARGES AT SLIME!"
     );
     assert_eq!(
-        battle::damage_line("SLIME", 0, true),
-        " MISSED SLIME! NO DAMAGE!"
+        said(&battle::damage_line("SLIME", 0, true)),
+        "MISSED SLIME! NO DAMAGE!"
     );
-    assert_eq!(battle::knockout_line("SLIME", true), " SLIME COLLAPSES!");
+    assert_eq!(
+        said(&battle::knockout_line("SLIME", true)),
+        "SLIME COLLAPSES!"
+    );
 }
 
 #[test]
@@ -39,14 +46,14 @@ fn a_fight_uses_the_rom_attack_damage_and_victory_lines() {
     g.rng = Rng::seeded(1);
     g.menu_choice = 0;
     g.choose_battle();
-    let text = &g.battle_message;
+    let text = &said(&g.battle_message);
     let hero = upper(g.party[0].display_name());
     assert!(text.starts_with(&format!("{hero} ATTACKS!")), "{text}");
-    assert!(text.contains("DAMAGE PTS!"), "{text}");
-    assert!(text.contains("IS OUT OF HP AND FAINTS!"), "{text}");
-    assert!(text.contains("KNOCKS OUT SLIME!"), "{text}");
+    assert!(text.says("DAMAGE PTS!"), "{text}");
+    assert!(text.says("IS OUT OF HP AND FAINTS!"), "{text}");
+    assert!(text.says("KNOCKS OUT SLIME!"), "{text}");
     // `$50:$6172`: a lone member gets `$23`, which ends with a full stop.
-    assert!(text.contains("RECEIVES 2 EXP PTS."), "{text}");
+    assert!(text.says("RECEIVES 2 EXP PTS."), "{text}");
 }
 
 #[test]
@@ -55,7 +62,7 @@ fn escape_and_skill_shortage_use_rom_lines() {
     g.menu_choice = 3;
     g.choose_battle();
     assert!(
-        g.battle_message.contains("TRIES TO ESCAPE!"),
+        g.battle_message.says("TRIES TO ESCAPE!"),
         "{}",
         g.battle_message
     );
@@ -63,12 +70,12 @@ fn escape_and_skill_shortage_use_rom_lines() {
     g.boss_encounter = true;
     g.menu_choice = 3;
     g.choose_battle();
-    assert_eq!(g.battle_message, "CAN'T RUN FROM THIS BATTLE!");
+    assert_eq!(said(&g.battle_message), "CAN'T RUN FROM THIS BATTLE!");
     let (mut g, _dir) = battle_game();
     g.party[0].mp = 0;
     g.use_skill(skill("Blaze"), 0, false);
     assert!(
-        g.battle_message.ends_with("BUT NOT ENOUGH MP!"),
+        said(&g.battle_message).ends_with("BUT NOT ENOUGH MP!"),
         "{}",
         g.battle_message
     );
@@ -83,18 +90,15 @@ fn the_join_prompt_waits_for_yes_or_no() {
         .find(|&i| ENEMIES[i].joinability as u8 == 0 && ENEMIES[i].stats.hp > 0)
         .unwrap();
     g.try_post_battle_join(eid, &mut text);
-    assert!(text.contains("WANT TO TAKE"), "{text}");
+    assert!(text.says("WANT TO TAKE"), "{text}");
     g.battle_message = text.trim().to_string();
     g.scene = Scene::Message;
     g.return_scene = Scene::Dungeon;
-    g.sync_message_page();
-    while (g.message_page + 1) * 3 < g.message_lines().len() {
-        g.handle_key(13);
-    }
+    to_last_page(&mut g);
     assert!(g.pending_join.is_some(), "paging is not an answer");
     g.handle_key(b'x'.into());
     assert!(
-        g.battle_message.contains("LOOKS SAD AND LEAVES"),
+        g.battle_message.says("LOOKS SAD AND LEAVES"),
         "{}",
         g.battle_message
     );
@@ -104,18 +108,20 @@ fn the_join_prompt_waits_for_yes_or_no() {
 
     let mut text = String::new();
     g.try_post_battle_join(eid, &mut text);
-    assert!(g.answer_join(true).contains("PLEASE NAME"));
-    assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
-    assert!(g.answer_join(false).contains("HEADS TO THE FARM"));
+    assert!(g.answer_join(true).says("PLEASE NAME"));
+    assert!(g.answer_join(true).says("WITH YOU ON YOUR QUEST"));
+    assert!(g.answer_join(false).says("HEADS TO THE FARM"));
     assert_eq!((g.party.len(), g.reserve.len()), (1, 1));
 }
 
 /// Pages to the end of the current message, then presses `key`.
+/// A naming screen it opens keeps its offered name.
 fn answer(g: &mut Game, key: i32) {
-    while (g.message_page + 1) * 3 < g.message_lines().len() {
-        g.handle_key(13);
-    }
+    to_last_page(g);
     g.handle_key(key);
+    if g.naming.is_some() {
+        accept_name(g);
+    }
 }
 
 fn open_join(g: &mut Game, eid: usize) {
@@ -125,9 +131,7 @@ fn open_join(g: &mut Game, eid: usize) {
     g.scene = Scene::Message;
     g.return_scene = Scene::Dungeon;
     g.message_page = 0;
-    while (g.message_page + 1) * 3 < g.message_lines().len() {
-        g.handle_key(13);
-    }
+    to_last_page(g);
 }
 
 fn tier0() -> usize {
@@ -141,19 +145,17 @@ fn a_new_monster_is_named_with_up_to_four_letters() {
     let (mut g, _dir) = battle_game();
     open_join(&mut g, tier0());
     answer(&mut g, 13);
-    assert!(
-        g.battle_message.contains("PLEASE NAME"),
-        "{}",
-        g.battle_message
-    );
-    for key in b"bobby" {
-        g.handle_key((*key).into());
-    }
+    assert!(g.battle_message.says("PLEASE NAME"), "{}", g.battle_message);
+    // A opens the naming screen (`$09:$6120`), which holds four letters.
+    g.handle_key(13);
+    type_name(&mut g, "BOBBY");
+    let n = g.naming.as_ref().unwrap();
+    assert_eq!((n.text(), n.code()), ("BOBB".into(), dwm_port::naming::END));
     g.handle_key(8);
-    g.handle_key(b'o'.into());
-    answer(&mut g, 13);
+    press_letter(&mut g, 'O');
+    accept_name(&mut g);
     assert!(
-        g.battle_message.contains("WANT TO TAKE BOBO WITH YOU"),
+        g.battle_message.says("WANT TO TAKE BOBO WITH YOU"),
         "{}",
         g.battle_message
     );
@@ -175,35 +177,34 @@ fn a_full_roster_releases_a_monster_first() {
     open_join(&mut g, tier0());
     answer(&mut g, 13);
     assert!(
-        g.battle_message
-            .starts_with("CANNOT TAKE ANY MORE MONSTERS"),
+        said(&g.battle_message).starts_with("CANNOT TAKE ANY MORE MONSTERS"),
         "{}",
         g.battle_message
     );
     answer(&mut g, 13);
-    assert!(g.battle_message.contains("CHOOSE A MONSTER TO RELEASE"));
+    assert!(g.battle_message.says("CHOOSE A MONSTER TO RELEASE"));
     // `$51:$624C`: the lone party member cannot be released.
     answer(&mut g, 13);
     assert!(
-        g.battle_message.contains("NO MONSTERS LEFT IN YOUR PARTY"),
+        g.battle_message.says("NO MONSTERS LEFT IN YOUR PARTY"),
         "{}",
         g.battle_message
     );
     assert_eq!(g.reserve.len(), 19);
     // B returns to the question, which leads back to the list.
     answer(&mut g, 27);
-    assert!(g.battle_message.starts_with("CANNOT TAKE"));
+    assert!(said(&g.battle_message).starts_with("CANNOT TAKE"));
     answer(&mut g, 13);
     for _ in 0..6 {
         g.handle_key(dwm_port::input::DOWN);
     }
     answer(&mut g, 13);
     assert!(
-        g.battle_message.contains("RETURNS GONE TO THE WILD"),
+        g.battle_message.says("RETURNS GONE TO THE WILD"),
         "{}",
         g.battle_message
     );
-    assert!(g.battle_message.contains("PLEASE NAME"));
+    assert!(g.battle_message.says("PLEASE NAME"));
     assert!(g.reserve.iter().all(|m| m.nickname != "GONE"));
     answer(&mut g, 13);
     answer(&mut g, 13);
@@ -221,18 +222,18 @@ fn a_full_party_swaps_a_member_to_the_farm() {
     answer(&mut g, 13);
     answer(&mut g, 13);
     assert!(
-        g.battle_message.contains("CHOOSE A MONSTER BACK TO FARM"),
+        g.battle_message.says("CHOOSE A MONSTER BACK TO FARM"),
         "{}",
         g.battle_message
     );
     // B asks the quest question again.
     answer(&mut g, 27);
-    assert!(g.battle_message.contains("WITH YOU ON YOUR QUEST"));
+    assert!(g.battle_message.says("WITH YOU ON YOUR QUEST"));
     answer(&mut g, 13);
     g.handle_key(dwm_port::input::DOWN);
     answer(&mut g, 13);
     assert!(
-        g.battle_message.contains("MID HEADS TO THE FARM"),
+        g.battle_message.says("MID HEADS TO THE FARM"),
         "{}",
         g.battle_message
     );
@@ -280,15 +281,12 @@ fn encounters_open_with_the_rom_line_and_surprise_rolls() {
         g.party[0].hp = g.party[0].stats.hp;
         g.rng = Rng::seeded(seed);
         g.start_gate_encounter();
-        let text = g.battle_message.clone();
+        let text = said(&g.battle_message);
         assert!(!text.is_empty());
         match g.first_round {
             0 => {
                 spotted = true;
-                assert!(
-                    text.contains("SPOTTED") || text.contains("OFF-GUARD"),
-                    "{text}"
-                );
+                assert!(text.says("SPOTTED") || text.says("OFF-GUARD"), "{text}");
                 // The party's opening round runs without the opponents.
                 g.scene = Scene::Battle;
                 g.enemy_hp = 999;
@@ -302,17 +300,14 @@ fn encounters_open_with_the_rom_line_and_surprise_rolls() {
                 assert_eq!(g.party[0].hp, hp);
                 assert_eq!(g.first_round, 2);
             }
-            2 if text.contains("SUDDENLY")
-                || text.contains("SURPRISE")
-                || text.contains("AMBUSH") =>
-            {
+            2 if text.says("SUDDENLY") || text.says("SURPRISE") || text.says("AMBUSH") => {
                 ambushed = true;
                 // The ambush round already ran with the opponents alone.
                 assert!(g.last_round_order.iter().all(|&a| a >= 4), "{text}");
             }
             _ => {
                 plain = true;
-                assert!(text.starts_with("LOOK OUT!"), "{text}");
+                assert!(said(&text).starts_with("LOOK OUT!"), "{text}");
             }
         }
         if spotted && ambushed && plain {
@@ -331,14 +326,14 @@ fn battle_items_use_the_hero_announcement_and_spell_lines() {
     g.use_field_item(0, 0);
     let name = upper(g.party[0].display_name());
     assert_eq!(
-        g.battle_message,
+        said(&g.battle_message),
         format!("TERRY USES HERB! {name}'S WOUND HEALS!")
     );
     g.return_scene = Scene::Battle;
     let slot = g.bag.iter().position(|&i| i == 7).unwrap();
     g.use_field_item(slot, 0);
     assert_eq!(
-        g.battle_message,
+        said(&g.battle_message),
         "TERRY USES ANTIDOTE! BUT NOTHING HAPPENS!"
     );
 }
@@ -365,7 +360,7 @@ fn confused_strikes_on_a_fainted_target_pick_a_random_living_one() {
         let Some(text) = g.turn_start(Who::Party(0), &name, Who::Enemy(0)) else {
             continue;
         };
-        if !text.contains("ATTACKS!") {
+        if !text.says("ATTACKS!") {
             continue;
         }
         for (slot, seen) in hit.iter_mut().enumerate() {
@@ -405,13 +400,13 @@ fn a_pending_join_and_first_strike_survive_saves() {
     g.resolving_round = false;
     open_join(&mut g, tier0());
     answer(&mut g, 13);
-    g.handle_key(b'a'.into());
+    g.pending_join.as_mut().unwrap().monster.nickname = "A".into();
     g.party[0].nickname = "LEAD".into();
     g.save_game();
     let mut loaded = resume(&g);
     assert_eq!(loaded.scene, Scene::Message);
     assert!(
-        loaded.battle_message.contains("PLEASE NAME"),
+        loaded.battle_message.says("PLEASE NAME"),
         "{}",
         loaded.battle_message
     );
@@ -425,8 +420,11 @@ fn a_pending_join_and_first_strike_survive_saves() {
         join.monster.stats,
         g.pending_join.as_ref().unwrap().monster.stats
     );
-    loaded.handle_key(b'b'.into());
-    answer(&mut loaded, 13);
+    // The naming screen opens on the saved name.
+    loaded.handle_key(13);
+    loaded.tick_naming();
+    press_letter(&mut loaded, 'B');
+    accept_name(&mut loaded);
     answer(&mut loaded, 13);
     assert_eq!(loaded.party[1].nickname, "AB");
 
@@ -460,7 +458,7 @@ fn farm_monsters_level_up_silently_without_new_skills() {
     assert_eq!(party.level, farm.level);
     assert_eq!(party.stats, farm.stats);
     assert!(
-        text.contains("INCREASES TO LV") || text.contains("increases to LV"),
+        text.says("INCREASES TO LV") || text.says("increases to LV"),
         "{text}"
     );
 }
@@ -479,10 +477,10 @@ fn feeding_a_gang_uses_the_gang_lines() {
     g.bag = vec![19, 22];
     g.return_scene = Scene::Battle;
     g.use_field_item(0, 4);
-    let text = g.battle_message.clone();
-    assert!(text.contains("GIVES BEEFJERKY TO THE"), "{text}");
+    let text = said(&g.battle_message);
+    assert!(text.says("GIVES BEEFJERKY TO THE"), "{text}");
     assert!(
-        text.contains("GANG EATS THE TREAT! THEY START TO LIKE TERRY!"),
+        text.says("GANG EATS THE TREAT! THEY START TO LIKE TERRY!"),
         "{text}"
     );
     g.scene = Scene::Battle;
@@ -490,7 +488,7 @@ fn feeding_a_gang_uses_the_gang_lines() {
     g.use_field_item(0, 4);
     assert!(
         g.battle_message
-            .contains("GANG NIBBLES THE TREAT! THEY FROWN AT TERRY!"),
+            .says("GANG NIBBLES THE TREAT! THEY FROWN AT TERRY!"),
         "{}",
         g.battle_message
     );
@@ -500,12 +498,12 @@ fn feeding_a_gang_uses_the_gang_lines() {
     g.return_scene = Scene::Battle;
     g.use_field_item(0, 4);
     assert!(
-        g.battle_message.contains("TO THE MONSTERS!"),
+        g.battle_message.says("TO THE MONSTERS!"),
         "{}",
         g.battle_message
     );
     assert!(
-        g.battle_message.contains("THE MONSTERS START EATING"),
+        g.battle_message.says("THE MONSTERS START EATING"),
         "{}",
         g.battle_message
     );
@@ -531,14 +529,14 @@ fn staffs_strike_through_the_spell_ladder() {
     // Once woken it attacks under COMMAND, never the third opponent.
     g.party[0].tactic = dwm_port::combat_rules::TACTIC_COMMAND as u8;
     g.use_field_item(0, 0);
-    let text = g.battle_message.clone();
+    let text = said(&g.battle_message);
     assert!(
-        text.contains("USES BOLTSTAFF! THE BOLT BURSTS OUT OF THE STAFF!"),
+        text.says("USES BOLTSTAFF! THE BOLT BURSTS OUT OF THE STAFF!"),
         "{text}"
     );
     // The hero's item turn comes first (key `$0200`); turns end with a space.
-    let staff = &text[text.find("USES BOLTSTAFF").unwrap()..];
-    let staff = &staff[..staff.find("  ").unwrap_or(staff.len())];
+    let staff = &text[said(&text).find("USES BOLTSTAFF").unwrap()..];
+    let staff = &staff[..staff.find(" ATTACKS!").unwrap_or(staff.len())];
     assert_eq!(staff.matches("TAKES").count(), 3, "{text}");
     let hurt: Vec<i32> = (0..3)
         .map(|slot| {
@@ -573,13 +571,10 @@ fn staffs_strike_through_the_spell_ladder() {
     g.scene = Scene::Battle;
     g.return_scene = Scene::Battle;
     g.use_field_item(mist, 0);
-    let text = g.battle_message.clone();
+    let text = said(&g.battle_message);
+    assert!(text.says("A MYSTERIOUS MIST COVERS EVERYTHING"), "{text}");
     assert!(
-        text.contains("A MYSTERIOUS MIST COVERS EVERYTHING"),
-        "{text}"
-    );
-    assert!(
-        text.contains("SPELLS ARE ALL SUSPENDED") || text.contains("HAS NO EFFECT ON"),
+        text.says("SPELLS ARE ALL SUSPENDED") || text.says("HAS NO EFFECT ON"),
         "{text}"
     );
 }
@@ -663,7 +658,7 @@ fn easy_dodge_blocks_strikes_and_a_counter_knockout_still_lands() {
     let mut text = String::new();
     g.party[0].hp = 500;
     g.enemy_turn(&mut text, false, Some(Some(0x3a)));
-    assert!(text.contains("EASILY DODGES"), "{text}");
+    assert!(text.says("EASILY DODGES"), "{text}");
     assert_eq!(g.party[0].hp, 500);
 
     // `$52:$7D22`: a counter that fells the attacker shows `$E4`; the strike lands.
@@ -676,10 +671,11 @@ fn easy_dodge_blocks_strikes_and_a_counter_knockout_still_lands() {
         g.rng = Rng::seeded(seed);
         let mut text = String::new();
         g.enemy_turn(&mut text, false, Some(Some(0x3a)));
-        if g.enemy_hp == 0 && text.contains("IS KNOCKED OUT") {
-            let after = &text[text.find("IS KNOCKED OUT").unwrap()..];
+        if g.enemy_hp == 0 && text.says("IS KNOCKED OUT") {
+            let text = said(&text);
+            let after = &text[said(&text).find("IS KNOCKED OUT").unwrap()..];
             assert!(
-                after.contains("DAMAGE PTS") || after.contains("NO DAMAGE"),
+                after.says("DAMAGE PTS") || after.says("NO DAMAGE"),
                 "{text}"
             );
             seen = true;
@@ -793,12 +789,12 @@ fn wild_monsters_ignore_orders_and_wildness_is_kept() {
             target: 0,
         });
         assert!(
-            g.battle_message.contains("IS NOT LISTENING TO YOU"),
+            g.battle_message.says("IS NOT LISTENING TO YOU"),
             "{}",
             g.battle_message
         );
-        assert!(g.battle_message.contains(expect), "{}", g.battle_message);
-        assert!(!g.battle_message.contains("BLAZE"), "{}", g.battle_message);
+        assert!(g.battle_message.says(expect), "{}", g.battle_message);
+        assert!(!g.battle_message.says("BLAZE"), "{}", g.battle_message);
     }
 
     // `$6F13`: the menu leaves `$DD72` = `$81` (`$50:$48BB`/`$4EB2`), so
@@ -819,15 +815,11 @@ fn wild_monsters_ignore_orders_and_wildness_is_kept() {
     };
     g.resolve_battle_round();
     assert!(
-        g.battle_message.contains("IS NOT LISTENING TO YOU"),
+        g.battle_message.says("IS NOT LISTENING TO YOU"),
         "{}",
         g.battle_message
     );
-    assert!(
-        g.battle_message.contains("DAYDREAMING"),
-        "{}",
-        g.battle_message
-    );
+    assert!(g.battle_message.says("DAYDREAMING"), "{}", g.battle_message);
 
     // A tame monster always obeys, and WLD survives a save.
     let (mut g, _dir) = battle_game();
@@ -850,4 +842,113 @@ fn wild_monsters_ignore_orders_and_wildness_is_kept() {
     let mut loaded = Game::default();
     loaded.decode_save(&old).unwrap();
     assert_eq!(loaded.party[0].wild, 0);
+}
+
+#[test]
+#[ignore = "Requires SDL video; make check uses the dummy driver"]
+fn closing_pages_stay_on_the_battle_screen() {
+    use dwm_port::{platform::Platform, render};
+    let (mut g, _dir) = battle_game();
+    g.enemy_hp = 0;
+    let mut text = String::new();
+    g.complete_win(&mut text);
+    assert_eq!(g.scene, Scene::Message);
+    assert_ne!(g.return_scene, Scene::Battle);
+    let mut p = Platform::new().unwrap();
+    render::draw(&mut g, &mut p);
+    let closing = p.pixels().unwrap();
+    // The same pages drawn over the battle, as before the last foe fell.
+    let field = g.return_scene;
+    g.return_scene = Scene::Battle;
+    render::draw(&mut g, &mut p);
+    let battle = p.pixels().unwrap();
+    g.return_scene = field;
+    assert_eq!(
+        &closing[..640 * 384 * 4],
+        &battle[..640 * 384 * 4],
+        "the field must not show until the closing pages are read"
+    );
+}
+
+#[test]
+fn mixed_groups_of_three_get_a_second_encounter_line() {
+    use dwm_port::message::{HOLD_STATE, message_pages};
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    // Three enemy rows of different species.
+    let mut rows: Vec<usize> = vec![];
+    for (id, enemy) in ENEMIES.iter().enumerate().skip(1) {
+        if rows
+            .iter()
+            .all(|&r| ENEMIES[r].species_id != enemy.species_id)
+        {
+            rows.push(id);
+        }
+        if rows.len() == 3 {
+            break;
+        }
+    }
+    let name = |row: usize| species(ENEMIES[row].species_id).name.to_uppercase();
+    let (x, y, z) = (rows[0], rows[1], rows[2]);
+    // `$50:$69C4`/`$6A26` on the cartridge (tools/battle_rng_trace.py):
+    // class 3 prints `$01` then `$00`, class 4 `$00` then `$01`, class 5
+    // `$02` then `$00`, the second line after a 5-frame hold.
+    for (group, first, second) in [
+        (
+            [x, x, y],
+            format!("GANG OF {}", name(x)),
+            format!("{} MONSTER", name(y)),
+        ),
+        (
+            [x, y, y],
+            format!("{} MONSTER", name(x)),
+            format!("GANG OF {}", name(y)),
+        ),
+        (
+            [x, y, z],
+            format!("{} AND {}", name(x), name(y)),
+            format!("{} MONSTER", name(z)),
+        ),
+    ] {
+        g.start_formation(&group);
+        let text = g.encounter_lines();
+        let pages = message_pages(&text);
+        let at = text.find(HOLD_STATE).expect("a held second line");
+        assert!(said(&text[..at]).contains(&first), "{text:?}");
+        assert!(said(&text[at..]).contains(&second), "{text:?}");
+        assert!(pages.iter().any(|p| p.hold == Some(HOLD_STATE)));
+    }
+    // Groups of one kind, or of two, get one line.
+    for group in [&[x][..], &[x, y], &[x, x, x]] {
+        g.start_formation(group);
+        assert!(!g.encounter_lines().contains(HOLD_STATE));
+    }
+}
+
+#[test]
+fn a_surprise_line_replaces_the_last_encounter_line() {
+    let (mut g, _dir) = new_game();
+    g.enter_dungeon();
+    let (mut spotted, mut ambushed) = (false, false);
+    for seed in 0..20000 {
+        g.start_formation(&[1]);
+        g.party[0].hp = g.party[0].stats.hp;
+        g.rng = Rng::seeded(seed);
+        g.open_encounter(true);
+        let text = said(&g.battle_message);
+        // `$5FAE` prints it the frame after the line starts, and `$05B6`
+        // restarts the window (tools/battle_rng_trace.py).
+        if text.contains("SPOTTED") || text.contains("OFF-GUARD") {
+            spotted = true;
+            assert!(!text.contains("LOOK OUT"), "{text}");
+        }
+        if text.contains("SUDDENLY") || text.contains("SURPRISE") || text.contains("AMBUSH") {
+            ambushed = true;
+            assert!(!text.contains("LOOK OUT"), "{text}");
+        }
+        if spotted && ambushed {
+            break;
+        }
+    }
+    assert!(spotted && ambushed);
 }

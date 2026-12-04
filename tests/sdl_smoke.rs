@@ -169,6 +169,13 @@ fn all_screens_render_and_native_resources_can_be_recreated() {
         empty.iter().zip(text).filter(|(a, b)| **a != *b).count() > 100,
         "FreeType glyphs were not drawn"
     );
+    platform.fill(0, 0, 160, 144, Color(255, 255, 255));
+    platform.text(5, 15, "A?B", Color(0, 0, 0));
+    let replacement_text = platform.pixels().unwrap();
+    platform.fill(0, 0, 160, 144, Color(255, 255, 255));
+    platform.text(5, 15, "A😀B", Color(0, 0, 0));
+    assert!(platform.pixels().unwrap() == replacement_text);
+    assert_eq!(platform.text_width("A😀B"), platform.text_width("A?B"));
     drop(platform);
     let mut recreated = Platform::new().unwrap();
     while recreated.poll_event().is_some() {}

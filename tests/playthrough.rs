@@ -117,8 +117,8 @@ fn flags(g: &Game) -> Vec<u16> {
 struct Journal {
     seen: Vec<u16>,
     chapters: Vec<(&'static str, Vec<u16>, Vec<u16>)>,
-    /// Monsters owned (party + farm, by name) and the bag at each checkpoint.
-    holdings: Vec<(Vec<String>, Vec<usize>)>,
+    /// Species owned (party + farm) and the bag at each checkpoint.
+    holdings: Vec<(Vec<&'static str>, Vec<usize>)>,
 }
 impl Journal {
     fn check(&mut self, g: &mut Game, chapter: &'static str) {
@@ -133,6 +133,7 @@ impl Journal {
         let loaded = resume(g);
         assert_eq!(loaded.story.encode(), g.story.encode(), "{chapter}: save");
         assert_eq!(loaded.party, g.party, "{chapter}: party after load");
+        assert_eq!(loaded.reserve, g.reserve, "{chapter}: reserve after load");
         assert_eq!(loaded.bag, g.bag, "{chapter}: bag after load");
         *g = loaded;
         let now = flags(g);
@@ -149,14 +150,14 @@ impl Journal {
             .collect();
         self.seen = now;
         self.chapters.push((chapter, added, cleared));
-        let mut names: Vec<String> = g
+        let mut roster: Vec<_> = g
             .party
             .iter()
             .chain(&g.reserve)
-            .map(|m| m.display_name().to_string())
+            .map(|m| species(m.species).name)
             .collect();
-        names.sort();
-        self.holdings.push((names, g.bag.clone()));
+        roster.sort_unstable();
+        self.holdings.push((roster, g.bag.clone()));
     }
 }
 
@@ -283,18 +284,15 @@ fn a_new_game_plays_through_every_chapter_to_the_credits() {
         .map(|(c, a, d)| (*c, a.as_slice(), d.as_slice()))
         .collect();
     assert_eq!(got, EXPECTED);
-    // Hale joins after the first gate, BattleRex after Anger and Durran
-    // after Reflection; the opening's two Herbs stay in the bag (no class
-    // prize is an item).
-    let owned = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
-    let expected: Vec<Vec<String>> = (0..14)
+    // Track story recruits by species. The opening's two Herbs stay in the bag.
+    let expected: Vec<&[&str]> = (0..14)
         .map(|i| match i {
-            0..=4 => owned(&["Hale", "Slib"]),
-            5..=9 => owned(&["BattleRex", "Hale", "Slib"]),
-            _ => owned(&["BattleRex", "Durran", "Hale", "Slib"]),
+            0..=4 => &["Healer", "Slime"][..],
+            5..=9 => &["BattleRex", "Healer", "Slime"],
+            _ => &["BattleRex", "Durran", "Healer", "Slime"],
         })
         .collect();
-    let got: Vec<_> = j.holdings.iter().map(|h| h.0.clone()).collect();
+    let got: Vec<_> = j.holdings.iter().map(|h| h.0.as_slice()).collect();
     assert_eq!(got, expected);
     assert!(j.holdings.iter().all(|h| h.1 == [1, 1]));
 }

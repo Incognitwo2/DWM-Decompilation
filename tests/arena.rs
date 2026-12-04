@@ -164,7 +164,7 @@ fn give_up_keeps_gold_and_items_and_returns_to_reception() {
     g.handle_key(dwm_port::input::UP);
     g.handle_key(13);
     assert!(
-        g.battle_message.ends_with("S GIVES UP THE BATTLE!"),
+        said(&g.battle_message).ends_with("S GIVES UP THE BATTLE!"),
         "{}",
         g.battle_message
     );
@@ -854,7 +854,7 @@ fn arena_matches_refuse_items_and_plan_has_no_orders() {
     g.menu_choice = 2;
     g.handle_key(13);
     assert_eq!(g.scene, Scene::Message);
-    assert_eq!(g.battle_message, "CAN'T USE ITEMS IN THIS BATTLE!");
+    assert_eq!(said(&g.battle_message), "CAN'T USE ITEMS IN THIS BATTLE!");
     dismiss(&mut g);
     assert_eq!(g.scene, Scene::Battle);
     // Outside the arena hall RUN is refused with `$F5`.
@@ -862,7 +862,7 @@ fn arena_matches_refuse_items_and_plan_has_no_orders() {
     g.menu_choice = 3;
     g.handle_key(13);
     assert_eq!(g.give_up, None);
-    assert_eq!(g.battle_message, "CAN'T RUN FROM THIS BATTLE!");
+    assert_eq!(said(&g.battle_message), "CAN'T RUN FROM THIS BATTLE!");
     dismiss(&mut g);
     // PLAN's last row (NO SP SK, `$4550`) is stored as a tactic (`$5C2F`).
     g.menu_choice = 1;

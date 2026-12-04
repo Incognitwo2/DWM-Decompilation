@@ -118,8 +118,8 @@ fn rounds_announce_tendencies_and_victory_grows_evasion() {
             target: 0,
         });
         assert_eq!(g.acting_flags, 0);
-        if g.battle_message.contains("ATTACKS WITH FULL FORCE!")
-            || g.battle_message.contains("SHOUTS A BATTLE CRY!")
+        if g.battle_message.says("ATTACKS WITH FULL FORCE!")
+            || g.battle_message.says("SHOUTS A BATTLE CRY!")
         {
             announced = true;
             break;

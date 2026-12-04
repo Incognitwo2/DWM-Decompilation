@@ -263,9 +263,11 @@ fn field_recovery_targets_and_pagination_preserve_encounter_state() {
     while g.scene == Scene::Message {
         g.handle_key(13);
         presses += 1;
-        assert!(presses < 10);
+        assert!(presses < 40);
     }
-    assert_eq!(presses, 6);
+    // 17 lines make nine two-line pages; a press types each page out and
+    // the next moves on.
+    assert_eq!(presses, 18);
     assert_eq!(g.encounter_counter, 333);
     g.battle_message = "日本語の文字列 ".repeat(30);
     assert!(!g.message_lines().is_empty());
@@ -384,9 +386,9 @@ fn farm_storage_full_roster_and_boss_join() {
     g.complete_win(&mut result);
     // Declining the quest sends the newcomer to the farm (results `$16`).
     assert!(g.pending_join.is_some(), "{result}");
-    assert!(g.answer_join(true).contains("PLEASE NAME"));
-    assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
-    assert!(g.answer_join(false).contains("HEADS TO THE FARM"));
+    assert!(g.answer_join(true).says("PLEASE NAME"));
+    assert!(g.answer_join(true).says("WITH YOU ON YOUR QUEST"));
+    assert!(g.answer_join(false).says("HEADS TO THE FARM"));
     assert_eq!(g.reserve[0].species, ENEMIES[12].species_id);
     assert_eq!(g.return_scene, Scene::Farm);
 }
@@ -404,10 +406,10 @@ fn recruitment_history_and_creation_stats() {
     g.rng = Rng::seeded(1);
     g.enemy_hp = 0;
     g.complete_win(&mut result);
-    assert!(result.contains("GOT UP AND IS LOOKING AT US"), "{result}");
+    assert!(result.says("GOT UP AND IS LOOKING AT US"), "{result}");
     assert_eq!(g.party.len(), 1, "the monster waits for an answer");
-    assert!(g.answer_join(true).contains("PLEASE NAME"));
-    assert!(g.answer_join(true).contains("WITH YOU ON YOUR QUEST"));
+    assert!(g.answer_join(true).says("PLEASE NAME"));
+    assert!(g.answer_join(true).says("WITH YOU ON YOUR QUEST"));
     assert!(g.answer_join(true).is_empty());
     assert_eq!(g.party.len(), 2);
     g.party.pop();
@@ -420,6 +422,12 @@ fn recruitment_history_and_creation_stats() {
     loaded.start_battle(Some(3), false);
     assert_eq!(loaded.recruitment_score, 10);
     loaded.menu_choice = 2;
+    // `$50:$4FE9`: an empty bag shuts ITEM with page 0 `$F3`.
+    loaded.bag.clear();
+    loaded.choose_battle();
+    assert_eq!(loaded.scene, Scene::Message);
+    loaded.scene = Scene::Battle;
+    loaded.bag = vec![1];
     loaded.choose_battle();
     assert_eq!(loaded.scene, Scene::Inventory);
     let (mut reduced, mut variable) = (false, false);
@@ -458,8 +466,9 @@ fn feeding_uses_enemy_power_and_survives_save() {
     g.bag = vec![23, 19];
     g.handle_key(b'i'.into());
     g.handle_key(13);
-    // `$31`: the target menu starts on the opponent.
-    assert!(g.in_target_menu);
+    // `$31`: WHO starts on FOE; meat goes to the opponents without the
+    // list (`$50:$5244`).
+    assert_eq!(g.item_side, Some(1));
     g.handle_key(13);
     assert_eq!(g.recruitment_score, 410);
     assert_eq!(g.bag, vec![19]);
@@ -587,7 +596,7 @@ fn queued_rounds_resume_and_order_by_agility() {
     );
     // `$DB05` bit 1 (LureDance) shows `$14` (`$53:$45AE`).
     assert!(
-        resumed.battle_message.contains("CAN'T RESIST DANCING"),
+        resumed.battle_message.says("CAN'T RESIST DANCING"),
         "{}",
         resumed.battle_message
     );
@@ -692,7 +701,8 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
         g.party[0].mp = 999;
         g.use_skill(id, 0, false);
         // One `$82` (takes) or `$B6` (misses) line per pass.
-        let lines = |t: &str| t.matches(" DAMAGE PTS").count() + t.matches("MISSES!").count();
+        let lines =
+            |t: &str| said(t).matches(" DAMAGE PTS").count() + said(t).matches("MISSES!").count();
         assert_eq!(lines(&g.battle_message), passes, "{}", g.battle_message);
         assert_eq!(g.party[0].mp, 999 - SKILLS[id].mp_cost);
     }
@@ -701,7 +711,7 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
     g.enemy_battle_defense = 0;
     g.enemy_ailments = Ailments::from_legacy(1, 0);
     g.use_skill(0x51, 0, false);
-    assert_eq!(g.battle_message.matches(" DAMAGE PTS").count(), 1);
+    assert_eq!(said(&g.battle_message).matches(" DAMAGE PTS").count(), 1);
     assert_eq!(g.enemy_hp, 0);
     g.resolving_round = false;
     for id in [0x50, 0x51] {
@@ -718,8 +728,8 @@ fn physical_multi_hit_actions_charge_once_and_stop_early() {
         let mut result = String::new();
         g.enemy_turn(&mut result, false, Some(Some(id)));
         // `$83`/`$B7` per pass, then the wipe-out line (`$41:$50E4`).
-        assert_eq!(result.matches("DAMAGE").count(), 2, "{result}");
-        assert!(result.contains("WIPED OUT"), "{result}");
+        assert_eq!(said(&result).matches("DAMAGE").count(), 2, "{result}");
+        assert!(result.says("WIPED OUT"), "{result}");
     }
     assert!(battle_skill_supported(skill("SquallHit")));
     assert!(battle_skill_supported(skill("PsycheUp")));
@@ -895,12 +905,8 @@ fn keyboard_gate_to_boss_to_farm_loop() {
     }
     // The boss opens with its encounter line (`$00`), never a surprise.
     assert_eq!(g.scene, Scene::Message);
-    assert!(
-        g.battle_message.contains("LOOK OUT!"),
-        "{}",
-        g.battle_message
-    );
-    g.handle_key(13);
+    assert!(g.battle_message.says("LOOK OUT!"), "{}", g.battle_message);
+    dismiss(&mut g);
     assert_eq!(g.scene, Scene::Battle);
     assert!(g.boss_encounter);
     g.party[0].stats.attack = 999;
@@ -1023,8 +1029,14 @@ fn battle_hits_blink_foes_and_shake_party_before_text_advances() {
     }
     assert!(kinds.contains(&HitAnimation::Blink(0)), "{kinds:?}");
     assert_eq!(g.scene, Scene::Message);
-    g.tick_story();
-    assert!(g.battle_anim.busy());
+    // The blink starts once its damage line has typed (`$52:$7C76`).
+    let mut typing = 0;
+    while !g.battle_anim.busy() {
+        assert_eq!(g.scene, Scene::Message);
+        g.tick_story();
+        typing += 1;
+        assert!(typing < 200);
+    }
     let (message, page) = (g.battle_message.clone(), g.message_page);
     g.handle_key(13);
     assert_eq!(
@@ -1091,6 +1103,10 @@ fn dismiss_with_ticks(g: &mut Game) {
             return;
         }
         g.tick_story();
+        // Round text runs on by itself; a press on the menu would fight.
+        if g.scene != Scene::Message {
+            return;
+        }
         g.handle_key(13);
     }
     panic!("Message did not finish");

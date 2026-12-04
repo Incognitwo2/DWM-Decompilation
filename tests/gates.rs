@@ -360,7 +360,7 @@ fn wandering_masters_fight_and_settle_by_their_scripts() {
     let level_sum: i32 = g.party.iter().map(|m| m.level).sum();
     let base = MASTER_TEAM_BASES[((level_sum + 1) / 20).min(7) as usize];
     let intro = challenge_master(&mut g);
-    assert!(intro.contains("mercy"), "{intro}");
+    assert!(intro.says("mercy"), "{intro}");
     assert_eq!(g.opponent_count(), 3);
     for i in 0..3 {
         assert!((base..base + 16).contains(&g.opponent(i).id));
@@ -376,10 +376,7 @@ fn wandering_masters_fight_and_settle_by_their_scripts() {
     }
     assert!(g.party.len() == 1, "a master win offers no join");
     let after = run_gate_script(&mut g, |g| !g.story.active && g.scene == Scene::Dungeon);
-    assert!(
-        after.contains("training") && after.contains("WarpWing"),
-        "{after}"
-    );
+    assert!(after.says("training") && after.says("WarpWing"), "{after}");
     // Script 1 gives a WarpWing ($2A) and then event $54's random item.
     assert_eq!(g.bag.len(), bag + 2);
     assert!(
@@ -405,7 +402,7 @@ fn wandering_masters_fight_and_settle_by_their_scripts() {
     g.battle_message = result;
     assert_eq!(g.story.get(0xdb55), 1);
     let after = run_gate_script(&mut g, |g| !g.story.active && g.scene == Scene::Dungeon);
-    assert!(after.contains("taken away"), "{after}");
+    assert!(after.says("taken away"), "{after}");
     assert_eq!(g.gold(), 900);
     assert!(g.bag.is_empty() || g.bag.len() == 1 && g.bag[0] == 0x1d);
     assert_eq!(g.dungeon_depth, depth);
@@ -525,7 +522,7 @@ fn damage_floors_hurt_the_party_unless_step_guarded() {
     assert!(g.damage_floor_step(0x0e));
     assert_eq!(g.party[0].hp, 0);
     let name = upper(g.party[0].display_name());
-    assert_eq!(g.battle_message, format!("{name} faints."));
+    assert_eq!(said(&g.battle_message), format!("{name} FAINTS."));
     assert_eq!(g.return_scene, Scene::Dungeon);
     dismiss(&mut g);
     g.story.set(0xc968, 0);
@@ -537,7 +534,7 @@ fn damage_floors_hurt_the_party_unless_step_guarded() {
     }
     assert!(g.damage_floor_step(0x0e));
     assert!(
-        g.battle_message.ends_with("WIPED OUT!"),
+        said(&g.battle_message).ends_with("WIPED OUT!"),
         "{}",
         g.battle_message
     );
@@ -571,15 +568,13 @@ fn a_mimic_battle_rolls_the_wild_surprise_rounds() {
         assert_eq!(g.enemy_id, MIMIC_ENEMIES[0]);
         assert!(g.battle_message.starts_with(&MIMIC_TEXT.replace('\n', " ")));
         let text = g.battle_message.to_uppercase();
-        kinds.insert(
-            if text.contains("SUDDENLY") || text.contains("SURPRISE ATTACK") {
-                "ambush"
-            } else if g.first_round == 0 {
-                "first strike"
-            } else {
-                "plain"
-            },
-        );
+        kinds.insert(if text.says("SUDDENLY") || text.says("SURPRISE ATTACK") {
+            "ambush"
+        } else if g.first_round == 0 {
+            "first strike"
+        } else {
+            "plain"
+        });
     }
     assert_eq!(kinds, ["ambush", "first strike", "plain"].into());
 }
@@ -652,7 +647,7 @@ fn the_coliseum_fights_its_three_teams_in_turn() {
             break;
         }
     }
-    assert!(shown.contains("coliseum"), "{shown}");
+    assert!(shown.says("coliseum"), "{shown}");
     assert_ne!(g.scene, Scene::Farm, "{:?}", g.story.error);
     assert_eq!(g.opponent_count(), 3);
     let first = [word(&g, 0xda03), word(&g, 0xda05), word(&g, 0xda07)];
@@ -694,7 +689,7 @@ fn the_coliseum_fights_its_three_teams_in_turn() {
             break;
         }
     }
-    assert!(shown.contains("second"), "{shown}");
+    assert!(shown.says("second"), "{shown}");
     assert_eq!(g.opponent(0).id, second[0]);
     // Two more ends of battle finish the run (`D9CD` = 3).
     g.coliseum_battle_end(true);
@@ -937,6 +932,7 @@ fn story_battles_fade_through_white_on_the_way_in_and_out() {
     g.message_page = 0;
     g.scene = Scene::Message;
     g.return_scene = Scene::Farm;
+    to_last_page(&mut g);
     g.handle_key(13);
     assert_eq!(g.scene, Scene::Message);
     assert_eq!(g.story.get(0xc850), 4);

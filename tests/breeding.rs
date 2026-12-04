@@ -43,11 +43,11 @@ fn shrine() -> (Game, TestDir) {
 fn shrine_lays_an_egg_and_hatches_it_for_a_fee() {
     let (mut g, _dir) = shrine();
     let (a, b) = (g.party[0].clone(), g.party[1].clone());
-    assert!(text(&g).contains("What can I do for you?"));
+    assert!(text(&g).says("What can I do for you?"));
     pick(&mut g, 0); // BREED
-    assert!(text(&g).contains("pedigree"));
+    assert!(text(&g).says("pedigree"));
     pick(&mut g, 0);
-    assert!(text(&g).contains("breed with"));
+    assert!(text(&g).says("breed with"));
     pick(&mut g, 0); // the second entry is the mother once the father is hidden
     read(&mut g);
     assert_eq!(g.breed_phase, phase::RECORD);
@@ -83,20 +83,20 @@ fn shrine_lays_an_egg_and_hatches_it_for_a_fee() {
     );
     assert!(g.caught_species[result]);
     read(&mut g);
-    assert!(text(&g).contains("Costs"));
+    assert!(text(&g).says("Costs"));
     // Decline: "Then I'll send the egg to the farm!"
     answer(&mut g, false);
-    assert!(text(&g).contains("send the egg"));
+    assert!(text(&g).says("send the egg"));
     read(&mut g);
     g.breeding_key(true, false, 0);
     assert_eq!(g.breed_phase, phase::MENU);
     // Hatching it later needs (plus + 1) × 10 gold.
     g.set_gold(0);
     pick(&mut g, 1); // HATCH EGG
-    assert!(text(&g).contains("Which egg"));
+    assert!(text(&g).says("Which egg"));
     pick(&mut g, 0);
     answer(&mut g, true);
-    assert!(text(&g).contains("enough money"));
+    assert!(text(&g).says("enough money"));
     assert!(g.reserve.last().unwrap().egg);
     g.breeding_key(true, false, 0);
     let fee = breeding::hatch_fee(egg.plus);
@@ -106,7 +106,7 @@ fn shrine_lays_an_egg_and_hatches_it_for_a_fee() {
     answer(&mut g, true);
     assert_eq!(g.gold(), 7);
     read(&mut g);
-    assert!(text(&g).contains("Give it a name"));
+    assert!(text(&g).says("Give it a name"));
     assert_eq!(g.breed_phase, phase::NAME);
     for key in *b"moony" {
         g.handle_key(key.into());
@@ -114,18 +114,18 @@ fn shrine_lays_an_egg_and_hatches_it_for_a_fee() {
     g.handle_key(8);
     g.handle_key(b'x'.into());
     g.breeding_key(true, false, 0);
-    assert!(text(&g).contains("Take MOOX with you now?"));
+    assert!(text(&g).says("Take MOOX with you now?"));
     let born = g.reserve.last().unwrap();
     assert!(!born.egg);
     assert_eq!(born.nickname, "MOOX");
     assert!(born.learned_skills.iter().all(|&s| s == 255 || s < 218));
     // Keep it at the farm, then leave the shrine.
     answer(&mut g, false);
-    assert!(text(&g).contains("to the farm"));
+    assert!(text(&g).says("to the farm"));
     g.breeding_key(true, false, 0);
     g.breeding_key(false, true, 0);
     assert_eq!(g.scene, Scene::Message);
-    assert!(g.battle_message.contains("ultimate monsters"));
+    assert!(g.battle_message.says("ultimate monsters"));
 }
 
 #[test]
@@ -135,21 +135,21 @@ fn shrine_checks_age_gender_and_the_party() {
     pick(&mut g, 0);
     pick(&mut g, 1);
     assert_eq!(g.breed_phase, phase::NOTICE);
-    assert!(text(&g).contains("not old enough"));
+    assert!(text(&g).says("not old enough"));
     g.breeding_key(true, false, 0);
     assert_eq!(g.breed_phase, phase::PICK_FIRST);
     g.party[1].level = 10;
     g.party[1].female = false;
     pick(&mut g, 0);
     pick(&mut g, 0);
-    assert!(text(&g).contains("same gender"));
+    assert!(text(&g).says("same gender"));
     g.breeding_key(true, false, 0);
     assert_eq!(g.breed_phase, phase::PICK_SECOND);
     // With only the two parents travelling, the party would be empty.
     g.party[1].female = true;
     g.party.truncate(2);
     pick(&mut g, 0);
-    assert!(text(&g).contains("no monsters left"));
+    assert!(text(&g).says("no monsters left"));
     // A farm monster can be bred instead.
     g.breeding_key(true, false, 0);
     g.breeding_key(false, true, 0);
@@ -184,7 +184,7 @@ fn hatched_monster_joins_or_swaps_into_a_full_party() {
     assert_eq!(g.breed_phase, phase::SEND_WHICH);
     let leaving = g.party[1].clone();
     pick(&mut g, 1);
-    assert!(text(&g).contains("sent"));
+    assert!(text(&g).says("sent"));
     assert!(!g.party[1].egg);
     assert_eq!(g.party[1].level, 1);
     assert!(g.reserve.contains(&leaving));
@@ -298,11 +298,11 @@ fn npc_breeding_lays_an_egg_with_their_monster() {
     // Menu 5 with the script's base `$600` and enemy id `$134`.
     g.open_npc_breeding(0x134, 0x600);
     let partner = g.breed_partner.clone().unwrap();
-    assert!(text(&g).contains("breed with my"));
+    assert!(text(&g).says("breed with my"));
     answer(&mut g, true);
     assert_eq!(g.breed_phase, phase::NPC_PICK);
     pick(&mut g, 0);
-    assert!(text(&g).contains("low level"));
+    assert!(text(&g).says("low level"));
     read(&mut g);
     g.breeding_key(true, false, 0);
     assert_eq!(g.breed_phase, phase::NPC_PICK);
@@ -313,8 +313,8 @@ fn npc_breeding_lays_an_egg_with_their_monster() {
     answer(&mut g, true); // start the ceremony
     answer(&mut g, false); // the journal answer does not stop it
     // `$608` here; `$609` waits for event `$44` back on the field.
-    assert!(text(&g).contains("breeding ceremony"));
-    assert!(!text(&g).contains("send the egg"));
+    assert!(text(&g).says("breeding ceremony"));
+    assert!(!text(&g).says("send the egg"));
     read(&mut g);
     g.breeding_key(true, false, 0);
     assert_eq!(g.scene, Scene::Farm);

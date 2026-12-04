@@ -21,18 +21,18 @@ fn ward_skills_are_supported_and_cast_by_the_party() {
     g.use_skill(skill("Barrier"), 0, false);
     assert!(g.party[0].wards.barrier);
     assert!(
-        g.battle_message.contains("A VEIL OF LIGHT COVERS"),
+        g.battle_message.says("A VEIL OF LIGHT COVERS"),
         "{}",
         g.battle_message
     );
     g.scene = Scene::Battle;
     g.use_skill(skill("Barrier"), 0, false);
     // `$52:$43F7`: a second Barrier changes nothing and says nothing more.
-    assert_eq!(g.battle_message, "SLIME CASTS BARRIER!");
+    assert_eq!(said(&g.battle_message), "SLIME CASTS BARRIER!");
     g.scene = Scene::Battle;
     g.use_skill(skill("TwinHits"), 0, false);
     assert!(g.party[0].wards.twin);
-    assert!(g.battle_message.contains("ATTACK POWER IS DOUBLED"));
+    assert!(g.battle_message.says("ATTACK POWER IS DOUBLED"));
     g.scene = Scene::Battle;
     g.use_skill(skill("MagicWall"), 0, false);
     assert!(g.party[0].wards.magic_wall);
@@ -40,11 +40,11 @@ fn ward_skills_are_supported_and_cast_by_the_party() {
     g.use_skill(skill("Ironize"), 0, false);
     assert_eq!(g.party[0].wards.iron, 3);
     // A lone member gets `$94`; MagicWall said nothing.
-    assert!(g.battle_message.contains("TURNS INTO AN IRON LUMP"));
+    assert!(g.battle_message.says("TURNS INTO AN IRON LUMP"));
     g.party.push(g.party[0].clone());
     g.scene = Scene::Battle;
     g.use_skill(skill("Ironize"), 0, false);
-    assert!(g.battle_message.contains("GANG BECOME IRON LUMPS"));
+    assert!(g.battle_message.says("GANG BECOME IRON LUMPS"));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn ironize_skips_three_turns_and_wears_off() {
             target: 0,
         });
         assert_eq!(g.enemy_hp, 999, "round {round}: iron lumps cannot attack");
-        worn |= g.battle_message.contains("IRONIZE WEARS OFF");
+        worn |= g.battle_message.says("IRONIZE WEARS OFF");
         dismiss(&mut g);
     }
     assert!(worn);

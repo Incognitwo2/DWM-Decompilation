@@ -170,6 +170,85 @@ fn continue_shows_the_save_then_loads_it() {
 }
 
 #[test]
+fn a_failed_new_game_returns_to_the_menu_and_can_retry() {
+    let dir = TestDir::new();
+    let mut g = booted(&dir);
+    std::fs::create_dir(&g.save_path).unwrap();
+    to_menu(&mut g);
+
+    g.handle_key(13);
+    tick_until(&mut g, 60, |g| g.front_end.save_error);
+    assert_eq!(g.scene, Scene::Title);
+    assert!(g.save_path.is_dir());
+
+    std::fs::remove_dir(&g.save_path).unwrap();
+    tick_until(&mut g, 60, |g| {
+        g.front_end.menu_state == 1 && g.story.get(0xc850) == 0
+    });
+    g.handle_key(13);
+    tick_until(&mut g, 60, |g| g.scene == Scene::Farm);
+    assert!(g.save_path.is_file());
+}
+
+#[test]
+fn new_game_waits_for_a_writable_save_path() {
+    let dir = TestDir::new();
+    let parent = dir.0.join("profiles");
+    let mut g = booted(&dir);
+    g.save_path = parent.join("dwm-save.dat");
+    to_menu(&mut g);
+
+    g.handle_key(13);
+    tick_until(&mut g, 60, |g| {
+        g.scene != Scene::Title || g.front_end.save_error
+    });
+    assert_eq!(g.scene, Scene::Title);
+    assert!(g.front_end.save_error);
+    assert!(!g.save_path.exists());
+
+    std::fs::create_dir(&parent).unwrap();
+    tick_until(&mut g, 60, |g| {
+        g.front_end.menu_state == 1 && g.story.get(0xc850) == 0
+    });
+    g.handle_key(13);
+    tick_until(&mut g, 60, |g| g.scene == Scene::Farm);
+    assert!(g.save_path.is_file());
+}
+
+#[test]
+fn the_title_reports_an_unreadable_existing_save() {
+    let dir = TestDir::new();
+    let mut g = booted(&dir);
+    std::fs::write(&g.save_path, b"unreadable save fixture").unwrap();
+
+    to_menu(&mut g);
+
+    assert!(g.front_end.save.is_none());
+    assert!(g.front_end.save_error);
+    assert_eq!(
+        std::fs::read(&g.save_path).unwrap(),
+        b"unreadable save fixture"
+    );
+}
+
+#[test]
+fn a_save_created_while_the_title_is_open_is_preserved() {
+    let dir = TestDir::new();
+    let mut g = booted(&dir);
+    to_menu(&mut g);
+    assert!(g.front_end.save.is_none());
+
+    let (other, _other_dir) = new_game();
+    let saved = std::fs::read(other.save_path).unwrap();
+    std::fs::write(&g.save_path, &saved).unwrap();
+    g.handle_key(13);
+    tick_until(&mut g, 60, |g| g.front_end.save.is_some());
+
+    assert_eq!(g.scene, Scene::Title);
+    assert!(std::fs::read(&g.save_path).unwrap() == saved);
+}
+
+#[test]
 fn link_options_explain_that_no_partner_answers() {
     let (saved, dir) = new_game();
     saved.save_game();
